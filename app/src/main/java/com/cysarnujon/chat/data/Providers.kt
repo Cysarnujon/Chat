@@ -27,7 +27,7 @@ val PROVIDERS: List<Provider> = listOf(
         keyLabel = "Pegar chave gratuita no AI Studio",
         baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
         supportsVision = true,
-        models = listOf("gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-2.0-flash")
+        models = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
     ),
     Provider(
         id = "groq",

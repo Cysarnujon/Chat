@@ -84,6 +84,26 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.FormatSize
+import androidx.compose.material.icons.filled.HistoryToggleOff
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SwapHoriz
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -106,6 +126,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Slider
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -132,6 +154,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ClipboardManager
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.LocalTextToolbar
 import androidx.compose.ui.platform.TextToolbar
 import androidx.compose.ui.platform.TextToolbarStatus
@@ -196,12 +219,98 @@ import com.cysarnujon.chat.voice.VoiceRecognizer
 import com.cysarnujon.chat.voice.WavRecorder
 import com.cysarnujon.chat.voice.VoiceSpeaker
 import kotlinx.coroutines.Job
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import org.json.JSONObject
 import kotlinx.coroutines.flow.first
 
+/** Pedidos vindos de fora (widget / compartilhar de outro app). */
+object PendingIntents {
+    var newChat by mutableStateOf(false)
+    var shareText by mutableStateOf<String?>(null)
+    var shareUri by mutableStateOf<String?>(null)
+}
+
 class MainActivity : ComponentActivity() {
+    companion object {
+        const val ACTION_NEW_CHAT = "com.cysarnujon.chat.NEW_CHAT"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        handleIntent(intent)
         setContent { ChatApp() }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        if (intent == null) return
+        when {
+            intent.action == ACTION_NEW_CHAT -> PendingIntents.newChat = true
+            intent.action == Intent.ACTION_SEND -> {
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                @Suppress("DEPRECATION")
+                val stream = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                if (!text.isNullOrBlank()) PendingIntents.shareText = text
+                if (stream != null) PendingIntents.shareUri = stream.toString()
+                if (text.isNullOrBlank() && stream == null) PendingIntents.newChat = true
+            }
+        }
+    }
+
+    /** Há digital/biometria ou PIN/senha do aparelho utilizável? */
+    fun canUseBiometric(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 30) return false
+        val manager = getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+            ?: return false
+        val authenticators =
+            android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        return manager.canAuthenticate(authenticators) ==
+            android.hardware.biometrics.BiometricManager.BIOMETRIC_SUCCESS
+    }
+
+    /**
+     * Pede digital (com PIN/senha do aparelho como alternativa).
+     * Sem biometria utilizável, libera direto — nunca trava o usuário fora.
+     */
+    fun authenticateBiometric(onResult: (Boolean) -> Unit) {
+        if (!canUseBiometric()) {
+            onResult(true)
+            return
+        }
+        val prompt = android.hardware.biometrics.BiometricPrompt.Builder(this)
+            .setTitle("Desbloquear o Chat")
+            .setSubtitle("Use sua digital ou o PIN do aparelho")
+            .apply {
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    setAllowedAuthenticators(
+                        android.hardware.biometrics.BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                            android.hardware.biometrics.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+                    )
+                } else {
+                    @Suppress("DEPRECATION")
+                    setDeviceCredentialAllowed(true)
+                }
+            }
+            .build()
+        prompt.authenticate(
+            android.os.CancellationSignal(),
+            ContextCompat.getMainExecutor(this),
+            object : android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(
+                    result: android.hardware.biometrics.BiometricPrompt.AuthenticationResult?
+                ) = onResult(true)
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) =
+                    onResult(false)
+            }
+        )
     }
 }
 
@@ -253,9 +362,27 @@ fun ChatApp() {
     val wavRecorder = remember { WavRecorder() }
     var transcribing by remember { mutableStateOf(false) }
 
+    // ---- v1.8 ----
+    var fontScale by remember { mutableStateOf(1f) }
+    var memoryText by remember { mutableStateOf("") }
+    var quickPrompts by remember { mutableStateOf<List<QuickPrompt>>(emptyList()) }
+    var temperature by remember { mutableStateOf(0.7f) }
+    var autoFallback by remember { mutableStateOf(true) }
+    var biometricLock by remember { mutableStateOf(false) }
+    var notifyDone by remember { mutableStateOf(true) }
+    var usageJson by remember { mutableStateOf("") }
+    var temporaryMode by remember { mutableStateOf(false) }
+    var compareEnabled by remember { mutableStateOf(false) }
+    var compareProviderId by remember { mutableStateOf("") }
+    var compareModel by remember { mutableStateOf("") }
+    var appInBackground by remember { mutableStateOf(false) }
+    var locked by remember { mutableStateOf(false) }
+    var speakingMsgId by remember { mutableStateOf<String?>(null) }
+    var editingMsg by remember { mutableStateOf<ChatMessage?>(null) }
+
     var sidebarTab by remember { mutableStateOf("configuracoes") }
     var settingsOpen by remember { mutableStateOf(false) }
-    var personalizacaoTab by remember { mutableStateOf("fontes") }
+    var personalizacaoTab by remember { mutableStateOf("menu") }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
     // Voz
@@ -297,7 +424,7 @@ fun ChatApp() {
 
     fun ensureConversation(): Conversation {
         activeConversation()?.let { return it }
-        val conv = Conversation()
+        val conv = Conversation(temporary = temporaryMode)
         conversations.add(0, conv)
         activeConversationId = conv.id
         return conv
@@ -311,13 +438,13 @@ fun ChatApp() {
         if (!saveFolderEnabled || saveFolderUri.isBlank()) return
         var namedAny = false
         for (conv in conversations) {
-            if (conv.messages.isNotEmpty() && conv.noteFileName.isNullOrBlank()) {
+            if (!conv.temporary && conv.messages.isNotEmpty() && conv.noteFileName.isNullOrBlank()) {
                 conv.noteFileName = ConversationNotes.fileNameFor(conv)
                 namedAny = true
             }
         }
         if (namedAny) {
-            val json = conversationsToJson(conversations.toList())
+            val json = conversationsToJson(conversations.filter { !it.temporary })
             scope.launch { store.setConversations(json) }
         }
         val currentProvider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
@@ -326,7 +453,7 @@ fun ChatApp() {
         }
         val currentAgent = allAgents().firstOrNull { it.id == agentId }?.name.orEmpty()
         val snapshot = conversations
-            .filter { it.messages.isNotEmpty() && !it.noteFileName.isNullOrBlank() }
+            .filter { !it.temporary && it.messages.isNotEmpty() && !it.noteFileName.isNullOrBlank() }
             .map { conv -> conv.copy(messages = conv.messages.toMutableList()) }
         if (snapshot.isEmpty()) return
         val uri = saveFolderUri
@@ -372,7 +499,8 @@ fun ChatApp() {
     }
 
     fun persistConversations(syncNotes: Boolean = true) {
-        val json = conversationsToJson(conversations.toList())
+        // Conversas temporárias nunca são salvas no histórico.
+        val json = conversationsToJson(conversations.filter { !it.temporary })
         scope.launch { store.setConversations(json) }
         if (syncNotes) syncConversationNotes()
     }
@@ -397,6 +525,15 @@ fun ChatApp() {
         liveModel = prefs.liveModel
         modelByProvider = prefs.models
         customModelByProvider = prefs.customModels
+        fontScale = prefs.fontScale
+        memoryText = prefs.memoryText
+        quickPrompts = promptsFromJson(prefs.promptsJson)
+        temperature = prefs.temperature
+        autoFallback = prefs.autoFallback
+        biometricLock = prefs.biometricLock
+        notifyDone = prefs.notifyDone
+        usageJson = prefs.usageJson
+        if (prefs.biometricLock) locked = true
         conversations.clear()
         conversations.addAll(conversationsFromJson(prefs.conversationsJson))
         activeConversationId = conversations.firstOrNull()?.id
@@ -420,7 +557,7 @@ fun ChatApp() {
      * Se falhar, a nota usa o resumo local simples. Nunca trava o chat.
      */
     fun maybeUpdateSummary(conv: Conversation) {
-        if (!saveFolderEnabled || saveFolderUri.isBlank()) return
+        if (conv.temporary || !saveFolderEnabled || saveFolderUri.isBlank()) return
         val assistantCount = conv.messages.count { it.role == "assistant" }
         if (assistantCount == 0 || (assistantCount != 1 && assistantCount % 5 != 0)) return
         if (!summaryInFlight.add(conv.id)) return
@@ -463,6 +600,172 @@ fun ChatApp() {
         }
     }
 
+    /** Registra 1 mensagem enviada hoje para o provedor (contador de uso). */
+    fun countUsage(providerId: String) {
+        usageJson = usageIncrement(usageJson, providerId)
+        val json = usageJson
+        scope.launch { store.setUsage(json) }
+    }
+
+    /**
+     * Uma tentativa com um provedor/modelo. Devolve (texto final, erro, código).
+     * Texto parcial com erro volta como final + erro (comportamento da v1.7).
+     */
+    suspend fun runAttempt(
+        attemptProvider: Provider,
+        attemptModel: String,
+        history: List<ChatMessage>,
+        folderContext: String
+    ): Triple<String, String?, Int> {
+        val key = store.getKey(attemptProvider.id).orEmpty()
+        countUsage(attemptProvider.id)
+        var finalText = ""
+        var errorText: String? = null
+        var errorCode = 0
+        try {
+            ChatApi.streamChat(
+                provider = attemptProvider,
+                apiKey = key,
+                accountId = store.getExtra(attemptProvider.id),
+                model = attemptModel,
+                agent = agent,
+                history = history,
+                webSearch = webSearch,
+                folderContext = folderContext,
+                temperature = temperature,
+                memoryText = memoryText
+            ).collect { event ->
+                when (event) {
+                    is StreamEvent.Delta -> streamingText += event.text
+                    is StreamEvent.Done -> finalText = event.fullText
+                    is StreamEvent.Error -> {
+                        errorText = event.messagePt
+                        errorCode = event.code
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            if (finalText.isEmpty() && streamingText.isNotEmpty()) finalText = streamingText
+            else if (finalText.isEmpty()) {
+                errorText = "Algo deu errado ao falar com o ${attemptProvider.name}. Tente de novo."
+            }
+        }
+        if (finalText.isEmpty() && streamingText.isNotEmpty() && errorText != null) {
+            finalText = streamingText
+        }
+        return Triple(finalText, errorText, errorCode)
+    }
+
+    /** Gera a resposta da conversa (com troca automática e comparar modelos). */
+    fun generateResponse(conv: Conversation, onAssistantDone: ((String) -> Unit)? = null) {
+        sending = true
+        streamingText = ""
+        val history = conv.messages.toList()
+        val foldersSnapshot = conv.folders.toList().let { attached ->
+            if (!conv.temporary && saveFolderEnabled && saveFolderUri.isNotBlank() &&
+                attached.none { it.uri == saveFolderUri }
+            ) attached + FolderRef(
+                saveFolderUri,
+                saveFolderName.ifBlank { "Pasta de conversas" }
+            ) else attached
+        }
+        sendJob = scope.launch {
+            val folderContext = if (foldersSnapshot.isEmpty()) "" else
+                withContext(Dispatchers.IO) { Folders.readFoldersContext(context, foldersSnapshot) }
+
+            fun appendAssistant(text: String, via: String?) {
+                conv.messages.add(ChatMessage(role = "assistant", text = text, via = via))
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+            }
+            fun finish(firstText: String) {
+                sending = false
+                streamingText = ""
+                if (firstText.isNotEmpty()) {
+                    maybeUpdateSummary(conv)
+                    if (notifyDone && appInBackground) {
+                        notifyReplyDone(context, conv.title)
+                    }
+                }
+                onAssistantDone?.invoke(firstText)
+            }
+
+            // Comparar modelos: mesma pergunta para dois provedores/modelos.
+            val compareProvider = PROVIDERS.firstOrNull { it.id == compareProviderId }
+            if (compareEnabled && compareProvider != null &&
+                compareModel.isNotBlank() &&
+                !store.getKey(compareProvider.id).isNullOrBlank() &&
+                !(compareProvider.id == provider.id && compareModel == effectiveModel)
+            ) {
+                var firstText = ""
+                for ((p, m) in listOf(provider to effectiveModel, compareProvider to compareModel)) {
+                    streamingText = ""
+                    val (text, error, _) = runAttempt(p, m, history, folderContext)
+                    if (text.isNotEmpty()) {
+                        appendAssistant(text, "${p.name} · $m")
+                        if (firstText.isEmpty()) firstText = text
+                    } else if (error != null) {
+                        appendAssistant("⚠️ ${p.name} · $m: $error", "${p.name} · $m")
+                    }
+                }
+                finish(firstText)
+                return@launch
+            }
+
+            var (finalText, errorText, errorCode) =
+                runAttempt(provider, effectiveModel, history, folderContext)
+            var via: String? = null
+
+            // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
+            if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
+                val candidates = PROVIDERS.filter { candidate ->
+                    candidate.id != provider.id &&
+                        !store.getKey(candidate.id).isNullOrBlank() &&
+                        (candidate.extraFieldLabel == null ||
+                            !store.getExtra(candidate.id).isNullOrBlank())
+                }
+                for (candidate in candidates) {
+                    val candidateModel = modelByProvider[candidate.id].orEmpty().let {
+                        if (it == CUSTOM_MODEL) {
+                            customModelByProvider[candidate.id].orEmpty().trim()
+                        } else it
+                    }.ifBlank { candidate.models.firstOrNull().orEmpty() }
+                    if (candidateModel.isBlank()) continue
+                    streamingText = ""
+                    val attempt = runAttempt(candidate, candidateModel, history, folderContext)
+                    if (attempt.first.isNotEmpty()) {
+                        finalText = attempt.first
+                        errorText = null
+                        via = "${candidate.name} · $candidateModel (troca automática: " +
+                            "cota do ${provider.name} estourada)"
+                        break
+                    }
+                    if (attempt.third != 429) {
+                        // Erro que não é cota: para de tentar e mostra esse erro.
+                        errorText = attempt.second
+                        break
+                    }
+                }
+            }
+
+            when {
+                finalText.isNotEmpty() -> {
+                    appendAssistant(finalText, via)
+                    if (errorText != null) addErrorMessage(errorText)
+                    finish(finalText)
+                }
+                errorText != null -> {
+                    sending = false
+                    streamingText = ""
+                    addErrorMessage(errorText)
+                    onAssistantDone?.invoke("")
+                }
+                else -> finish("")
+            }
+        }
+    }
+
     fun sendMessage(
         text: String,
         attachments: List<Attachment>,
@@ -483,16 +786,13 @@ fun ChatApp() {
             return
         }
 
-        // keyVersion lido para recompor quando a chave muda
         @Suppress("UNUSED_EXPRESSION") keyVersion
         val apiKey = store.getKey(provider.id)
         if (apiKey.isNullOrBlank()) {
             val conv = ensureConversation()
-            if (trimmed.isNotEmpty() || attachments.isNotEmpty()) {
-                conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
-                if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) {
-                    conv.title = trimmed.take(42)
-                }
+            conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
+            if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) {
+                conv.title = trimmed.take(42)
             }
             messagesVersion++
             addErrorMessage(
@@ -516,69 +816,54 @@ fun ChatApp() {
         conv.updatedAt = System.currentTimeMillis()
         messagesVersion++
         persistConversations()
+        generateResponse(conv, onAssistantDone)
+    }
 
-        sending = true
-        streamingText = ""
-        val history = conv.messages.toList()
-        // Cofre/pasta de notas também entra como contexto da IA (mesmos limites).
-        val foldersSnapshot = conv.folders.toList().let { attached ->
-            if (saveFolderEnabled && saveFolderUri.isNotBlank() &&
-                attached.none { it.uri == saveFolderUri }
-            ) attached + FolderRef(
-                saveFolderUri,
-                saveFolderName.ifBlank { "Pasta de conversas" }
-            ) else attached
+    /** Regenerar: apaga esta resposta (e o que veio depois) e gera outra. */
+    fun regenerateMessage(msg: ChatMessage) {
+        val conv = activeConversation() ?: return
+        if (sending) return
+        val idx = conv.messages.indexOfFirst { it.id == msg.id }
+        if (idx < 0) return
+        // Volta até a última pergunta do usuário antes desta resposta.
+        var userIdx = idx
+        while (userIdx >= 0 && conv.messages[userIdx].role != "user") userIdx--
+        if (userIdx < 0) {
+            toast("Não achei a pergunta desta resposta para regenerar.")
+            return
         }
-        val useWebSearch = webSearch
-        sendJob = scope.launch {
-            val folderContext = if (foldersSnapshot.isEmpty()) "" else
-                withContext(Dispatchers.IO) { Folders.readFoldersContext(context, foldersSnapshot) }
-            var finalText = ""
-            var errorText: String? = null
-            try {
-                ChatApi.streamChat(
-                    provider = provider,
-                    apiKey = apiKey,
-                    accountId = store.getExtra(provider.id),
-                    model = effectiveModel,
-                    agent = agent,
-                    history = history,
-                    webSearch = useWebSearch,
-                    folderContext = folderContext
-                ).collect { event ->
-                    when (event) {
-                        is StreamEvent.Delta -> streamingText += event.text
-                        is StreamEvent.Done -> finalText = event.fullText
-                        is StreamEvent.Error -> errorText = event.messagePt
-                    }
-                }
-            } catch (e: Exception) {
-                if (finalText.isEmpty() && streamingText.isNotEmpty()) finalText = streamingText
-                else if (finalText.isEmpty()) errorText = "Algo deu errado ao falar com o ${provider.name}. Tente de novo."
-            }
-            sending = false
-            val partial = streamingText
-            streamingText = ""
-            when {
-                finalText.isNotEmpty() -> {
-                    conv.messages.add(ChatMessage(role = "assistant", text = finalText))
-                    conv.updatedAt = System.currentTimeMillis()
-                    messagesVersion++
-                    persistConversations()
-                    maybeUpdateSummary(conv)
-                    onAssistantDone?.invoke(finalText)
-                }
-                errorText != null -> {
-                    if (partial.isNotEmpty()) {
-                        conv.messages.add(ChatMessage(role = "assistant", text = partial))
-                        messagesVersion++
-                    }
-                    addErrorMessage(errorText!!)
-                    onAssistantDone?.invoke("")
-                }
-                else -> onAssistantDone?.invoke("")
-            }
+        while (conv.messages.size > userIdx + 1) {
+            conv.messages.removeAt(conv.messages.size - 1)
         }
+        messagesVersion++
+        persistConversations()
+        generateResponse(conv)
+    }
+
+    /** Editar e reenviar: corta a conversa da mensagem em diante e envia a nova versão. */
+    fun editAndResend(msg: ChatMessage, newText: String) {
+        val conv = activeConversation() ?: return
+        if (sending || newText.isBlank()) return
+        val idx = conv.messages.indexOfFirst { it.id == msg.id }
+        if (idx < 0) return
+        val attachments = msg.attachments
+        val quote = if (!msg.quotedText.isNullOrBlank()) {
+            (msg.quotedAuthor ?: "Você") to msg.quotedText
+        } else null
+        while (conv.messages.size > idx) conv.messages.removeAt(conv.messages.size - 1)
+        messagesVersion++
+        persistConversations()
+        sendMessage(newText, attachments, quote = quote)
+    }
+
+    /** Apagar uma mensagem só (a nota da pasta reflete na sincronização). */
+    fun deleteMessage(msg: ChatMessage) {
+        val conv = activeConversation() ?: return
+        conv.messages.removeAll { it.id == msg.id }
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+        toast("Mensagem apagada.")
     }
 
     fun stopSending() {
@@ -653,6 +938,19 @@ fun ChatApp() {
             } catch (_: Exception) {
                 speaker.speak(text, onFinished)
             }
+        }
+    }
+
+    /** Alto-falante numa resposta da IA: toca de novo para parar. */
+    fun toggleSpeak(msg: ChatMessage) {
+        if (speakingMsgId == msg.id) {
+            speaker.stop()
+            speakingMsgId = null
+            return
+        }
+        speakingMsgId = msg.id
+        speakReply(msg.text) {
+            if (speakingMsgId == msg.id) speakingMsgId = null
         }
     }
 
@@ -819,6 +1117,172 @@ fun ChatApp() {
         }
     }
 
+    var compareDialogOpen by remember { mutableStateOf(false) }
+
+    /** Backup completo em JSON (contém as chaves — avisar o usuário na tela). */
+    fun buildBackupJson(): String {
+        val root = JSONObject()
+        root.put("app", "chat")
+        root.put("backupVersion", 1)
+        root.put("exportedAt", System.currentTimeMillis())
+        val keys = JSONObject()
+        for ((id, key) in store.allKeys()) keys.put(id, key)
+        root.put("keys", keys)
+        val extras = JSONObject()
+        for ((id, value) in store.allExtras()) extras.put(id, value)
+        root.put("extras", extras)
+        val prefs = JSONObject()
+        prefs.put("providerId", providerId)
+        prefs.put("agentId", agentId)
+        prefs.put("fontId", fontId)
+        prefs.put("theme", themeName)
+        prefs.put("webSearch", webSearch)
+        prefs.put("liveModel", liveModel)
+        prefs.put("fontScale", fontScale.toDouble())
+        prefs.put("memoryText", memoryText)
+        prefs.put("promptsJson", promptsToJson(quickPrompts))
+        prefs.put("temperature", temperature.toDouble())
+        prefs.put("autoFallback", autoFallback)
+        prefs.put("notifyDone", notifyDone)
+        prefs.put("usageJson", usageJson)
+        val models = JSONObject()
+        for ((id, model) in modelByProvider) models.put(id, model)
+        prefs.put("models", models)
+        val customs = JSONObject()
+        for ((id, model) in customModelByProvider) customs.put(id, model)
+        prefs.put("customModels", customs)
+        root.put("prefs", prefs)
+        root.put(
+            "conversations",
+            org.json.JSONArray(conversationsToJson(conversations.filter { !it.temporary }))
+        )
+        return root.toString(2)
+    }
+
+    /** Restaura um backup; devolve false se o arquivo não for um backup válido. */
+    fun restoreBackup(json: String): Boolean {
+        return try {
+            val root = JSONObject(json)
+            if (root.optString("app") != "chat") return false
+            val keys = root.optJSONObject("keys") ?: JSONObject()
+            for (id in keys.keys()) store.setKey(id, keys.optString(id))
+            val extras = root.optJSONObject("extras") ?: JSONObject()
+            for (id in extras.keys()) store.setExtra(id, extras.optString(id))
+            keyVersion++
+            val prefs = root.optJSONObject("prefs") ?: JSONObject()
+            providerId = prefs.optString("providerId", providerId)
+            agentId = prefs.optString("agentId", agentId)
+            fontId = prefs.optString("fontId", fontId)
+            themeName = prefs.optString("theme", themeName)
+            webSearch = prefs.optBoolean("webSearch", webSearch)
+            liveModel = prefs.optString("liveModel", liveModel)
+            fontScale = prefs.optDouble("fontScale", fontScale.toDouble()).toFloat()
+            memoryText = prefs.optString("memoryText", memoryText)
+            quickPrompts = promptsFromJson(prefs.optString("promptsJson", ""))
+            temperature = prefs.optDouble("temperature", temperature.toDouble()).toFloat()
+            autoFallback = prefs.optBoolean("autoFallback", autoFallback)
+            notifyDone = prefs.optBoolean("notifyDone", notifyDone)
+            usageJson = prefs.optString("usageJson", usageJson)
+            val models = prefs.optJSONObject("models") ?: JSONObject()
+            modelByProvider = models.keys().asSequence()
+                .associateWith { models.optString(it) }
+            val customs = prefs.optJSONObject("customModels") ?: JSONObject()
+            customModelByProvider = customs.keys().asSequence()
+                .associateWith { customs.optString(it) }
+            val restored = conversationsFromJson(
+                root.optJSONArray("conversations")?.toString()
+            )
+            conversations.removeAll { !it.temporary }
+            conversations.addAll(0, restored)
+            activeConversationId = conversations.firstOrNull()?.id
+            messagesVersion++
+            scope.launch {
+                store.setProvider(providerId)
+                store.setAgent(agentId)
+                store.setFont(fontId)
+                store.setTheme(themeName)
+                store.setWebSearch(webSearch)
+                store.setLiveModel(liveModel)
+                store.setFontScale(fontScale)
+                store.setMemoryText(memoryText)
+                store.setPrompts(promptsToJson(quickPrompts))
+                store.setTemperature(temperature)
+                store.setAutoFallback(autoFallback)
+                store.setNotifyDone(notifyDone)
+                store.setUsage(usageJson)
+                for ((id, model) in modelByProvider) store.setModel(id, model)
+                for ((id, model) in customModelByProvider) store.setCustomModel(id, model)
+            }
+            persistConversations()
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+
+    // App em segundo plano? (para notificar quando a resposta termina)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> appInBackground = true
+                Lifecycle.Event.ON_START -> appInBackground = false
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { }
+    LaunchedEffect(loaded) {
+        if (loaded && notifyDone && android.os.Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(
+                context, Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    // Widget (conversa nova) e compartilhar de outro app.
+    LaunchedEffect(
+        loaded, PendingIntents.newChat,
+        PendingIntents.shareText, PendingIntents.shareUri
+    ) {
+        if (!loaded) return@LaunchedEffect
+        if (PendingIntents.newChat) {
+            PendingIntents.newChat = false
+            pendingQuote = null
+            val conv = Conversation(temporary = temporaryMode)
+            conversations.add(0, conv)
+            activeConversationId = conv.id
+            messagesVersion++
+            settingsOpen = false
+        }
+        val sharedText = PendingIntents.shareText
+        val sharedUri = PendingIntents.shareUri
+        if (sharedText != null || sharedUri != null) {
+            PendingIntents.shareText = null
+            PendingIntents.shareUri = null
+            pendingQuote = null
+            val conv = Conversation(temporary = temporaryMode)
+            conversations.add(0, conv)
+            activeConversationId = conv.id
+            messagesVersion++
+            settingsOpen = false
+            if (!sharedText.isNullOrBlank()) input = sharedText
+            if (!sharedUri.isNullOrBlank()) {
+                val att = readAttachment(context, Uri.parse(sharedUri))
+                if (att != null) pendingAttachments.add(att)
+                else toast("Não consegui anexar o que foi compartilhado.")
+            }
+        }
+    }
+
     val fontFamily = rememberFontFamily(fontId)
 
     ChatTheme(themeName = themeName, fontFamily = fontFamily) {
@@ -879,6 +1343,25 @@ fun ChatApp() {
                             themeName = theme
                             scope.launch { store.setTheme(theme) }
                         },
+                        onPinConversation = { id ->
+                            conversations.firstOrNull { it.id == id }?.let {
+                                it.pinned = !it.pinned
+                            }
+                            messagesVersion++
+                            persistConversations()
+                        },
+                        onRenameConversation = { id, title ->
+                            conversations.firstOrNull { it.id == id }?.title = title
+                            messagesVersion++
+                            persistConversations()
+                        },
+                        onExportConversation = { conv, pdf ->
+                            try {
+                                shareConversation(context, conv, pdf)
+                            } catch (_: Exception) {
+                                toast("Não consegui exportar a conversa.")
+                            }
+                        },
                         onClose = { scope.launch { drawerState.close() } },
                         onOpenSettings = {
                             sidebarTab = "configuracoes"
@@ -938,6 +1421,26 @@ fun ChatApp() {
                             }
                         }
                         IconButton(onClick = {
+                            temporaryMode = !temporaryMode
+                            if (temporaryMode) {
+                                val conv = Conversation(temporary = true)
+                                conversations.add(0, conv)
+                                activeConversationId = conv.id
+                                messagesVersion++
+                                toast("Modo temporário ligado: esta conversa não será salva.")
+                            } else {
+                                toast("Modo temporário desligado.")
+                            }
+                        }) {
+                            Icon(
+                                Icons.Filled.HistoryToggleOff,
+                                contentDescription = "Modo temporário",
+                                modifier = Modifier.size(26.dp),
+                                tint = if (temporaryMode) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        IconButton(onClick = {
                             withMicPermission { startCall() }
                         }) {
                             Icon(
@@ -946,6 +1449,27 @@ fun ChatApp() {
                                 modifier = Modifier.size(28.dp)
                             )
                         }
+                    }
+
+                    if (activeConversation()?.temporary == true) {
+                        Text(
+                            "Conversa temporária — não salva no histórico nem na pasta",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
+                        )
+                    }
+                    if (compareEnabled) {
+                        Text(
+                            "Comparando com " +
+                                (PROVIDERS.firstOrNull { it.id == compareProviderId }?.name ?: "") +
+                                " · " + compareModel,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
+                        )
                     }
 
                     // Mensagens
@@ -982,6 +1506,12 @@ fun ChatApp() {
                             },
                             onSaveToFolder = if (activeConversation()?.folders.isNullOrEmpty()) null
                             else ({ msg -> saveToFolderMsg = msg }),
+                            fontScale = fontScale,
+                            onEditMessage = { msg -> editingMsg = msg },
+                            onRegenerateMessage = { msg -> regenerateMessage(msg) },
+                            onDeleteMessage = { msg -> deleteMessage(msg) },
+                            onSpeakMessage = { msg -> toggleSpeak(msg) },
+                            speakingMsgId = speakingMsgId,
                             onHighlightsChange = { msg, highlights ->
                                 val conv = activeConversation()
                                 val idx = conv?.messages?.indexOfFirst { it.id == msg.id } ?: -1
@@ -1175,7 +1705,14 @@ fun ChatApp() {
                             sendMessage(text, atts, quote = quote)
                             }
                         },
-                        onStop = { stopSending() }
+                        onStop = { stopSending() },
+                        quickPrompts = quickPrompts,
+                        onPromptPick = { prompt ->
+                            input = if (input.isBlank()) prompt.text
+                            else input.trimEnd() + " " + prompt.text
+                        },
+                        compareEnabled = compareEnabled,
+                        onCompareClick = { compareDialogOpen = true }
                     )
                 }
             }
@@ -1261,6 +1798,56 @@ fun ChatApp() {
                         refreshNoteAgents()
                         syncConversationNotes()
                     },
+                    onPinConversation = { },
+                    onRenameConversation = { _, _ -> },
+                    onExportConversation = { _, _ -> },
+                    fontScale = fontScale,
+                    onFontScaleChange = { value ->
+                        fontScale = value
+                        scope.launch { store.setFontScale(value) }
+                    },
+                    memoryText = memoryText,
+                    onMemoryChange = { value ->
+                        memoryText = value
+                        scope.launch { store.setMemoryText(value) }
+                    },
+                    quickPrompts = quickPrompts,
+                    onPromptsChange = { list ->
+                        quickPrompts = list
+                        scope.launch { store.setPrompts(promptsToJson(list)) }
+                    },
+                    temperature = temperature,
+                    onTemperatureChange = { value ->
+                        temperature = value
+                        scope.launch { store.setTemperature(value) }
+                    },
+                    autoFallback = autoFallback,
+                    onAutoFallbackChange = { on ->
+                        autoFallback = on
+                        scope.launch { store.setAutoFallback(on) }
+                    },
+                    biometricLock = biometricLock,
+                    onBiometricLockChange = { on ->
+                        biometricLock = on
+                        scope.launch { store.setBiometricLock(on) }
+                    },
+                    notifyDone = notifyDone,
+                    onNotifyDoneChange = { on ->
+                        notifyDone = on
+                        scope.launch { store.setNotifyDone(on) }
+                        if (on && android.os.Build.VERSION.SDK_INT >= 33 &&
+                            ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.POST_NOTIFICATIONS
+                            ) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notificationPermissionLauncher.launch(
+                                Manifest.permission.POST_NOTIFICATIONS
+                            )
+                        }
+                    },
+                    usageJson = usageJson,
+                    backupExport = { buildBackupJson() },
+                    onRestoreBackup = { json -> restoreBackup(json) },
                     showSettingsButton = false,
                     onOpenConversation = { id ->
                         settingsOpen = false
@@ -1344,6 +1931,185 @@ fun ChatApp() {
             )
         }
 
+        // Editar e reenviar mensagem
+        editingMsg?.let { msg ->
+            var edited by remember(msg.id) { mutableStateOf(msg.text) }
+            AlertDialog(
+                onDismissRequest = { editingMsg = null },
+                title = { Text("Editar mensagem") },
+                text = {
+                    Column {
+                        Text(
+                            "A conversa é cortada daqui em diante e a IA responde à nova versão.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = edited,
+                            onValueChange = { edited = it },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 90.dp),
+                            shape = RoundedCornerShape(13.dp)
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            editingMsg = null
+                            editAndResend(msg, edited)
+                        },
+                        enabled = edited.isNotBlank() && !sending
+                    ) { Text("Reenviar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingMsg = null }) { Text("Cancelar") }
+                }
+            )
+        }
+
+        // Comparar modelos: escolher o segundo provedor/modelo
+        if (compareDialogOpen) {
+            AlertDialog(
+                onDismissRequest = { compareDialogOpen = false },
+                title = { Text("Comparar modelos") },
+                text = {
+                    Column(
+                        Modifier
+                            .heightIn(max = 460.dp)
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        Text(
+                            "Ligado, cada pergunta vai para o modelo atual e para o " +
+                                "segundo modelo escolhido; as duas respostas aparecem " +
+                                "identificadas na conversa. Gasta cota dos dois.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "Comparar modelos",
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = compareEnabled,
+                                onCheckedChange = { on ->
+                                    compareEnabled = on
+                                    if (on && compareProviderId.isBlank()) {
+                                        val other = PROVIDERS.firstOrNull {
+                                            it.id != provider.id &&
+                                                !store.getKey(it.id).isNullOrBlank()
+                                        } ?: PROVIDERS.firstOrNull { it.id != provider.id }
+                                        if (other != null) {
+                                            compareProviderId = other.id
+                                            compareModel = other.models.firstOrNull().orEmpty()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        if (compareEnabled) {
+                            Spacer(Modifier.height(8.dp))
+                            PROVIDERS.forEach { candidate ->
+                                val hasKey = !store.getKey(candidate.id).isNullOrBlank()
+                                Text(
+                                    candidate.name + if (hasKey) "" else " (sem chave)",
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = if (hasKey) MaterialTheme.colorScheme.onSurface
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
+                                )
+                                candidate.models.forEach { model ->
+                                    val selected = compareProviderId == candidate.id &&
+                                        compareModel == model
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(enabled = hasKey) {
+                                                compareProviderId = candidate.id
+                                                compareModel = model
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 7.dp)
+                                    ) {
+                                        Text(
+                                            model,
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontWeight = if (selected) FontWeight.Bold
+                                                else FontWeight.Normal
+                                            ),
+                                            color = if (hasKey) {
+                                                MaterialTheme.colorScheme.onSurface
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (selected) {
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription = "Selecionado",
+                                                tint = Color(0xFF4ADE80),
+                                                modifier = Modifier.size(19.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { compareDialogOpen = false }) { Text("Pronto") }
+                }
+            )
+        }
+
+        // Bloqueio com digital ao abrir
+        if (locked) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(32.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Filled.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(64.dp)
+                    )
+                    Spacer(Modifier.height(18.dp))
+                    Text("Chat bloqueado", style = MaterialTheme.typography.titleLarge)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Desbloqueie com sua digital ou o PIN do aparelho.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(22.dp))
+                    Button(onClick = {
+                        (context as? MainActivity)?.authenticateBiometric { ok ->
+                            if (ok) locked = false
+                            else toast("Não desbloqueou. Tente de novo.")
+                        } ?: run { locked = false }
+                    }) { Text("Desbloquear") }
+                }
+            }
+            LaunchedEffect(Unit) {
+                (context as? MainActivity)?.authenticateBiometric { ok ->
+                    if (ok) locked = false
+                } ?: run { locked = false }
+            }
+        }
+
         if (callActive) {
             CallOverlay(
                 providerName = if (callUsesLive) "Google Gemini — voz ao vivo" else provider.name,
@@ -1422,7 +2188,13 @@ private fun MessageList(
     onQuoteMessage: (ChatMessage) -> Unit,
     onQuoteText: (String, String) -> Unit,
     onSaveToFolder: ((ChatMessage) -> Unit)? = null,
-    onHighlightsChange: ((ChatMessage, List<TextHighlight>) -> Unit)? = null
+    onHighlightsChange: ((ChatMessage, List<TextHighlight>) -> Unit)? = null,
+    fontScale: Float = 1f,
+    onEditMessage: ((ChatMessage) -> Unit)? = null,
+    onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
+    onDeleteMessage: ((ChatMessage) -> Unit)? = null,
+    onSpeakMessage: ((ChatMessage) -> Unit)? = null,
+    speakingMsgId: String? = null
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
@@ -1439,7 +2211,13 @@ private fun MessageList(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
     ) {
         items(messages, key = { it.id }) { msg ->
-            MessageBubble(msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText, onSaveToFolder = onSaveToFolder, onHighlightsChange = onHighlightsChange)
+            MessageBubble(
+                msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText,
+                onSaveToFolder = onSaveToFolder, onHighlightsChange = onHighlightsChange,
+                fontScale = fontScale, onEditMessage = onEditMessage,
+                onRegenerateMessage = onRegenerateMessage, onDeleteMessage = onDeleteMessage,
+                onSpeakMessage = onSpeakMessage, speaking = speakingMsgId == msg.id
+            )
         }
         if (sending) {
             item(key = "streaming") {
@@ -1548,7 +2326,13 @@ private fun MessageBubble(
     onQuoteMessage: ((ChatMessage) -> Unit)?,
     onQuoteText: ((String, String) -> Unit)?,
     onSaveToFolder: ((ChatMessage) -> Unit)? = null,
-    onHighlightsChange: ((ChatMessage, List<TextHighlight>) -> Unit)? = null
+    onHighlightsChange: ((ChatMessage, List<TextHighlight>) -> Unit)? = null,
+    fontScale: Float = 1f,
+    onEditMessage: ((ChatMessage) -> Unit)? = null,
+    onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
+    onDeleteMessage: ((ChatMessage) -> Unit)? = null,
+    onSpeakMessage: ((ChatMessage) -> Unit)? = null,
+    speaking: Boolean = false
 ) {
     val isUser = msg.role == "user"
     val isError = msg.role == "error"
@@ -1716,10 +2500,21 @@ private fun MessageBubble(
                                             msg.highlights
                                         )
                                     },
-                                    style = MaterialTheme.typography.bodyLarge
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = (16f * fontScale).sp,
+                                        lineHeight = (23f * fontScale).sp
+                                    )
                                 )
                             }
                         }
+                    }
+                    if (!msg.via.isNullOrBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            msg.via,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                            color = LocalContentColor.current.copy(alpha = 0.65f)
+                        )
                     }
                     if (onSaveToFolder != null && msg.role == "assistant" && msg.text.isNotBlank()) {
                         Spacer(Modifier.height(6.dp))
@@ -1736,6 +2531,58 @@ private fun MessageBubble(
                             Text("Salvar na pasta", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp))
                         }
                     }
+                }
+            }
+        }
+    }
+
+    // Ações da mensagem: ouvir/regenerar (IA), editar (você), apagar.
+    if (onQuoteMessage != null && !isError) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 2.dp),
+            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!isUser && onSpeakMessage != null && msg.text.isNotBlank()) {
+                IconButton(onClick = { onSpeakMessage(msg) }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        if (speaking) Icons.Filled.Stop else Icons.Filled.VolumeUp,
+                        contentDescription = if (speaking) "Parar de ouvir" else "Ouvir resposta",
+                        modifier = Modifier.size(19.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (!isUser && onRegenerateMessage != null) {
+                IconButton(onClick = { onRegenerateMessage(msg) }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Filled.Refresh,
+                        contentDescription = "Regenerar resposta",
+                        modifier = Modifier.size(19.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (isUser && onEditMessage != null && msg.text.isNotBlank()) {
+                IconButton(onClick = { onEditMessage(msg) }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Filled.Edit,
+                        contentDescription = "Editar e reenviar",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (onDeleteMessage != null) {
+                IconButton(onClick = { onDeleteMessage(msg) }, modifier = Modifier.size(34.dp)) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "Apagar mensagem",
+                        modifier = Modifier.size(18.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
@@ -2026,7 +2873,11 @@ private fun Composer(
     onAttach: () -> Unit,
     onMic: () -> Unit,
     onSend: () -> Unit,
-    onStop: () -> Unit
+    onStop: () -> Unit,
+    quickPrompts: List<QuickPrompt> = emptyList(),
+    onPromptPick: (QuickPrompt) -> Unit = {},
+    compareEnabled: Boolean = false,
+    onCompareClick: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -2130,6 +2981,74 @@ private fun Composer(
                         onSelect = onModelChange,
                         modifier = Modifier.weight(1f).widthIn(min = 130.dp)
                     )
+                    // Prompts prontos (atalho rápido)
+                    var promptsOpen by remember { mutableStateOf(false) }
+                    Box {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                                .clickable { promptsOpen = true }
+                        ) {
+                            Icon(
+                                Icons.Filled.Bolt,
+                                contentDescription = "Prompts prontos",
+                                modifier = Modifier.size(21.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = promptsOpen,
+                            onDismissRequest = { promptsOpen = false }
+                        ) {
+                            if (quickPrompts.isEmpty()) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text("Nenhum prompt ainda. Crie em Configurações > Prompts prontos.")
+                                    },
+                                    onClick = { promptsOpen = false }
+                                )
+                            }
+                            quickPrompts.forEach { prompt ->
+                                DropdownMenuItem(
+                                    text = { Text(prompt.title.ifBlank { prompt.text.take(40) }) },
+                                    onClick = {
+                                        promptsOpen = false
+                                        onPromptPick(prompt)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                    // Comparar modelos
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (compareEnabled) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .border(
+                                if (compareEnabled) 1.5.dp else 1.dp,
+                                if (compareEnabled) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline,
+                                CircleShape
+                            )
+                            .clickable { onCompareClick() }
+                    ) {
+                        Icon(
+                            Icons.Filled.CompareArrows,
+                            contentDescription = "Comparar modelos",
+                            modifier = Modifier.size(21.dp),
+                            tint = if (compareEnabled) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     // Busca na internet: só o globo, estado bem visível.
                     Box(
                         contentAlignment = Alignment.Center,
@@ -2383,7 +3302,27 @@ private fun SidebarContent(
     saveFolderEnabled: Boolean = false,
     saveFolderName: String = "",
     onSaveFolderToggle: (Boolean) -> Unit = {},
-    onSaveFolderChosen: (String, String) -> Unit = { _, _ -> }
+    onSaveFolderChosen: (String, String) -> Unit = { _, _ -> },
+    onPinConversation: (String) -> Unit = {},
+    onRenameConversation: (String, String) -> Unit = { _, _ -> },
+    onExportConversation: (Conversation, Boolean) -> Unit = { _, _ -> },
+    fontScale: Float = 1f,
+    onFontScaleChange: (Float) -> Unit = {},
+    memoryText: String = "",
+    onMemoryChange: (String) -> Unit = {},
+    quickPrompts: List<QuickPrompt> = emptyList(),
+    onPromptsChange: (List<QuickPrompt>) -> Unit = {},
+    temperature: Float = 0.7f,
+    onTemperatureChange: (Float) -> Unit = {},
+    autoFallback: Boolean = true,
+    onAutoFallbackChange: (Boolean) -> Unit = {},
+    biometricLock: Boolean = false,
+    onBiometricLockChange: (Boolean) -> Unit = {},
+    notifyDone: Boolean = true,
+    onNotifyDoneChange: (Boolean) -> Unit = {},
+    usageJson: String = "",
+    backupExport: () -> String = { "" },
+    onRestoreBackup: (String) -> Boolean = { false }
 ) {
     Column(Modifier.fillMaxHeight()) {
         Row(
@@ -2409,7 +3348,12 @@ private fun SidebarContent(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = {
-                    if (tab == "configuracoes") onClose() else onTabChange("configuracoes")
+                    when {
+                        tab == "configuracoes" -> onClose()
+                        tab == "personalizacao" && personalizacaoTab != "menu" ->
+                            onPersonalizacaoTabChange("menu")
+                        else -> onTabChange("configuracoes")
+                    }
                 }) {
                     Icon(
                         Icons.AutoMirrored.Filled.ArrowBack,
@@ -2419,11 +3363,22 @@ private fun SidebarContent(
                 Text(
                     when (tab) {
                         "provedores" -> "Provedores"
-                        "personalizacao" -> "Personalização"
+                        "personalizacao" -> when (personalizacaoTab) {
+                            "fontes" -> "Fontes"
+                            "temas" -> "Temas"
+                            "letra" -> "Tamanho da letra"
+                            else -> "Personalização"
+                        }
                         "busca" -> "Busca no histórico"
                         "gemini" -> "Modelos gratuitos do Gemini"
                         "pasta" -> "Salvar conversas numa pasta"
                         "atualizacao" -> "Atualização"
+                        "memoria" -> "Memória do app"
+                        "prompts" -> "Prompts prontos"
+                        "uso" -> "Uso de hoje"
+                        "backup" -> "Backup e restauração"
+                        "respostas" -> "Respostas"
+                        "seguranca" -> "Segurança"
                         else -> "Configurações"
                     },
                     style = MaterialTheme.typography.titleMedium
@@ -2448,18 +3403,52 @@ private fun SidebarContent(
                         Spacer(Modifier.width(8.dp))
                         Text("Nova conversa")
                     }
-                    Spacer(Modifier.height(14.dp))
-                    if (conversations.isEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    var conversationQuery by remember { mutableStateOf("") }
+                    OutlinedTextField(
+                        value = conversationQuery,
+                        onValueChange = { conversationQuery = it },
+                        placeholder = { Text("Pesquisar nas conversas") },
+                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (conversationQuery.isNotEmpty()) {
+                                IconButton(onClick = { conversationQuery = "" }) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Limpar pesquisa")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    val query = normalizeForSearch(conversationQuery.trim())
+                    val visibleConversations = conversations
+                        .filter { conv ->
+                            query.isBlank() ||
+                                normalizeForSearch(conv.title).contains(query) ||
+                                conv.messages.any {
+                                    normalizeForSearch(it.text).contains(query)
+                                }
+                        }
+                        .sortedWith(
+                            compareByDescending<Conversation> { it.pinned }
+                                .thenByDescending { it.updatedAt }
+                        )
+                    if (visibleConversations.isEmpty()) {
                         Text(
-                            "Nenhuma conversa ainda.",
+                            if (query.isBlank()) "Nenhuma conversa ainda."
+                            else "Nenhuma conversa encontrada para \"${conversationQuery.trim()}\".",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp)
                         )
                     }
-                    conversations.forEach { conv ->
+                    var renamingConv by remember { mutableStateOf<Conversation?>(null) }
+                    visibleConversations.forEach { conv ->
                         val selected = conv.id == activeConversationId
+                        var menuOpen by remember(conv.id) { mutableStateOf(false) }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
@@ -2470,27 +3459,135 @@ private fun SidebarContent(
                                     else Color.Transparent
                                 )
                                 .clickable { onSelectConversation(conv.id) }
-                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                                .padding(start = 12.dp, end = 2.dp, top = 6.dp, bottom = 6.dp)
                         ) {
-                            Text(
-                                conv.title,
-                                style = MaterialTheme.typography.bodyLarge,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IconButton(
-                                onClick = { onDeleteConversation(conv.id) },
-                                modifier = Modifier.size(36.dp)
-                            ) {
+                            if (conv.pinned) {
                                 Icon(
-                                    Icons.Filled.Delete,
-                                    contentDescription = "Apagar conversa",
-                                    modifier = Modifier.size(18.dp),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    Icons.Filled.PushPin,
+                                    contentDescription = "Fixada",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
+                                Spacer(Modifier.width(7.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    conv.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (conv.temporary) {
+                                    Text(
+                                        "Temporária — não salva",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { menuOpen = true },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = "Opções da conversa",
+                                        modifier = Modifier.size(19.dp),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(if (conv.pinned) "Desafixar" else "Fixar no topo")
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.PushPin, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onPinConversation(conv.id)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Renomear") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Edit, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            renamingConv = conv
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Exportar em PDF") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onExportConversation(conv, true)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Exportar em texto") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Share, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onExportConversation(conv, false)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Apagar conversa") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Delete, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onDeleteConversation(conv.id)
+                                        }
+                                    )
+                                }
                             }
                         }
+                    }
+                    renamingConv?.let { conv ->
+                        var newTitle by remember(conv.id) { mutableStateOf(conv.title) }
+                        AlertDialog(
+                            onDismissRequest = { renamingConv = null },
+                            title = { Text("Renomear conversa") },
+                            text = {
+                                OutlinedTextField(
+                                    value = newTitle,
+                                    onValueChange = { newTitle = it },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(13.dp)
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        renamingConv = null
+                                        if (newTitle.isNotBlank()) {
+                                            onRenameConversation(conv.id, newTitle.trim())
+                                        }
+                                    },
+                                    enabled = newTitle.isNotBlank()
+                                ) { Text("Salvar") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { renamingConv = null }) {
+                                    Text("Cancelar")
+                                }
+                            }
+                        )
                     }
                 }
 
@@ -2504,7 +3601,6 @@ private fun SidebarContent(
                         label = "Personalização", icon = Icons.Filled.Tune,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("personalizacao") }
-                    Spacer(Modifier.height(8.dp))
                     SidebarTab(
                         label = "Busca no histórico", icon = Icons.Filled.Search,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -2524,6 +3620,58 @@ private fun SidebarContent(
                         label = "Atualização", icon = Icons.Filled.SystemUpdate,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("atualizacao") }
+                    SidebarTab(
+                        label = "Memória do app", icon = Icons.Filled.Psychology,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("memoria") }
+                    SidebarTab(
+                        label = "Prompts prontos", icon = Icons.Filled.Bolt,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("prompts") }
+                    SidebarTab(
+                        label = "Uso de hoje", icon = Icons.Filled.BarChart,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("uso") }
+                    SidebarTab(
+                        label = "Respostas", icon = Icons.Filled.Thermostat,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("respostas") }
+                    SidebarTab(
+                        label = "Backup e restauração", icon = Icons.Filled.Backup,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("backup") }
+                    SidebarTab(
+                        label = "Segurança", icon = Icons.Filled.Fingerprint,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("seguranca") }
+                }
+
+                "memoria" -> {
+                    MemorySection(memoryText, onMemoryChange)
+                }
+
+                "prompts" -> {
+                    PromptsSection(quickPrompts, onPromptsChange)
+                }
+
+                "uso" -> {
+                    UsageSection(usageJson)
+                }
+
+                "respostas" -> {
+                    AnswersSection(
+                        temperature, onTemperatureChange,
+                        autoFallback, onAutoFallbackChange,
+                        notifyDone, onNotifyDoneChange
+                    )
+                }
+
+                "backup" -> {
+                    BackupSection(backupExport, onRestoreBackup)
+                }
+
+                "seguranca" -> {
+                    SecuritySection(biometricLock, onBiometricLockChange)
                 }
 
                 "pasta" -> {
@@ -2552,14 +3700,7 @@ private fun SidebarContent(
                 }
 
                 "provedores" -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-                            .padding(14.dp)
-                    ) {
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
                         Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(10.dp))
                         Text(
@@ -2627,86 +3768,127 @@ private fun SidebarContent(
                 }
 
                 else -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SubTab(
-                            label = "Fontes", icon = Icons.Filled.TextFields,
-                            selected = personalizacaoTab == "fontes",
-                            modifier = Modifier.weight(1f)
-                        ) { onPersonalizacaoTabChange("fontes") }
-                        SubTab(
-                            label = "Temas", icon = Icons.Filled.DarkMode,
-                            selected = personalizacaoTab == "temas",
-                            modifier = Modifier.weight(1f)
-                        ) { onPersonalizacaoTabChange("temas") }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    if (personalizacaoTab == "fontes") {
-                        Text(
-                            "Escolha a fonte das mensagens e da interface.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        FONTS.forEach { font ->
-                            val selected = font.id == fontId
-                            val family = rememberFontFamily(font.id)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(MaterialTheme.colorScheme.surface)
-                                    .border(
-                                        1.dp,
-                                        if (selected) MaterialTheme.colorScheme.onSurface
-                                        else MaterialTheme.colorScheme.outline,
-                                        RoundedCornerShape(14.dp)
-                                    )
-                                    .clickable { onFontChange(font.id) }
-                                    .padding(horizontal = 15.dp, vertical = 13.dp)
-                            ) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        font.name,
-                                        style = MaterialTheme.typography.bodyLarge.copy(
-                                            fontFamily = family, fontWeight = FontWeight.SemiBold
+                    when (personalizacaoTab) {
+                        "fontes" -> {
+                            Text(
+                                "Escolha a fonte das mensagens e da interface.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            FONTS.forEach { font ->
+                                val selected = font.id == fontId
+                                val family = rememberFontFamily(font.id)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { onFontChange(font.id) }
+                                        .padding(horizontal = 6.dp, vertical = 11.dp)
+                                ) {
+                                    Column(Modifier.weight(1f)) {
+                                        Text(
+                                            font.name,
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontFamily = family,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
                                         )
-                                    )
-                                    Text(
-                                        "Olá! Assim ficam suas mensagens.",
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = family),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                        Text(
+                                            "Olá! Assim ficam suas mensagens.",
+                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                fontFamily = family
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (selected) {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = "Selecionada",
+                                            tint = Color(0xFF4ADE80)
+                                        )
+                                    }
                                 }
-                                if (selected) {
-                                    Icon(
-                                        Icons.Filled.Check, contentDescription = "Selecionada",
-                                        tint = Color(0xFF4ADE80)
-                                    )
-                                }
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
                             }
-                            Spacer(Modifier.height(9.dp))
                         }
-                    } else {
-                        Text(
-                            "Escolha o tema do aplicativo.",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            ThemeCard(
-                                label = "Preto", icon = Icons.Filled.DarkMode,
-                                previewBg = Color.Black, previewFg = Color.White,
-                                selected = themeName == "preto",
-                                modifier = Modifier.weight(1f)
-                            ) { onThemeChange("preto") }
-                            ThemeCard(
-                                label = "Branco", icon = Icons.Filled.LightMode,
-                                previewBg = Color.White, previewFg = Color(0xFF111114),
-                                selected = themeName == "branco",
-                                modifier = Modifier.weight(1f)
-                            ) { onThemeChange("branco") }
+                        "temas" -> {
+                            Text(
+                                "Escolha o tema do aplicativo.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ThemeCard(
+                                    label = "Preto", icon = Icons.Filled.DarkMode,
+                                    previewBg = Color.Black, previewFg = Color.White,
+                                    selected = themeName == "preto",
+                                    modifier = Modifier.weight(1f)
+                                ) { onThemeChange("preto") }
+                                ThemeCard(
+                                    label = "Branco", icon = Icons.Filled.LightMode,
+                                    previewBg = Color.White, previewFg = Color(0xFF111114),
+                                    selected = themeName == "branco",
+                                    modifier = Modifier.weight(1f)
+                                ) { onThemeChange("branco") }
+                            }
+                        }
+                        "letra" -> {
+                            Text(
+                                "Tamanho da letra das mensagens da conversa.",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Text(
+                                "Olá! Assim fica o tamanho das mensagens.",
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = (16f * fontScale).sp,
+                                    lineHeight = (23f * fontScale).sp
+                                )
+                            )
+                            Spacer(Modifier.height(16.dp))
+                            Slider(
+                                value = fontScale,
+                                onValueChange = { onFontScaleChange(it) },
+                                valueRange = 0.8f..1.5f,
+                                steps = 13
+                            )
+                            Row(Modifier.fillMaxWidth()) {
+                                Text(
+                                    "Menor",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "${(fontScale * 100).toInt()}%",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    "Maior",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.End,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                        else -> {
+                            SidebarTab(
+                                label = "Fontes", icon = Icons.Filled.TextFields,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("fontes") }
+                            SidebarTab(
+                                label = "Temas", icon = Icons.Filled.DarkMode,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("temas") }
+                            SidebarTab(
+                                label = "Tamanho da letra", icon = Icons.Filled.FormatSize,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("letra") }
                         }
                     }
                 }
@@ -2746,14 +3928,7 @@ private fun SaveFolderSection(
             onChosen(uri.toString(), Folders.folderName(context, uri))
         }
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-            .padding(16.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(24.dp))
             Spacer(Modifier.width(10.dp))
@@ -2838,14 +4013,7 @@ private fun UpdateSection() {
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
-            .padding(16.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(24.dp))
             Spacer(Modifier.width(10.dp))
@@ -2984,36 +4152,38 @@ private fun SidebarTab(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    // Padrão único dos botões de Configurações: compacto, alinhado à
-    // esquerda, letra maior, mesmo desenho para todos.
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-            .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 11.dp)
-    ) {
-        Icon(
-            icon, contentDescription = null, modifier = Modifier.size(24.dp),
-            tint = MaterialTheme.colorScheme.onSurface
-        )
-        Spacer(Modifier.width(12.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontWeight = FontWeight.SemiBold, fontSize = 17.sp
-            ),
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            modifier = Modifier.weight(1f)
-        )
-        Icon(
-            Icons.Filled.KeyboardArrowDown, contentDescription = null,
-            modifier = Modifier.size(22.dp),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+    // Padrão único das Configurações (pedido do usuário): linha simples
+    // ícone + nome direto no fundo, SEM bloco/cartão, sem fundo nem borda.
+    Column(modifier = modifier) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onClick() }
+                .padding(horizontal = 6.dp, vertical = 13.dp)
+        ) {
+            Icon(
+                icon, contentDescription = null, modifier = Modifier.size(24.dp),
+                tint = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.width(13.dp))
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.SemiBold, fontSize = 17.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                Icons.Filled.ChevronRight, contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
     }
 }
 
@@ -3062,15 +4232,8 @@ private fun ThemeCard(
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(
-                1.dp,
-                if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
-                RoundedCornerShape(18.dp)
-            )
             .clickable { onClick() }
-            .padding(12.dp)
+            .padding(6.dp)
     ) {
         Box(
             modifier = Modifier
@@ -3084,7 +4247,21 @@ private fun ThemeCard(
             Icon(icon, contentDescription = null, tint = previewFg, modifier = Modifier.size(28.dp))
         }
         Spacer(Modifier.height(10.dp))
-        Text(label, style = MaterialTheme.typography.labelLarge)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                )
+            )
+            if (selected) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    Icons.Filled.Check, contentDescription = "Selecionado",
+                    tint = Color(0xFF4ADE80), modifier = Modifier.size(18.dp)
+                )
+            }
+        }
     }
 }
 
@@ -3111,16 +4288,8 @@ private fun ProviderCard(
     var extraInput by remember(provider.id) { mutableStateOf(store.getExtra(provider.id).orEmpty()) }
     var showKey by remember(provider.id) { mutableStateOf(false) }
 
-    Card(
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            if (isActive) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline
-        ),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(Modifier.padding(horizontal = 15.dp, vertical = if (expanded) 15.dp else 10.dp)) {
+    Column(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(horizontal = 6.dp, vertical = if (expanded) 12.dp else 8.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
@@ -3538,5 +4707,412 @@ private fun SemanticSearchSection(
                 color = Color(0xFF4ADE80)
             )
         }
+    }
+}
+
+// ---- Páginas novas de Configurações (v1.8), padrão sem bloco ----
+
+@Composable
+private fun MemorySection(memoryText: String, onMemoryChange: (String) -> Unit) {
+    var draft by remember(memoryText) { mutableStateOf(memoryText) }
+    val context = LocalContext.current
+    Text(
+        "Escreva o que a IA deve sempre lembrar de você (nome, preferências, " +
+            "projetos...). Isso vai junto de toda conversa, em qualquer provedor.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(14.dp))
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { draft = it },
+        placeholder = { Text("Ex.: Meu nome é... Eu gosto de respostas curtas...") },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp),
+        shape = RoundedCornerShape(14.dp)
+    )
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = {
+            onMemoryChange(draft)
+            Toast.makeText(context, "Memória salva.", Toast.LENGTH_SHORT).show()
+        },
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) { Text("Salvar memória") }
+    if (memoryText.isNotBlank()) {
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                draft = ""
+                onMemoryChange("")
+            },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) { Text("Apagar memória") }
+    }
+}
+
+@Composable
+private fun PromptsSection(
+    quickPrompts: List<QuickPrompt>,
+    onPromptsChange: (List<QuickPrompt>) -> Unit
+) {
+    var editingIndex by remember { mutableStateOf<Int?>(null) }
+    var showEditor by remember { mutableStateOf(false) }
+    Text(
+        "Atalhos que você cria (ex.: \"Resume isso\", \"Traduz para inglês\"). " +
+            "Na conversa, toque no raio ao lado do globo para usar.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(12.dp))
+    if (quickPrompts.isEmpty()) {
+        Text(
+            "Nenhum prompt ainda.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(12.dp))
+    }
+    quickPrompts.forEachIndexed { index, prompt ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 9.dp)
+        ) {
+            Icon(Icons.Filled.Bolt, contentDescription = null, modifier = Modifier.size(21.dp))
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    prompt.title.ifBlank { prompt.text.take(40) },
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    prompt.text,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            IconButton(onClick = {
+                editingIndex = index
+                showEditor = true
+            }) {
+                Icon(Icons.Filled.Edit, contentDescription = "Editar prompt", modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = {
+                onPromptsChange(quickPrompts.filterIndexed { i, _ -> i != index })
+            }) {
+                Icon(Icons.Filled.Delete, contentDescription = "Apagar prompt", modifier = Modifier.size(19.dp))
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+    Spacer(Modifier.height(14.dp))
+    Button(
+        onClick = {
+            editingIndex = null
+            showEditor = true
+        },
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Novo prompt")
+    }
+    if (showEditor) {
+        val existing = editingIndex?.let { quickPrompts.getOrNull(it) }
+        var title by remember(existing) { mutableStateOf(existing?.title.orEmpty()) }
+        var text by remember(existing) { mutableStateOf(existing?.text.orEmpty()) }
+        AlertDialog(
+            onDismissRequest = { showEditor = false },
+            title = { Text(if (existing == null) "Novo prompt" else "Editar prompt") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = title,
+                        onValueChange = { title = it },
+                        label = { Text("Nome do atalho") },
+                        placeholder = { Text("Ex.: Resumir") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = { text = it },
+                        label = { Text("Texto do prompt") },
+                        placeholder = { Text("Ex.: Resuma o texto a seguir em tópicos curtos:") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val prompt = QuickPrompt(title.trim(), text.trim())
+                        val updated = if (editingIndex == null) {
+                            quickPrompts + prompt
+                        } else {
+                            quickPrompts.mapIndexed { i, p ->
+                                if (i == editingIndex) prompt else p
+                            }
+                        }
+                        onPromptsChange(updated)
+                        showEditor = false
+                    },
+                    enabled = text.isNotBlank()
+                ) { Text("Salvar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditor = false }) { Text("Cancelar") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun UsageSection(usageJson: String) {
+    val today = usageToday(usageJson)
+    Text(
+        "Mensagens enviadas hoje por provedor (contagem deste aparelho, " +
+            "para acompanhar a cota gratuita).",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(12.dp))
+    PROVIDERS.forEach { provider ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 11.dp)
+        ) {
+            Text(
+                provider.name,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "${today[provider.id] ?: 0}",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+    Spacer(Modifier.height(10.dp))
+    Text(
+        "Total de hoje: ${today.values.sum()} mensagens.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+@Composable
+private fun AnswersSection(
+    temperature: Float,
+    onTemperatureChange: (Float) -> Unit,
+    autoFallback: Boolean,
+    onAutoFallbackChange: (Boolean) -> Unit,
+    notifyDone: Boolean,
+    onNotifyDoneChange: (Boolean) -> Unit
+) {
+    Text(
+        "Criatividade (temperatura)",
+        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+    )
+    Spacer(Modifier.height(4.dp))
+    Text(
+        "Baixa: respostas mais certas e previsíveis. Alta: mais criativas e variadas.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(10.dp))
+    Slider(
+        value = temperature,
+        onValueChange = { onTemperatureChange(it) },
+        valueRange = 0f..1.5f,
+        steps = 14
+    )
+    Row(Modifier.fillMaxWidth()) {
+        Text(
+            "Mais certa",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            String.format(java.util.Locale("pt", "BR"), "%.1f", temperature),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Text(
+            "Mais criativa",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(1f)
+        )
+    }
+    Spacer(Modifier.height(20.dp))
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+    ) {
+        Icon(Icons.Filled.SwapHoriz, contentDescription = null, modifier = Modifier.size(23.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Trocar de provedor automaticamente",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+            )
+            Text(
+                "Se a cota estourar (erro 429), tenta o próximo provedor com " +
+                    "chave salva e mostra na conversa quem respondeu.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = autoFallback, onCheckedChange = onAutoFallbackChange)
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+    ) {
+        Icon(Icons.Filled.Notifications, contentDescription = null, modifier = Modifier.size(23.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Notificar quando a resposta terminar",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+            )
+            Text(
+                "Se você sair do app enquanto a IA responde, chega uma notificação.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = notifyDone, onCheckedChange = onNotifyDoneChange)
+    }
+}
+
+@Composable
+private fun BackupSection(
+    backupExport: () -> String,
+    onRestoreBackup: (String) -> Boolean
+) {
+    val context = LocalContext.current
+    val createLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(backupExport().toByteArray(Charsets.UTF_8))
+                }
+                Toast.makeText(context, "Backup salvo.", Toast.LENGTH_SHORT).show()
+            } catch (_: Exception) {
+                Toast.makeText(context, "Não consegui salvar o backup.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val openLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val json = try {
+                context.contentResolver.openInputStream(uri)?.use {
+                    it.readBytes().toString(Charsets.UTF_8)
+                }.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val ok = json.isNotBlank() && onRestoreBackup(json)
+            Toast.makeText(
+                context,
+                if (ok) "Backup restaurado: chaves, conversas e preferências de volta."
+                else "Esse arquivo não é um backup válido do Chat.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            "O arquivo de backup contém suas chaves de API. Guarde num lugar " +
+                "seguro e não compartilhe com ninguém.",
+            style = MaterialTheme.typography.bodyMedium
+        )
+    }
+    Spacer(Modifier.height(14.dp))
+    Text(
+        "O backup guarda chaves, conversas e preferências. Serve para trocar " +
+            "de celular ou recuperar tudo se desinstalar o app. Restaurar " +
+            "substitui as conversas e preferências atuais pelas do arquivo.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(16.dp))
+    Button(
+        onClick = { createLauncher.launch("chat-backup.json") },
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) { Text("Fazer backup") }
+    Spacer(Modifier.height(10.dp))
+    OutlinedButton(
+        onClick = { openLauncher.launch(arrayOf("application/json", "*/*")) },
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) { Text("Restaurar backup") }
+}
+
+@Composable
+private fun SecuritySection(
+    biometricLock: Boolean,
+    onBiometricLockChange: (Boolean) -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? MainActivity
+    val canUse = remember { activity?.canUseBiometric() == true }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+    ) {
+        Icon(Icons.Filled.Fingerprint, contentDescription = null, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Bloquear com digital ao abrir",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+            )
+            Text(
+                if (canUse) {
+                    "Ao abrir o app, pede sua digital (ou o PIN do aparelho)."
+                } else {
+                    "Este aparelho não tem digital/PIN utilizável agora; o " +
+                        "bloqueio não vai travar você fora do app."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(
+            checked = biometricLock,
+            onCheckedChange = { on ->
+                if (on && canUse) {
+                    // Confirma a digital antes de ligar, para não travar ninguém.
+                    activity?.authenticateBiometric { ok ->
+                        if (ok) onBiometricLockChange(true)
+                        else Toast.makeText(
+                            context,
+                            "Não confirmei sua digital; bloqueio continua desligado.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } else {
+                    onBiometricLockChange(on)
+                }
+            }
+        )
     }
 }

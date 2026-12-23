@@ -1,0 +1,587 @@
+package com.cysarnujon.chat
+
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lightbulb
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.cysarnujon.chat.data.Skill
+
+/**
+ * Cérebro (v1.9): Memória, Instruções, Habilidades, Tom, Personalidade,
+ * Sobre você, Regras, Formato e Idioma — tudo que a IA sabe e como ela
+ * age, num lugar só. Sem aba "Comportamento" (usuário cancelou).
+ * Tudo que estiver preenchido/ativo entra na instrução de sistema.
+ */
+val BRAIN_TABS = listOf(
+    "Memória", "Instruções", "Habilidades", "Tom", "Personalidade",
+    "Sobre você", "Regras", "Formato", "Idioma"
+)
+
+private val TOM_OPTIONS = listOf(
+    "Formal" to "Formal e educado",
+    "Descontraído" to "Descontraído e leve, como uma conversa entre amigos",
+    "Direto" to "Direto ao ponto, sem enrolação",
+    "Engraçado" to "Engraçado, com humor leve quando couber",
+    "Carinhoso" to "Carinhoso e acolhedor",
+    "Sério" to "Sério e profissional"
+)
+
+private val PERSONALIDADE_OPTIONS = listOf(
+    "Amigável" to "Amigável e prestativo",
+    "Professor paciente" to "Um professor paciente que explica com calma e exemplos",
+    "Parceiro de ideias" to "Um parceiro de ideias que sugere caminhos e pergunta de volta",
+    "Especialista direto" to "Um especialista direto e confiante no assunto",
+    "Criativo" to "Criativo, que propõe ideias diferentes do óbvio",
+    "Calmo" to "Calmo e tranquilo, sem pressa"
+)
+
+private val FORMATO_OPTIONS = listOf(
+    "Respostas curtas" to "Respostas curtas e objetivas",
+    "Respostas detalhadas" to "Respostas detalhadas, explicando o porquê das coisas",
+    "Em tópicos" to "Organize as respostas em tópicos/listas quando ajudar",
+    "Passo a passo" to "Explique passo a passo, numerando as etapas",
+    "Com emojis" to "Use emojis com moderação para deixar a conversa leve",
+    "Sem emojis" to "Não use emojis"
+)
+
+private val IDIOMA_OPTIONS = listOf(
+    "Português brasileiro" to "Responda sempre em português brasileiro",
+    "Mesmo idioma da pergunta" to "Responda no mesmo idioma em que o usuário escrever",
+    "Inglês" to "Responda sempre em inglês",
+    "Espanhol" to "Responda sempre em espanhol"
+)
+
+/** Monta o texto do Cérebro que vai na instrução de sistema. */
+fun composeBrainText(
+    instrucoes: String,
+    tom: String,
+    personalidade: String,
+    sobreVoce: String,
+    regras: String,
+    formato: String,
+    idioma: String,
+    activeSkills: List<Skill>
+): String {
+    val parts = mutableListOf<String>()
+    if (instrucoes.isNotBlank()) {
+        parts.add("Instruções gerais do usuário (siga sempre):\n" + instrucoes.trim())
+    }
+    if (personalidade.isNotBlank()) {
+        parts.add("Personalidade que o usuário escolheu para você: " + personalidade.trim())
+    }
+    if (tom.isNotBlank()) {
+        parts.add("Tom das respostas: " + tom.trim())
+    }
+    if (sobreVoce.isNotBlank()) {
+        parts.add("Sobre o usuário:\n" + sobreVoce.trim())
+    }
+    if (regras.isNotBlank()) {
+        parts.add("Regras que o usuário definiu (nunca desobedeça):\n" + regras.trim())
+    }
+    if (formato.isNotBlank()) {
+        parts.add("Formato das respostas: " + formato.trim())
+    }
+    if (idioma.isNotBlank()) {
+        parts.add("Idioma: " + idioma.trim())
+    }
+    if (activeSkills.isNotEmpty()) {
+        val sb = StringBuilder(
+            "Habilidades ativas (o usuário ensinou você a fazer estas coisas; " +
+                "siga o passo a passo de cada uma quando o pedido tiver a ver com ela):"
+        )
+        for (skill in activeSkills) {
+            sb.append("\n\n### Habilidade: ").append(skill.name).append("\n")
+                .append(skill.content.trim().take(4000))
+        }
+        parts.add(sb.toString())
+    }
+    return parts.joinToString("\n\n")
+}
+
+@Composable
+fun BrainSection(
+    memoryText: String,
+    onMemoryChange: (String) -> Unit,
+    instrucoes: String,
+    onInstrucoesChange: (String) -> Unit,
+    tom: String,
+    onTomChange: (String) -> Unit,
+    personalidade: String,
+    onPersonalidadeChange: (String) -> Unit,
+    sobreVoce: String,
+    onSobreVoceChange: (String) -> Unit,
+    regras: String,
+    onRegrasChange: (String) -> Unit,
+    formato: String,
+    onFormatoChange: (String) -> Unit,
+    idioma: String,
+    onIdiomaChange: (String) -> Unit,
+    skills: List<Skill>,
+    activeSkillIds: Set<String>,
+    onToggleSkill: (String, Boolean) -> Unit,
+    onCreateSkill: (String, String) -> Unit,
+    onDeleteSkill: (Skill) -> Unit,
+    folderLinked: Boolean,
+    onRefreshSkills: () -> Unit,
+    initialTab: String = "Memória"
+) {
+    var tab by remember(initialTab) { mutableStateOf(initialTab) }
+    LaunchedEffect(Unit) { onRefreshSkills() }
+
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BRAIN_TABS.forEach { name ->
+                val selected = tab == name
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.surfaceVariant
+                        )
+                        .border(
+                            1.dp,
+                            if (selected) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outline,
+                            RoundedCornerShape(999.dp)
+                        )
+                        .clickable { tab = name }
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        name,
+                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold, fontSize = 14.sp
+                        ),
+                        maxLines = 1
+                    )
+                    if (name == "Habilidades" && activeSkillIds.isNotEmpty()) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(19.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.primary
+                                )
+                        ) {
+                            Text(
+                                "${activeSkillIds.size}",
+                                color = if (selected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onPrimary,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold, fontSize = 11.sp
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+
+        when (tab) {
+            "Memória" -> BrainTextTab(
+                description = "O que a IA deve sempre lembrar de você (nome, " +
+                    "preferências, projetos...). Vai junto de toda conversa, " +
+                    "em qualquer provedor. Salva sozinho enquanto você escreve.",
+                placeholder = "Ex.: Meu nome é... Eu gosto de respostas curtas...",
+                value = memoryText,
+                onValueChange = onMemoryChange
+            )
+            "Instruções" -> BrainTextTab(
+                description = "Instrução geral que a IA segue sempre, em toda " +
+                    "conversa. Salva sozinho enquanto você escreve.",
+                placeholder = "Ex.: Sempre que eu pedir um resumo, faça em tópicos curtos...",
+                value = instrucoes,
+                onValueChange = onInstrucoesChange
+            )
+            "Habilidades" -> SkillsTab(
+                skills = skills,
+                activeSkillIds = activeSkillIds,
+                onToggleSkill = onToggleSkill,
+                onCreateSkill = onCreateSkill,
+                onDeleteSkill = onDeleteSkill,
+                folderLinked = folderLinked,
+                onRefreshSkills = onRefreshSkills
+            )
+            "Tom" -> BrainOptionsTab(
+                description = "O jeito de falar da IA. Toque numa opção ou escreva o seu.",
+                options = TOM_OPTIONS,
+                value = tom,
+                onValueChange = onTomChange,
+                customPlaceholder = "Ou escreva outro tom..."
+            )
+            "Personalidade" -> BrainOptionsTab(
+                description = "Quem a IA é: nome, jeito, personagem. Toque numa " +
+                    "opção ou descreva a sua.",
+                options = PERSONALIDADE_OPTIONS,
+                value = personalidade,
+                onValueChange = onPersonalidadeChange,
+                customPlaceholder = "Ex.: Você se chama Luna e é uma astrônoma animada..."
+            )
+            "Sobre você" -> BrainTextTab(
+                description = "Quem você é: nome, o que faz, seus gostos. A IA " +
+                    "usa isso para te conhecer e responder do seu jeito.",
+                placeholder = "Ex.: Tenho 30 anos, trabalho com... Gosto de...",
+                value = sobreVoce,
+                onValueChange = onSobreVoceChange
+            )
+            "Regras" -> BrainTextTab(
+                description = "O que a IA nunca deve fazer. Ela segue essas " +
+                    "regras em toda conversa.",
+                placeholder = "Ex.: Nunca responda em inglês. Nunca invente preços...",
+                value = regras,
+                onValueChange = onRegrasChange
+            )
+            "Formato" -> BrainOptionsTab(
+                description = "Como as respostas são organizadas. Toque numa " +
+                    "opção ou escreva o seu formato.",
+                options = FORMATO_OPTIONS,
+                value = formato,
+                onValueChange = onFormatoChange,
+                customPlaceholder = "Ou escreva outro formato..."
+            )
+            else -> BrainOptionsTab(
+                description = "Idioma das respostas. Toque numa opção ou escreva outro.",
+                options = IDIOMA_OPTIONS,
+                value = idioma,
+                onValueChange = onIdiomaChange,
+                customPlaceholder = "Ex.: Responda em francês..."
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrainTextTab(
+    description: String,
+    placeholder: String,
+    value: String,
+    onValueChange: (String) -> Unit
+) {
+    Text(
+        description,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(14.dp))
+    OutlinedTextField(
+        value = value,
+        onValueChange = onValueChange,
+        placeholder = { Text(placeholder) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp),
+        shape = RoundedCornerShape(14.dp)
+    )
+    if (value.isNotBlank()) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { onValueChange("") },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) { Text("Apagar") }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BrainOptionsTab(
+    description: String,
+    options: List<Pair<String, String>>,
+    value: String,
+    onValueChange: (String) -> Unit,
+    customPlaceholder: String
+) {
+    Text(
+        description,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(14.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // "Nenhum" limpa a escolha.
+        BrainChip(label = "Nenhum", selected = value.isBlank()) { onValueChange("") }
+        options.forEach { (label, optionValue) ->
+            BrainChip(label = label, selected = value == optionValue) {
+                onValueChange(optionValue)
+            }
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    val isCustom = value.isNotBlank() && options.none { it.second == value }
+    OutlinedTextField(
+        value = if (isCustom) value else "",
+        onValueChange = { onValueChange(it) },
+        placeholder = { Text(customPlaceholder) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+        shape = RoundedCornerShape(14.dp)
+    )
+    if (value.isNotBlank() && !isCustom) {
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "Escolhido: $value",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+        )
+    }
+}
+
+@Composable
+private fun BrainChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.surfaceVariant
+            )
+            .border(
+                if (selected) 1.5.dp else 1.dp,
+                if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.outline,
+                RoundedCornerShape(999.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 14.dp, vertical = 9.dp)
+    ) {
+        if (selected) {
+            Icon(
+                Icons.Filled.Check,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = MaterialTheme.colorScheme.onPrimary
+            )
+            Spacer(Modifier.width(5.dp))
+        }
+        Text(
+            label,
+            color = if (selected) MaterialTheme.colorScheme.onPrimary
+            else MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium.copy(
+                fontWeight = FontWeight.SemiBold, fontSize = 14.sp
+            ),
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun SkillsTab(
+    skills: List<Skill>,
+    activeSkillIds: Set<String>,
+    onToggleSkill: (String, Boolean) -> Unit,
+    onCreateSkill: (String, String) -> Unit,
+    onDeleteSkill: (Skill) -> Unit,
+    folderLinked: Boolean,
+    onRefreshSkills: () -> Unit
+) {
+    val context = LocalContext.current
+    var showEditor by remember { mutableStateOf(false) }
+    Text(
+        "Habilidades ensinam a IA a fazer coisas novas, do seu jeito. " +
+            "Ligue as que você quer ativas — pode ligar várias de uma vez." +
+            if (folderLinked) {
+                " Notas .md na subpasta \"Habilidades\" da sua pasta também " +
+                    "viram habilidades aqui (o nome do arquivo é o nome e o " +
+                    "conteúdo é o passo a passo)."
+            } else {
+                " Você também pode criar habilidades como notas .md numa " +
+                    "subpasta \"Habilidades\" ao ligar uma pasta em " +
+                    "Configurações → Salvar conversas numa pasta."
+            },
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(12.dp))
+    if (skills.isEmpty()) {
+        Text(
+            "Nenhuma habilidade ainda. Crie a primeira aqui embaixo.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Spacer(Modifier.height(12.dp))
+    }
+    skills.forEach { skill ->
+        val active = skill.id in activeSkillIds
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 9.dp)
+        ) {
+            Icon(
+                Icons.Filled.Lightbulb,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = if (active) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    skill.name,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    (if (skill.fromNote) "Nota da pasta · " else "Criada no app · ") +
+                        skill.content.replace("\n", " "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (!skill.fromNote) {
+                IconButton(onClick = { onDeleteSkill(skill) }) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "Apagar habilidade",
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            Switch(
+                checked = active,
+                onCheckedChange = { on -> onToggleSkill(skill.id, on) }
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+    Spacer(Modifier.height(14.dp))
+    Button(
+        onClick = { showEditor = true },
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Nova habilidade")
+    }
+    if (folderLinked) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = {
+                onRefreshSkills()
+                Toast.makeText(
+                    context, "Relendo as notas da pasta Habilidades...",
+                    Toast.LENGTH_SHORT
+                ).show()
+            },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Reler notas da pasta")
+        }
+    }
+    if (showEditor) {
+        var name by remember { mutableStateOf("") }
+        var content by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showEditor = false },
+            title = { Text("Nova habilidade") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Nome da habilidade") },
+                        placeholder = { Text("Ex.: Resumir vídeo do YouTube") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = content,
+                        onValueChange = { content = it },
+                        label = { Text("Como fazer (passo a passo)") },
+                        placeholder = {
+                            Text(
+                                "Ex.: Quando eu mandar um link de vídeo, resuma " +
+                                    "em 5 tópicos e diga os pontos principais..."
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onCreateSkill(name.trim(), content.trim())
+                        showEditor = false
+                    },
+                    enabled = name.isNotBlank() && content.isNotBlank()
+                ) { Text("Salvar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditor = false }) { Text("Cancelar") }
+            }
+        )
+    }
+}

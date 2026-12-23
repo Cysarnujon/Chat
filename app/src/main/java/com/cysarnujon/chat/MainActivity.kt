@@ -74,6 +74,11 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.material.icons.filled.FormatLineSpacing
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
@@ -169,6 +174,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -182,6 +189,12 @@ import androidx.core.content.ContextCompat
 import com.cysarnujon.chat.data.AGENTS
 import com.cysarnujon.chat.data.AgentType
 import com.cysarnujon.chat.data.NoteAgents
+import com.cysarnujon.chat.data.NoteSkills
+import com.cysarnujon.chat.data.Skill
+import com.cysarnujon.chat.data.skillsFromJson
+import com.cysarnujon.chat.data.skillsToJson
+import com.cysarnujon.chat.data.stringSetFromJson
+import com.cysarnujon.chat.data.stringSetToJson
 import com.cysarnujon.chat.data.Attachment
 import com.cysarnujon.chat.data.ChatMessage
 import com.cysarnujon.chat.data.Conversation
@@ -379,6 +392,30 @@ fun ChatApp() {
     var locked by remember { mutableStateOf(false) }
     var speakingMsgId by remember { mutableStateOf<String?>(null) }
     var editingMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var deletingMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    var brainSheetOpen by remember { mutableStateOf(false) }
+
+    // ---- Cérebro (v1.9) ----
+    var instrucoes by remember { mutableStateOf("") }
+    var tom by remember { mutableStateOf("") }
+    var personalidade by remember { mutableStateOf("") }
+    var sobreVoce by remember { mutableStateOf("") }
+    var regras by remember { mutableStateOf("") }
+    var formato by remember { mutableStateOf("") }
+    var idioma by remember { mutableStateOf("") }
+    var appSkills by remember { mutableStateOf<List<Skill>>(emptyList()) }
+    var noteSkills by remember { mutableStateOf<List<Skill>>(emptyList()) }
+    var activeSkillIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    // ---- Personalização (v1.9) ----
+    var accentColor by remember { mutableStateOf("") }
+    var wallpaperColor by remember { mutableStateOf("") }
+    var wallpaperUri by remember { mutableStateOf("") }
+    var bubbleStyle by remember { mutableStateOf("arredondado") }
+    var showAvatars by remember { mutableStateOf(false) }
+    var userAvatarUri by remember { mutableStateOf("") }
+    var aiAvatarUri by remember { mutableStateOf("") }
+    var messageSpacing by remember { mutableStateOf("normal") }
 
     var sidebarTab by remember { mutableStateOf("configuracoes") }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -407,6 +444,41 @@ fun ChatApp() {
             noteAgents = withContext(Dispatchers.IO) { NoteAgents.read(context, uri) }
         }
     }
+
+    /** Relê as habilidades das notas da pasta "Habilidades". */
+    fun refreshNoteSkills() {
+        if (!saveFolderEnabled || saveFolderUri.isBlank()) {
+            noteSkills = emptyList()
+            return
+        }
+        val uri = saveFolderUri
+        scope.launch {
+            noteSkills = withContext(Dispatchers.IO) { NoteSkills.read(context, uri) }
+        }
+    }
+
+    /** Habilidades do app + das notas (nome repetido: a do app ganha "(app)"). */
+    fun allSkills(): List<Skill> {
+        val noteNames = noteSkills.map { it.name.lowercase() }.toSet()
+        val fromApp = appSkills.map { skill ->
+            if (skill.name.lowercase() in noteNames) {
+                skill.copy(name = skill.name + " (app)")
+            } else skill
+        }
+        return (noteSkills + fromApp).sortedBy { it.name.lowercase() }
+    }
+
+    /** Texto do Cérebro que entra na instrução de sistema. */
+    fun brainText(): String = composeBrainText(
+        instrucoes = instrucoes,
+        tom = tom,
+        personalidade = personalidade,
+        sobreVoce = sobreVoce,
+        regras = regras,
+        formato = formato,
+        idioma = idioma,
+        activeSkills = allSkills().filter { it.id in activeSkillIds }
+    )
 
     /** Embutidos + agentes de nota (nome repetido ganha "(nota)" para distinguir). */
     fun allAgents(): List<AgentType> {
@@ -533,12 +605,30 @@ fun ChatApp() {
         biometricLock = prefs.biometricLock
         notifyDone = prefs.notifyDone
         usageJson = prefs.usageJson
+        instrucoes = prefs.instrucoes
+        tom = prefs.tom
+        personalidade = prefs.personalidade
+        sobreVoce = prefs.sobreVoce
+        regras = prefs.regras
+        formato = prefs.formato
+        idioma = prefs.idioma
+        appSkills = skillsFromJson(prefs.skillsJson)
+        activeSkillIds = stringSetFromJson(prefs.activeSkillsJson)
+        accentColor = prefs.accentColor
+        wallpaperColor = prefs.wallpaperColor
+        wallpaperUri = prefs.wallpaperUri
+        bubbleStyle = prefs.bubbleStyle
+        showAvatars = prefs.showAvatars
+        userAvatarUri = prefs.userAvatarUri
+        aiAvatarUri = prefs.aiAvatarUri
+        messageSpacing = prefs.messageSpacing
         if (prefs.biometricLock) locked = true
         conversations.clear()
         conversations.addAll(conversationsFromJson(prefs.conversationsJson))
         activeConversationId = conversations.firstOrNull()?.id
         loaded = true
         refreshNoteAgents()
+        refreshNoteSkills()
     }
 
     fun addErrorMessage(text: String) {
@@ -633,7 +723,8 @@ fun ChatApp() {
                 webSearch = webSearch,
                 folderContext = folderContext,
                 temperature = temperature,
-                memoryText = memoryText
+                memoryText = memoryText,
+                brainText = brainText()
             ).collect { event ->
                 when (event) {
                     is StreamEvent.Delta -> streamingText += event.text
@@ -1015,7 +1106,8 @@ fun ChatApp() {
                 apiKey = geminiKey,
                 model = liveModel,
                 systemInstruction = ChatApi.systemInstruction(
-                    provider, liveModel, agent
+                    provider, liveModel, agent,
+                    memoryText = memoryText, brainText = brainText()
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro.",
                 onStatus = { status -> scope.launch { if (callActive) callStatus = status } },
                 onTranscript = { text -> scope.launch { if (callActive) callTranscript = text } },
@@ -1145,6 +1237,20 @@ fun ChatApp() {
         prefs.put("autoFallback", autoFallback)
         prefs.put("notifyDone", notifyDone)
         prefs.put("usageJson", usageJson)
+        prefs.put("instrucoes", instrucoes)
+        prefs.put("tom", tom)
+        prefs.put("personalidade", personalidade)
+        prefs.put("sobreVoce", sobreVoce)
+        prefs.put("regras", regras)
+        prefs.put("formato", formato)
+        prefs.put("idioma", idioma)
+        prefs.put("skillsJson", skillsToJson(appSkills))
+        prefs.put("activeSkillsJson", stringSetToJson(activeSkillIds))
+        prefs.put("accentColor", accentColor)
+        prefs.put("wallpaperColor", wallpaperColor)
+        prefs.put("bubbleStyle", bubbleStyle)
+        prefs.put("showAvatars", showAvatars)
+        prefs.put("messageSpacing", messageSpacing)
         val models = JSONObject()
         for ((id, model) in modelByProvider) models.put(id, model)
         prefs.put("models", models)
@@ -1183,6 +1289,20 @@ fun ChatApp() {
             autoFallback = prefs.optBoolean("autoFallback", autoFallback)
             notifyDone = prefs.optBoolean("notifyDone", notifyDone)
             usageJson = prefs.optString("usageJson", usageJson)
+            instrucoes = prefs.optString("instrucoes", instrucoes)
+            tom = prefs.optString("tom", tom)
+            personalidade = prefs.optString("personalidade", personalidade)
+            sobreVoce = prefs.optString("sobreVoce", sobreVoce)
+            regras = prefs.optString("regras", regras)
+            formato = prefs.optString("formato", formato)
+            idioma = prefs.optString("idioma", idioma)
+            appSkills = skillsFromJson(prefs.optString("skillsJson", ""))
+            activeSkillIds = stringSetFromJson(prefs.optString("activeSkillsJson", ""))
+            accentColor = prefs.optString("accentColor", accentColor)
+            wallpaperColor = prefs.optString("wallpaperColor", wallpaperColor)
+            bubbleStyle = prefs.optString("bubbleStyle", bubbleStyle)
+            showAvatars = prefs.optBoolean("showAvatars", showAvatars)
+            messageSpacing = prefs.optString("messageSpacing", messageSpacing)
             val models = prefs.optJSONObject("models") ?: JSONObject()
             modelByProvider = models.keys().asSequence()
                 .associateWith { models.optString(it) }
@@ -1210,6 +1330,20 @@ fun ChatApp() {
                 store.setAutoFallback(autoFallback)
                 store.setNotifyDone(notifyDone)
                 store.setUsage(usageJson)
+                store.setInstrucoes(instrucoes)
+                store.setTom(tom)
+                store.setPersonalidade(personalidade)
+                store.setSobreVoce(sobreVoce)
+                store.setRegras(regras)
+                store.setFormato(formato)
+                store.setIdioma(idioma)
+                store.setSkills(skillsToJson(appSkills))
+                store.setActiveSkills(stringSetToJson(activeSkillIds))
+                store.setAccentColor(accentColor)
+                store.setWallpaperColor(wallpaperColor)
+                store.setBubbleStyle(bubbleStyle)
+                store.setShowAvatars(showAvatars)
+                store.setMessageSpacing(messageSpacing)
                 for ((id, model) in modelByProvider) store.setModel(id, model)
                 for ((id, model) in customModelByProvider) store.setCustomModel(id, model)
             }
@@ -1283,9 +1417,85 @@ fun ChatApp() {
         }
     }
 
+    // Cérebro: mesma seção no seletor do composer e nas Configurações.
+    val brainSection: @Composable () -> Unit = {
+        BrainSection(
+            memoryText = memoryText,
+            onMemoryChange = { value ->
+                memoryText = value
+                scope.launch { store.setMemoryText(value) }
+            },
+            instrucoes = instrucoes,
+            onInstrucoesChange = { value ->
+                instrucoes = value
+                scope.launch { store.setInstrucoes(value) }
+            },
+            tom = tom,
+            onTomChange = { value ->
+                tom = value
+                scope.launch { store.setTom(value) }
+            },
+            personalidade = personalidade,
+            onPersonalidadeChange = { value ->
+                personalidade = value
+                scope.launch { store.setPersonalidade(value) }
+            },
+            sobreVoce = sobreVoce,
+            onSobreVoceChange = { value ->
+                sobreVoce = value
+                scope.launch { store.setSobreVoce(value) }
+            },
+            regras = regras,
+            onRegrasChange = { value ->
+                regras = value
+                scope.launch { store.setRegras(value) }
+            },
+            formato = formato,
+            onFormatoChange = { value ->
+                formato = value
+                scope.launch { store.setFormato(value) }
+            },
+            idioma = idioma,
+            onIdiomaChange = { value ->
+                idioma = value
+                scope.launch { store.setIdioma(value) }
+            },
+            skills = allSkills(),
+            activeSkillIds = activeSkillIds,
+            onToggleSkill = { id, on ->
+                activeSkillIds = if (on) activeSkillIds + id else activeSkillIds - id
+                val json = stringSetToJson(activeSkillIds)
+                scope.launch { store.setActiveSkills(json) }
+            },
+            onCreateSkill = { name, content ->
+                val skill = Skill(
+                    id = "app:" + name.lowercase() + ":" + System.currentTimeMillis(),
+                    name = name, content = content
+                )
+                appSkills = appSkills + skill
+                activeSkillIds = activeSkillIds + skill.id
+                scope.launch {
+                    store.setSkills(skillsToJson(appSkills))
+                    store.setActiveSkills(stringSetToJson(activeSkillIds))
+                }
+                toast("Habilidade \"$name\" criada e ligada.")
+            },
+            onDeleteSkill = { skill ->
+                appSkills = appSkills.filterNot { it.id == skill.id }
+                activeSkillIds = activeSkillIds - skill.id
+                scope.launch {
+                    store.setSkills(skillsToJson(appSkills))
+                    store.setActiveSkills(stringSetToJson(activeSkillIds))
+                }
+            },
+            folderLinked = saveFolderEnabled && saveFolderUri.isNotBlank(),
+            onRefreshSkills = { refreshNoteSkills() }
+        )
+    }
+
     val fontFamily = rememberFontFamily(fontId)
 
-    ChatTheme(themeName = themeName, fontFamily = fontFamily) {
+    ChatTheme(themeName = themeName, fontFamily = fontFamily, accentHex = accentColor) {
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
@@ -1427,10 +1637,9 @@ fun ChatApp() {
                                 conversations.add(0, conv)
                                 activeConversationId = conv.id
                                 messagesVersion++
-                                toast("Modo temporário ligado: esta conversa não será salva.")
-                            } else {
-                                toast("Modo temporário desligado.")
                             }
+                            // Sem aviso de conversa temporária (pedido do usuário):
+                            // o ícone aceso já mostra o modo.
                         }) {
                             Icon(
                                 Icons.Filled.HistoryToggleOff,
@@ -1451,15 +1660,6 @@ fun ChatApp() {
                         }
                     }
 
-                    if (activeConversation()?.temporary == true) {
-                        Text(
-                            "Conversa temporária — não salva no histórico nem na pasta",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                        )
-                    }
                     if (compareEnabled) {
                         Text(
                             "Comparando com " +
@@ -1472,17 +1672,19 @@ fun ChatApp() {
                         )
                     }
 
-                    // Mensagens
+                    // Mensagens (com papel de parede atrás, se escolhido)
                     val conv = activeConversation()
                     @Suppress("UNUSED_EXPRESSION") messagesVersion
                     val messages = conv?.messages.orEmpty()
+                    Box(Modifier.weight(1f).fillMaxWidth()) {
+                        WallpaperBackground(wallpaperColor, wallpaperUri)
                     if (!loaded) {
-                        Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                             CircularProgressIndicator()
                         }
                     } else if (messages.isEmpty() && !sending) {
                         Welcome(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxSize(),
                             provider = provider,
                             hasKey = !store.getKey(provider.id).isNullOrBlank().also { keyVersion },
                             onOpenProviders = {
@@ -1492,7 +1694,7 @@ fun ChatApp() {
                         )
                     } else {
                         MessageList(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxSize(),
                             messages = messages,
                             streamingText = streamingText,
                             sending = sending,
@@ -1509,7 +1711,12 @@ fun ChatApp() {
                             fontScale = fontScale,
                             onEditMessage = { msg -> editingMsg = msg },
                             onRegenerateMessage = { msg -> regenerateMessage(msg) },
-                            onDeleteMessage = { msg -> deleteMessage(msg) },
+                            onDeleteMessage = { msg -> deletingMsg = msg },
+                            bubbleStyle = bubbleStyle,
+                            showAvatars = showAvatars,
+                            userAvatarUri = userAvatarUri,
+                            aiAvatarUri = aiAvatarUri,
+                            messageSpacing = messageSpacing,
                             onSpeakMessage = { msg -> toggleSpeak(msg) },
                             speakingMsgId = speakingMsgId,
                             onHighlightsChange = { msg, highlights ->
@@ -1522,6 +1729,7 @@ fun ChatApp() {
                                 }
                             }
                         )
+                    }
                     }
 
                     // Pastas de trabalho anexadas a esta conversa
@@ -1644,14 +1852,6 @@ fun ChatApp() {
                             scope.launch { store.setCustomModel(provider.id, value) }
                         },
                         webSearch = webSearch,
-                        onWebSearchChange = { on ->
-                            webSearch = on
-                            scope.launch { store.setWebSearch(on) }
-                            toast(
-                                if (on) "Busca na internet ligada — vale para qualquer provedor e modelo."
-                                else "Busca na internet desligada."
-                            )
-                        },
                         hasAttachments = pendingAttachments.isNotEmpty(),
                         sending = sending,
                         dictating = dictating,
@@ -1706,13 +1906,8 @@ fun ChatApp() {
                             }
                         },
                         onStop = { stopSending() },
-                        quickPrompts = quickPrompts,
-                        onPromptPick = { prompt ->
-                            input = if (input.isBlank()) prompt.text
-                            else input.trimEnd() + " " + prompt.text
-                        },
-                        compareEnabled = compareEnabled,
-                        onCompareClick = { compareDialogOpen = true }
+                        activeSkillCount = activeSkillIds.size,
+                        onBrainClick = { brainSheetOpen = true }
                     )
                 }
             }
@@ -1720,6 +1915,26 @@ fun ChatApp() {
 
         if (attachSheetOpen) {
             AttachSheet(
+                webSearch = webSearch,
+                onWebSearchChange = { on ->
+                    webSearch = on
+                    scope.launch { store.setWebSearch(on) }
+                    toast(
+                        if (on) "Busca na internet ligada — vale para qualquer provedor e modelo."
+                        else "Busca na internet desligada."
+                    )
+                },
+                quickPrompts = quickPrompts,
+                onPromptPick = { prompt ->
+                    attachSheetOpen = false
+                    input = if (input.isBlank()) prompt.text
+                    else input.trimEnd() + " " + prompt.text
+                },
+                compareEnabled = compareEnabled,
+                onCompareClick = {
+                    attachSheetOpen = false
+                    compareDialogOpen = true
+                },
                 onDismiss = { attachSheetOpen = false },
                 onCamera = { attachSheetOpen = false; launchCamera() },
                 onPick = { mime -> attachSheetOpen = false; filePicker.launch(mime) },
@@ -1787,6 +2002,7 @@ fun ChatApp() {
                             store.setSaveFolder(enabled, saveFolderUri, saveFolderName)
                         }
                         refreshNoteAgents()
+                        refreshNoteSkills()
                         if (enabled) syncConversationNotes()
                     },
                     onSaveFolderChosen = { uri, name ->
@@ -1796,6 +2012,7 @@ fun ChatApp() {
                         scope.launch { store.setSaveFolder(true, uri, name) }
                         toast("Conversas serão salvas em: $name")
                         refreshNoteAgents()
+                        refreshNoteSkills()
                         syncConversationNotes()
                     },
                     onPinConversation = { },
@@ -1805,11 +2022,6 @@ fun ChatApp() {
                     onFontScaleChange = { value ->
                         fontScale = value
                         scope.launch { store.setFontScale(value) }
-                    },
-                    memoryText = memoryText,
-                    onMemoryChange = { value ->
-                        memoryText = value
-                        scope.launch { store.setMemoryText(value) }
                     },
                     quickPrompts = quickPrompts,
                     onPromptsChange = { list ->
@@ -1848,6 +2060,47 @@ fun ChatApp() {
                     usageJson = usageJson,
                     backupExport = { buildBackupJson() },
                     onRestoreBackup = { json -> restoreBackup(json) },
+                    brainSection = brainSection,
+                    accentColor = accentColor,
+                    onAccentColorChange = { value ->
+                        accentColor = value
+                        scope.launch { store.setAccentColor(value) }
+                    },
+                    wallpaperColor = wallpaperColor,
+                    onWallpaperColorChange = { value ->
+                        wallpaperColor = value
+                        scope.launch { store.setWallpaperColor(value) }
+                    },
+                    wallpaperUri = wallpaperUri,
+                    onWallpaperUriChange = { value ->
+                        wallpaperUri = value
+                        scope.launch { store.setWallpaperUri(value) }
+                    },
+                    bubbleStyle = bubbleStyle,
+                    onBubbleStyleChange = { value ->
+                        bubbleStyle = value
+                        scope.launch { store.setBubbleStyle(value) }
+                    },
+                    showAvatars = showAvatars,
+                    onShowAvatarsChange = { on ->
+                        showAvatars = on
+                        scope.launch { store.setShowAvatars(on) }
+                    },
+                    userAvatarUri = userAvatarUri,
+                    onUserAvatarUriChange = { value ->
+                        userAvatarUri = value
+                        scope.launch { store.setUserAvatarUri(value) }
+                    },
+                    aiAvatarUri = aiAvatarUri,
+                    onAiAvatarUriChange = { value ->
+                        aiAvatarUri = value
+                        scope.launch { store.setAiAvatarUri(value) }
+                    },
+                    messageSpacing = messageSpacing,
+                    onMessageSpacingChange = { value ->
+                        messageSpacing = value
+                        scope.launch { store.setMessageSpacing(value) }
+                    },
                     showSettingsButton = false,
                     onOpenConversation = { id ->
                         settingsOpen = false
@@ -1857,6 +2110,77 @@ fun ChatApp() {
                     }
                 )
             }
+        }
+
+        // Cérebro aberto pelo seletor do composer
+        if (brainSheetOpen) {
+            ModalBottomSheet(
+                onDismissRequest = { brainSheetOpen = false },
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = MaterialTheme.colorScheme.background
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 640.dp)
+                        .verticalScroll(rememberScrollState())
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(horizontal = 20.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Psychology, contentDescription = null,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            "Cérebro",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = { brainSheetOpen = false }) {
+                            Icon(Icons.Filled.Close, contentDescription = "Fechar Cérebro")
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    brainSection()
+                    Spacer(Modifier.height(20.dp))
+                }
+            }
+        }
+
+        // Apagar mensagem: confirmação antes (ele já apagou sem querer)
+        deletingMsg?.let { msg ->
+            AlertDialog(
+                onDismissRequest = { deletingMsg = null },
+                title = { Text("Apagar mensagem?") },
+                text = {
+                    Text(
+                        "\"" + msg.text.take(160) +
+                            (if (msg.text.length > 160) "..." else "") + "\"\n\n" +
+                            "A mensagem sai da conversa" +
+                            (if (saveFolderEnabled) " e da nota na pasta." else ".")
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            deletingMsg = null
+                            deleteMessage(msg)
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = Color.White
+                        )
+                    ) { Text("Apagar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingMsg = null }) { Text("Cancelar") }
+                }
+            )
         }
 
         // Salvar resposta da IA numa pasta de trabalho (com confirmação)
@@ -2194,7 +2518,12 @@ private fun MessageList(
     onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
     onDeleteMessage: ((ChatMessage) -> Unit)? = null,
     onSpeakMessage: ((ChatMessage) -> Unit)? = null,
-    speakingMsgId: String? = null
+    speakingMsgId: String? = null,
+    bubbleStyle: String = "arredondado",
+    showAvatars: Boolean = false,
+    userAvatarUri: String = "",
+    aiAvatarUri: String = "",
+    messageSpacing: String = "normal"
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
@@ -2207,7 +2536,13 @@ private fun MessageList(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(
+            when (messageSpacing) {
+                "juntinhas" -> 4.dp
+                "separadas" -> 18.dp
+                else -> 10.dp
+            }
+        ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
     ) {
         items(messages, key = { it.id }) { msg ->
@@ -2216,7 +2551,9 @@ private fun MessageList(
                 onSaveToFolder = onSaveToFolder, onHighlightsChange = onHighlightsChange,
                 fontScale = fontScale, onEditMessage = onEditMessage,
                 onRegenerateMessage = onRegenerateMessage, onDeleteMessage = onDeleteMessage,
-                onSpeakMessage = onSpeakMessage, speaking = speakingMsgId == msg.id
+                onSpeakMessage = onSpeakMessage, speaking = speakingMsgId == msg.id,
+                bubbleStyle = bubbleStyle, showAvatars = showAvatars,
+                userAvatarUri = userAvatarUri, aiAvatarUri = aiAvatarUri
             )
         }
         if (sending) {
@@ -2246,7 +2583,9 @@ private fun MessageList(
                     MessageBubble(
                         ChatMessage(role = "assistant", text = streamingText),
                         onQuoteMessage = null,
-                        onQuoteText = null
+                        onQuoteText = null,
+                        bubbleStyle = bubbleStyle, showAvatars = showAvatars,
+                        userAvatarUri = userAvatarUri, aiAvatarUri = aiAvatarUri
                     )
                 }
             }
@@ -2270,6 +2609,16 @@ private class QuoteTextToolbar(
         private set
     private var copyAction: (() -> Unit)? = null
     private var selectAllAction: (() -> Unit)? = null
+    /** Retângulo da seleção na janela, para a barra aparecer perto da palavra. */
+    var selectionRect by mutableStateOf<Rect?>(null)
+        private set
+    /**
+     * Trecho capturado ao tocar em "Marcar". BUG corrigido (v1.9): antes o
+     * trecho era lido só ao tocar na cor — aí a seleção já tinha caído, o
+     * copiar nativo copiava e nada era marcado. Agora captura antes da paleta.
+     */
+    var capturedText by mutableStateOf("")
+        private set
 
     override var status: TextToolbarStatus
         get() = if (visible) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
@@ -2284,6 +2633,8 @@ private class QuoteTextToolbar(
     ) {
         copyAction = onCopyRequested
         selectAllAction = onSelectAllRequested
+        selectionRect = rect
+        capturedText = ""
         paletteVisible = false
         visible = true
     }
@@ -2294,8 +2645,17 @@ private class QuoteTextToolbar(
     }
 
     fun showPalette() {
+        // Captura o trecho AGORA, enquanto a seleção ainda existe.
+        // (O copiar nativo limpa a seleção e esconde a barra; por isso
+        // mostramos de novo, já com a paleta.)
+        capturedText = selectedText()
+        visible = true
         paletteVisible = true
     }
+
+    /** Trecho para marcar/desmarcar: o capturado, com leitura nova de reserva. */
+    fun textForHighlight(): String =
+        capturedText.ifBlank { selectedText() }
 
     /** Lê o trecho selecionado pelo mesmo truque do "Citar" (copia e lê a área de transferência). */
     fun selectedText(): String {
@@ -2332,7 +2692,11 @@ private fun MessageBubble(
     onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
     onDeleteMessage: ((ChatMessage) -> Unit)? = null,
     onSpeakMessage: ((ChatMessage) -> Unit)? = null,
-    speaking: Boolean = false
+    speaking: Boolean = false,
+    bubbleStyle: String = "arredondado",
+    showAvatars: Boolean = false,
+    userAvatarUri: String = "",
+    aiAvatarUri: String = ""
 ) {
     val isUser = msg.role == "user"
     val isError = msg.role == "error"
@@ -2364,7 +2728,15 @@ private fun MessageBubble(
         else emptyList()
     }
 
-    Column(Modifier.fillMaxWidth()) {
+    var containerPos by remember(msg.id) { mutableStateOf(IntOffset.Zero) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                containerPos = IntOffset(pos.x.toInt(), pos.y.toInt())
+            }
+    ) {
     Box(Modifier.fillMaxWidth()) {
         // Ícone de responder que aparece atrás do balão durante o arrasto.
         if (canQuote && offsetX.value > 4f) {
@@ -2402,21 +2774,32 @@ private fun MessageBubble(
                         }
                     } else Modifier
                 ),
-            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.Bottom
         ) {
+            if (showAvatars && !isUser && !isError) {
+                MessageAvatar(aiAvatarUri, isUser = false)
+                Spacer(Modifier.width(8.dp))
+            }
             Surface(
                 modifier = Modifier.widthIn(max = 560.dp),
-                shape = if (isUser)
-                    RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
-                else
-                    RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp),
+                shape = when (bubbleStyle) {
+                    "quadrado" -> RoundedCornerShape(6.dp)
+                    "sem" -> RoundedCornerShape(0.dp)
+                    else -> if (isUser)
+                        RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
+                    else
+                        RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp)
+                },
                 color = when {
                     isError -> Color.Transparent
+                    bubbleStyle == "sem" -> Color.Transparent
                     isUser -> MaterialTheme.colorScheme.primary
                     else -> MaterialTheme.colorScheme.surface
                 },
                 contentColor = when {
                     isError -> MaterialTheme.colorScheme.error
+                    bubbleStyle == "sem" -> MaterialTheme.colorScheme.onBackground
                     isUser -> MaterialTheme.colorScheme.onPrimary
                     else -> MaterialTheme.colorScheme.onSurface
                 },
@@ -2424,7 +2807,128 @@ private fun MessageBubble(
                     androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)
                 else null
             ) {
-                Column(Modifier.padding(horizontal = 15.dp, vertical = 11.dp)) {
+                Column(
+                    Modifier.padding(
+                        start = 15.dp, end = 8.dp, top = 6.dp, bottom = 11.dp
+                    )
+                ) {
+                    // Três pontinhos DENTRO do bloco da mensagem (pedido do
+                    // usuário): editar/apagar/regenerar/ouvir/salvar etc.
+                    if (onQuoteMessage != null && !isError) {
+                        var menuOpen by remember(msg.id) { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Box {
+                                IconButton(
+                                    onClick = { menuOpen = true },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.MoreVert,
+                                        contentDescription = "Opções da mensagem",
+                                        modifier = Modifier.size(19.dp),
+                                        tint = LocalContentColor.current.copy(alpha = 0.75f)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = menuOpen,
+                                    onDismissRequest = { menuOpen = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Copiar mensagem") },
+                                        onClick = {
+                                            menuOpen = false
+                                            clipboard.setText(
+                                                androidx.compose.ui.text.AnnotatedString(msg.text)
+                                            )
+                                        }
+                                    )
+                                    if (canQuote) {
+                                        DropdownMenuItem(
+                                            text = { Text("Responder citando") },
+                                            onClick = {
+                                                menuOpen = false
+                                                onQuoteMessage(msg)
+                                            }
+                                        )
+                                    }
+                                    if (isUser && onEditMessage != null && msg.text.isNotBlank()) {
+                                        DropdownMenuItem(
+                                            text = { Text("Editar e reenviar") },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Edit, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onEditMessage(msg)
+                                            }
+                                        )
+                                    }
+                                    if (!isUser && onRegenerateMessage != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Regenerar resposta") },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Refresh, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onRegenerateMessage(msg)
+                                            }
+                                        )
+                                    }
+                                    if (!isUser && onSpeakMessage != null && msg.text.isNotBlank()) {
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    if (speaking) "Parar de ouvir"
+                                                    else "Ouvir resposta"
+                                                )
+                                            },
+                                            leadingIcon = {
+                                                Icon(
+                                                    if (speaking) Icons.Filled.Stop
+                                                    else Icons.Filled.VolumeUp,
+                                                    contentDescription = null
+                                                )
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onSpeakMessage(msg)
+                                            }
+                                        )
+                                    }
+                                    if (onSaveToFolder != null && msg.role == "assistant" &&
+                                        msg.text.isNotBlank()
+                                    ) {
+                                        DropdownMenuItem(
+                                            text = { Text("Salvar na pasta") },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Save, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onSaveToFolder(msg)
+                                            }
+                                        )
+                                    }
+                                    if (onDeleteMessage != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Apagar mensagem") },
+                                            leadingIcon = {
+                                                Icon(Icons.Filled.Delete, contentDescription = null)
+                                            },
+                                            onClick = {
+                                                menuOpen = false
+                                                onDeleteMessage(msg)
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     // Bloco da citação dentro do balão
                     if (!msg.quotedText.isNullOrBlank()) {
                         Row(
@@ -2516,74 +3020,11 @@ private fun MessageBubble(
                             color = LocalContentColor.current.copy(alpha = 0.65f)
                         )
                     }
-                    if (onSaveToFolder != null && msg.role == "assistant" && msg.text.isNotBlank()) {
-                        Spacer(Modifier.height(6.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
-                                .clickable { onSaveToFolder(msg) }
-                                .padding(horizontal = 11.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Salvar na pasta", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp))
-                        }
-                    }
                 }
             }
-        }
-    }
-
-    // Ações da mensagem: ouvir/regenerar (IA), editar (você), apagar.
-    if (onQuoteMessage != null && !isError) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = 2.dp),
-            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (!isUser && onSpeakMessage != null && msg.text.isNotBlank()) {
-                IconButton(onClick = { onSpeakMessage(msg) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        if (speaking) Icons.Filled.Stop else Icons.Filled.VolumeUp,
-                        contentDescription = if (speaking) "Parar de ouvir" else "Ouvir resposta",
-                        modifier = Modifier.size(19.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            if (!isUser && onRegenerateMessage != null) {
-                IconButton(onClick = { onRegenerateMessage(msg) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Filled.Refresh,
-                        contentDescription = "Regenerar resposta",
-                        modifier = Modifier.size(19.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            if (isUser && onEditMessage != null && msg.text.isNotBlank()) {
-                IconButton(onClick = { onEditMessage(msg) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Filled.Edit,
-                        contentDescription = "Editar e reenviar",
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-            if (onDeleteMessage != null) {
-                IconButton(onClick = { onDeleteMessage(msg) }, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Filled.Delete,
-                        contentDescription = "Apagar mensagem",
-                        modifier = Modifier.size(18.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            if (showAvatars && isUser && !isError) {
+                Spacer(Modifier.width(8.dp))
+                MessageAvatar(userAvatarUri, isUser = true)
             }
         }
     }
@@ -2599,11 +3040,25 @@ private fun MessageBubble(
         LinkPreviewCard(link, Modifier.fillMaxWidth())
     }
 
-        // Menu flutuante da seleção (não rouba o foco, para não desfazer a seleção).
+        // Menu flutuante da seleção PERTO da palavra selecionada (pedido do
+        // usuário), ancorado no retângulo da seleção; não rouba o foco,
+        // para não desfazer a seleção.
         if (toolbar.visible) {
+            val rect = toolbar.selectionRect
+            val popupOffset = if (rect != null && rect.width > 0f) {
+                val approxHalfWidth = with(density) { 150.dp.roundToPx() }
+                val above = with(density) { 58.dp.roundToPx() }
+                IntOffset(
+                    x = (rect.center.x.toInt() - containerPos.x - approxHalfWidth)
+                        .coerceAtLeast(0),
+                    y = rect.top.toInt() - containerPos.y - above
+                )
+            } else {
+                IntOffset(0, with(density) { (-54).dp.roundToPx() })
+            }
             Popup(
-                alignment = Alignment.TopCenter,
-                offset = IntOffset(0, with(density) { (-54).dp.roundToPx() }),
+                alignment = Alignment.TopStart,
+                offset = popupOffset,
                 onDismissRequest = { toolbar.hide() },
                 properties = PopupProperties(focusable = false)
             ) {
@@ -2636,7 +3091,7 @@ private fun MessageBubble(
                                                 CircleShape
                                             )
                                             .clickable {
-                                                val trecho = toolbar.selectedText()
+                                                val trecho = toolbar.textForHighlight()
                                                 toolbar.hide()
                                                 if (trecho.isNotEmpty()) {
                                                     val existing = msg.highlights.firstOrNull {
@@ -2662,7 +3117,7 @@ private fun MessageBubble(
                             }
                             if (msg.highlights.isNotEmpty()) {
                                 TextButton(onClick = {
-                                    val trecho = toolbar.selectedText()
+                                    val trecho = toolbar.textForHighlight()
                                     toolbar.hide()
                                     if (trecho.isNotEmpty()) {
                                         val updated = msg.highlights.filterNot {
@@ -2700,9 +3155,87 @@ private fun MessageBubble(
     }
 }
 
+/** Avatar redondo ao lado da mensagem (foto escolhida ou ícone padrão). */
+@Composable
+private fun MessageAvatar(uriString: String, isUser: Boolean) {
+    val context = LocalContext.current
+    val bitmap = remember(uriString) {
+        if (uriString.isBlank()) null else try {
+            context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(34.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = if (isUser) "Seu avatar" else "Avatar da IA",
+                modifier = Modifier.size(34.dp).clip(CircleShape),
+                contentScale = ContentScale.Crop
+            )
+        } else {
+            Icon(
+                if (isUser) Icons.Filled.Person else Icons.Filled.SmartToy,
+                contentDescription = if (isUser) "Seu avatar" else "Avatar da IA",
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+/** Papel de parede atrás das mensagens: imagem escolhida ou cor. */
+@Composable
+private fun WallpaperBackground(colorHex: String, uriString: String) {
+    val context = LocalContext.current
+    val bitmap = remember(uriString) {
+        if (uriString.isBlank()) null else try {
+            context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
+                android.graphics.BitmapFactory.decodeStream(it)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+    val color = remember(colorHex) {
+        try {
+            if (colorHex.isBlank()) null
+            else Color(android.graphics.Color.parseColor(colorHex))
+        } catch (_: Exception) {
+            null
+        }
+    }
+    when {
+        bitmap != null -> Image(
+            bitmap = bitmap.asImageBitmap(),
+            contentDescription = null,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop,
+            alpha = 0.55f
+        )
+        color != null -> Box(Modifier.fillMaxSize().background(color))
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AttachSheet(
+    webSearch: Boolean = false,
+    onWebSearchChange: (Boolean) -> Unit = {},
+    quickPrompts: List<QuickPrompt> = emptyList(),
+    onPromptPick: (QuickPrompt) -> Unit = {},
+    compareEnabled: Boolean = false,
+    onCompareClick: () -> Unit = {},
     onDismiss: () -> Unit,
     onCamera: () -> Unit,
     onPick: (String) -> Unit,
@@ -2717,11 +3250,13 @@ private fun AttachSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = 640.dp)
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 8.dp)
         ) {
             Text(
-                "Anexar",
+                "Anexar e mais",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
             Spacer(Modifier.height(16.dp))
@@ -2751,14 +3286,142 @@ private fun AttachSheet(
                 Spacer(Modifier.width(96.dp))
                 Spacer(Modifier.width(96.dp))
             }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Pasta: a IA lê o material dela e pode salvar arquivos gerados ali dentro. " +
-                    "Dá para anexar várias pastas na mesma conversa.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
             Spacer(Modifier.height(20.dp))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            // Raio (prompts), comparar modelos e internet moram aqui dentro
+            // do "+" (pedido do usuário), não mais embaixo do composer.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onWebSearchChange(!webSearch) }
+                    .padding(horizontal = 2.dp, vertical = 12.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Language, contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    tint = if (webSearch) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(13.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Busca na internet",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = FontWeight.SemiBold, fontSize = 16.sp
+                        )
+                    )
+                    Text(
+                        if (webSearch) "Ligada — vale para qualquer modelo"
+                        else "Desligada",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(checked = webSearch, onCheckedChange = onWebSearchChange)
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onCompareClick() }
+                    .padding(horizontal = 2.dp, vertical = 12.dp)
+            ) {
+                Icon(
+                    Icons.Filled.CompareArrows, contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                    tint = if (compareEnabled) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(13.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        "Comparar modelos",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = FontWeight.SemiBold, fontSize = 16.sp
+                        )
+                    )
+                    Text(
+                        if (compareEnabled) "Ligado" else "Desligado",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Icon(
+                    Icons.Filled.ChevronRight, contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+            var promptsExpanded by remember { mutableStateOf(false) }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { promptsExpanded = !promptsExpanded }
+                    .padding(horizontal = 2.dp, vertical = 12.dp)
+            ) {
+                Icon(
+                    Icons.Filled.Bolt, contentDescription = null,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(Modifier.width(13.dp))
+                Text(
+                    "Prompts prontos",
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold, fontSize = 16.sp
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    if (promptsExpanded) Icons.Filled.KeyboardArrowUp
+                    else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (promptsExpanded) {
+                if (quickPrompts.isEmpty()) {
+                    Text(
+                        "Nenhum prompt ainda. Crie em Configurações → Prompts prontos.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 39.dp, bottom = 12.dp)
+                    )
+                }
+                quickPrompts.forEach { prompt ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onPromptPick(prompt) }
+                            .padding(start = 39.dp, end = 2.dp, top = 9.dp, bottom = 9.dp)
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                prompt.title.ifBlank { prompt.text.take(40) },
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                prompt.text,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            Spacer(Modifier.height(12.dp))
         }
     }
 }
@@ -2866,7 +3529,6 @@ private fun Composer(
     customModel: String,
     onCustomModelChange: (String) -> Unit,
     webSearch: Boolean,
-    onWebSearchChange: (Boolean) -> Unit,
     hasAttachments: Boolean,
     sending: Boolean,
     dictating: Boolean,
@@ -2874,10 +3536,8 @@ private fun Composer(
     onMic: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit,
-    quickPrompts: List<QuickPrompt> = emptyList(),
-    onPromptPick: (QuickPrompt) -> Unit = {},
-    compareEnabled: Boolean = false,
-    onCompareClick: () -> Unit = {}
+    activeSkillCount: Int = 0,
+    onBrainClick: () -> Unit = {}
 ) {
     Column(
         modifier = Modifier
@@ -2950,22 +3610,15 @@ private fun Composer(
                         }
                     }
                 }
-                // Linha de baixo: agente, modelo e Web (só ícone) numa linha só.
+                // Linha de baixo: SÓ três seletores, esquerda para direita —
+                // Modelos, Agentes e Cérebro (pedido do usuário), bem
+                // organizados e sem espremer: o modelo fica com o espaço
+                // maior e o nome trunca com reticências, nunca colapsa.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.padding(top = 2.dp)
                 ) {
-                    SelectorChip(
-                        icon = null,
-                        label = agents.firstOrNull { it.id == agentId }?.name ?: "Agente",
-                        marked = agents.any { it.id == agentId },
-                        options = agents.map { it.id to it.name },
-                        selectedId = agentId,
-                        onSelect = onAgentChange,
-                        onExpand = onAgentSelectorOpen,
-                        modifier = Modifier.widthIn(min = 80.dp, max = 104.dp)
-                    )
                     SelectorChip(
                         icon = Icons.Filled.Memory,
                         label = when {
@@ -2979,99 +3632,68 @@ private fun Composer(
                             (CUSTOM_MODEL to "Modelo personalizado..."),
                         selectedId = selectedModel,
                         onSelect = onModelChange,
-                        modifier = Modifier.weight(1f).widthIn(min = 130.dp)
+                        modifier = Modifier.weight(1.35f).widthIn(min = 108.dp),
+                        trailingIcon = if (webSearch) Icons.Filled.Language else null
                     )
-                    // Prompts prontos (atalho rápido)
-                    var promptsOpen by remember { mutableStateOf(false) }
-                    Box {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                                .clickable { promptsOpen = true }
-                        ) {
-                            Icon(
-                                Icons.Filled.Bolt,
-                                contentDescription = "Prompts prontos",
-                                modifier = Modifier.size(21.dp),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        DropdownMenu(
-                            expanded = promptsOpen,
-                            onDismissRequest = { promptsOpen = false }
-                        ) {
-                            if (quickPrompts.isEmpty()) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text("Nenhum prompt ainda. Crie em Configurações > Prompts prontos.")
-                                    },
-                                    onClick = { promptsOpen = false }
-                                )
-                            }
-                            quickPrompts.forEach { prompt ->
-                                DropdownMenuItem(
-                                    text = { Text(prompt.title.ifBlank { prompt.text.take(40) }) },
-                                    onClick = {
-                                        promptsOpen = false
-                                        onPromptPick(prompt)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                    // Comparar modelos
-                    Box(
-                        contentAlignment = Alignment.Center,
+                    SelectorChip(
+                        icon = null,
+                        label = agents.firstOrNull { it.id == agentId }?.name ?: "Agente",
+                        marked = agents.any { it.id == agentId },
+                        options = agents.map { it.id to it.name },
+                        selectedId = agentId,
+                        onSelect = onAgentChange,
+                        onExpand = onAgentSelectorOpen,
+                        modifier = Modifier.weight(1f).widthIn(min = 76.dp)
+                    )
+                    // Cérebro: Memória, Instruções, Habilidades, Tom etc.
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
+                            .weight(1f)
+                            .widthIn(min = 90.dp)
+                            .clip(RoundedCornerShape(999.dp))
                             .background(
-                                if (compareEnabled) MaterialTheme.colorScheme.primary
+                                if (activeSkillCount > 0) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.surfaceVariant
                             )
                             .border(
-                                if (compareEnabled) 1.5.dp else 1.dp,
-                                if (compareEnabled) MaterialTheme.colorScheme.primary
+                                if (activeSkillCount > 0) 1.5.dp else 1.dp,
+                                if (activeSkillCount > 0) MaterialTheme.colorScheme.primary
                                 else MaterialTheme.colorScheme.outline,
-                                CircleShape
+                                RoundedCornerShape(999.dp)
                             )
-                            .clickable { onCompareClick() }
+                            .clickable { onBrainClick() }
+                            .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
                     ) {
                         Icon(
-                            Icons.Filled.CompareArrows,
-                            contentDescription = "Comparar modelos",
-                            modifier = Modifier.size(21.dp),
-                            tint = if (compareEnabled) MaterialTheme.colorScheme.onPrimary
+                            Icons.Filled.Psychology,
+                            contentDescription = "Cérebro",
+                            modifier = Modifier.size(20.dp),
+                            tint = if (activeSkillCount > 0)
+                                MaterialTheme.colorScheme.onPrimary
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                    // Busca na internet: só o globo, estado bem visível.
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (webSearch) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                            .border(
-                                if (webSearch) 1.5.dp else 1.dp,
-                                if (webSearch) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outline,
-                                CircleShape
-                            )
-                            .clickable { onWebSearchChange(!webSearch) }
-                    ) {
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (activeSkillCount > 0) "Cérebro · $activeSkillCount"
+                            else "Cérebro",
+                            color = if (activeSkillCount > 0)
+                                MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp
+                            ),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Icon(
-                            Icons.Filled.Language,
-                            contentDescription = if (webSearch) "Desligar busca na internet" else "Ligar busca na internet",
-                            modifier = Modifier.size(22.dp),
-                            tint = if (webSearch) MaterialTheme.colorScheme.onPrimary
+                            Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                            tint = if (activeSkillCount > 0)
+                                MaterialTheme.colorScheme.onPrimary
                             else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -3102,7 +3724,8 @@ private fun SelectorChip(
     selectedId: String,
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
-    onExpand: () -> Unit = {}
+    onExpand: () -> Unit = {},
+    trailingIcon: ImageVector? = null
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -3140,6 +3763,17 @@ private fun SelectorChip(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false).widthIn(min = 38.dp)
             )
+            if (trailingIcon != null) {
+                // Globinho pequeno: internet ligada (liga/desliga fica no "+").
+                Icon(
+                    trailingIcon,
+                    contentDescription = "Busca na internet ligada",
+                    modifier = Modifier.size(15.dp),
+                    tint = if (marked) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(2.dp))
+            }
             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(20.dp),
                 tint = if (marked) MaterialTheme.colorScheme.onPrimary
                 else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -3308,8 +3942,6 @@ private fun SidebarContent(
     onExportConversation: (Conversation, Boolean) -> Unit = { _, _ -> },
     fontScale: Float = 1f,
     onFontScaleChange: (Float) -> Unit = {},
-    memoryText: String = "",
-    onMemoryChange: (String) -> Unit = {},
     quickPrompts: List<QuickPrompt> = emptyList(),
     onPromptsChange: (List<QuickPrompt>) -> Unit = {},
     temperature: Float = 0.7f,
@@ -3322,7 +3954,24 @@ private fun SidebarContent(
     onNotifyDoneChange: (Boolean) -> Unit = {},
     usageJson: String = "",
     backupExport: () -> String = { "" },
-    onRestoreBackup: (String) -> Boolean = { false }
+    onRestoreBackup: (String) -> Boolean = { false },
+    brainSection: @Composable () -> Unit = {},
+    accentColor: String = "",
+    onAccentColorChange: (String) -> Unit = {},
+    wallpaperColor: String = "",
+    onWallpaperColorChange: (String) -> Unit = {},
+    wallpaperUri: String = "",
+    onWallpaperUriChange: (String) -> Unit = {},
+    bubbleStyle: String = "arredondado",
+    onBubbleStyleChange: (String) -> Unit = {},
+    showAvatars: Boolean = false,
+    onShowAvatarsChange: (Boolean) -> Unit = {},
+    userAvatarUri: String = "",
+    onUserAvatarUriChange: (String) -> Unit = {},
+    aiAvatarUri: String = "",
+    onAiAvatarUriChange: (String) -> Unit = {},
+    messageSpacing: String = "normal",
+    onMessageSpacingChange: (String) -> Unit = {}
 ) {
     Column(Modifier.fillMaxHeight()) {
         Row(
@@ -3367,13 +4016,18 @@ private fun SidebarContent(
                             "fontes" -> "Fontes"
                             "temas" -> "Temas"
                             "letra" -> "Tamanho da letra"
+                            "cor" -> "Cor de destaque"
+                            "papel" -> "Papel de parede"
+                            "balao" -> "Formato do balão"
+                            "avatares" -> "Avatares"
+                            "espacamento" -> "Espaçamento das mensagens"
                             else -> "Personalização"
                         }
                         "busca" -> "Busca no histórico"
-                        "gemini" -> "Modelos gratuitos do Gemini"
+                        "avisos" -> "Avisos"
                         "pasta" -> "Salvar conversas numa pasta"
                         "atualizacao" -> "Atualização"
-                        "memoria" -> "Memória do app"
+                        "cerebro" -> "Cérebro"
                         "prompts" -> "Prompts prontos"
                         "uso" -> "Uso de hoje"
                         "backup" -> "Backup e restauração"
@@ -3592,50 +4246,40 @@ private fun SidebarContent(
                 }
 
                 "configuracoes" -> {
+                    // Ordem de importância (pedido do usuário): mais
+                    // principal em cima, Avisos por último. Sem bloco.
                     SidebarTab(
                         label = "Provedores", icon = Icons.Filled.VpnKey,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("provedores") }
-                    Spacer(Modifier.height(8.dp))
                     SidebarTab(
                         label = "Personalização", icon = Icons.Filled.Tune,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("personalizacao") }
                     SidebarTab(
-                        label = "Busca no histórico", icon = Icons.Filled.Search,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("busca") }
-                    Spacer(Modifier.height(8.dp))
-                    SidebarTab(
-                        label = "Modelos gratuitos do Gemini", icon = Icons.Filled.AutoAwesome,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("gemini") }
-                    Spacer(Modifier.height(8.dp))
-                    SidebarTab(
                         label = "Salvar conversas numa pasta", icon = Icons.Filled.Folder,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("pasta") }
-                    Spacer(Modifier.height(8.dp))
                     SidebarTab(
-                        label = "Atualização", icon = Icons.Filled.SystemUpdate,
+                        label = "Cérebro", icon = Icons.Filled.Psychology,
                         selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("atualizacao") }
-                    SidebarTab(
-                        label = "Memória do app", icon = Icons.Filled.Psychology,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("memoria") }
+                    ) { onTabChange("cerebro") }
                     SidebarTab(
                         label = "Prompts prontos", icon = Icons.Filled.Bolt,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("prompts") }
                     SidebarTab(
-                        label = "Uso de hoje", icon = Icons.Filled.BarChart,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("uso") }
-                    SidebarTab(
                         label = "Respostas", icon = Icons.Filled.Thermostat,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("respostas") }
+                    SidebarTab(
+                        label = "Busca no histórico", icon = Icons.Filled.Search,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("busca") }
+                    SidebarTab(
+                        label = "Uso de hoje", icon = Icons.Filled.BarChart,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("uso") }
                     SidebarTab(
                         label = "Backup e restauração", icon = Icons.Filled.Backup,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -3644,10 +4288,18 @@ private fun SidebarContent(
                         label = "Segurança", icon = Icons.Filled.Fingerprint,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("seguranca") }
+                    SidebarTab(
+                        label = "Atualização", icon = Icons.Filled.SystemUpdate,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("atualizacao") }
+                    SidebarTab(
+                        label = "Avisos", icon = Icons.Filled.Info,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("avisos") }
                 }
 
-                "memoria" -> {
-                    MemorySection(memoryText, onMemoryChange)
+                "cerebro" -> {
+                    brainSection()
                 }
 
                 "prompts" -> {
@@ -3687,8 +4339,8 @@ private fun SidebarContent(
                     UpdateSection()
                 }
 
-                "gemini" -> {
-                    GeminiFreeModelsSection(store = store, keyVersion = keyVersion)
+                "avisos" -> {
+                    AvisosSection(store = store, keyVersion = keyVersion)
                 }
 
                 "busca" -> {
@@ -3700,17 +4352,6 @@ private fun SidebarContent(
                 }
 
                 "provedores" -> {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp)) {
-                        Icon(Icons.Filled.Security, contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "Suas chaves ficam criptografadas só neste aparelho. " +
-                                "Elas nunca são enviadas para nenhum servidor além do próprio provedor escolhido, " +
-                                "e não ficam no código do aplicativo.",
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                    }
-                    Spacer(Modifier.height(14.dp))
                     var expandedProviderId by remember { mutableStateOf<String?>(null) }
                     var providerQuery by remember { mutableStateOf("") }
                     OutlinedTextField(
@@ -3834,6 +4475,31 @@ private fun SidebarContent(
                                     modifier = Modifier.weight(1f)
                                 ) { onThemeChange("branco") }
                             }
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ThemeCard(
+                                    label = "Azul escuro", icon = Icons.Filled.DarkMode,
+                                    previewBg = Color(0xFF0A1220), previewFg = Color(0xFF8AB4F8),
+                                    selected = themeName == "azul",
+                                    modifier = Modifier.weight(1f)
+                                ) { onThemeChange("azul") }
+                                ThemeCard(
+                                    label = "Verde escuro", icon = Icons.Filled.DarkMode,
+                                    previewBg = Color(0xFF0A1710), previewFg = Color(0xFF81C784),
+                                    selected = themeName == "verde",
+                                    modifier = Modifier.weight(1f)
+                                ) { onThemeChange("verde") }
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                ThemeCard(
+                                    label = "Roxo escuro", icon = Icons.Filled.DarkMode,
+                                    previewBg = Color(0xFF150E24), previewFg = Color(0xFFBA68C8),
+                                    selected = themeName == "roxo",
+                                    modifier = Modifier.weight(1f)
+                                ) { onThemeChange("roxo") }
+                                Spacer(Modifier.weight(1f))
+                            }
                         }
                         "letra" -> {
                             Text(
@@ -3876,6 +4542,28 @@ private fun SidebarContent(
                                 )
                             }
                         }
+                        "cor" -> {
+                            AccentColorSection(accentColor, onAccentColorChange)
+                        }
+                        "papel" -> {
+                            WallpaperSection(
+                                wallpaperColor, onWallpaperColorChange,
+                                wallpaperUri, onWallpaperUriChange
+                            )
+                        }
+                        "balao" -> {
+                            BubbleStyleSection(bubbleStyle, onBubbleStyleChange)
+                        }
+                        "avatares" -> {
+                            AvatarsSection(
+                                showAvatars, onShowAvatarsChange,
+                                userAvatarUri, onUserAvatarUriChange,
+                                aiAvatarUri, onAiAvatarUriChange
+                            )
+                        }
+                        "espacamento" -> {
+                            SpacingSection(messageSpacing, onMessageSpacingChange)
+                        }
                         else -> {
                             SidebarTab(
                                 label = "Fontes", icon = Icons.Filled.TextFields,
@@ -3885,6 +4573,26 @@ private fun SidebarContent(
                                 label = "Temas", icon = Icons.Filled.DarkMode,
                                 selected = false, modifier = Modifier.fillMaxWidth()
                             ) { onPersonalizacaoTabChange("temas") }
+                            SidebarTab(
+                                label = "Cor de destaque", icon = Icons.Filled.Palette,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("cor") }
+                            SidebarTab(
+                                label = "Papel de parede", icon = Icons.Filled.Wallpaper,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("papel") }
+                            SidebarTab(
+                                label = "Formato do balão", icon = Icons.AutoMirrored.Filled.Chat,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("balao") }
+                            SidebarTab(
+                                label = "Avatares", icon = Icons.Filled.Person,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("avatares") }
+                            SidebarTab(
+                                label = "Espaçamento das mensagens", icon = Icons.Filled.FormatLineSpacing,
+                                selected = false, modifier = Modifier.fillMaxWidth()
+                            ) { onPersonalizacaoTabChange("espacamento") }
                             SidebarTab(
                                 label = "Tamanho da letra", icon = Icons.Filled.FormatSize,
                                 selected = false, modifier = Modifier.fillMaxWidth()
@@ -3950,14 +4658,8 @@ private fun SaveFolderSection(
         }
         Spacer(Modifier.height(8.dp))
         Text(
-            "Ligado, cada conversa vira uma nota .md na subpasta \"Conversas IA\" " +
-                "(uma por conversa, com resumo, propriedades e tag #conversa-ia), " +
-                "atualizada a cada mensagem — funciona com o cofre do Obsidian ou " +
-                "qualquer pasta, e a IA lê a pasta como contexto. Apagar a conversa " +
-                "no app apaga a nota junto. Desligar só para de salvar; as notas ficam.\n\n" +
-                "Agentes seus: crie notas .md na subpasta \"Agentes\" dessa pasta — " +
-                "cada nota vira um agente no seletor (o nome do arquivo é o nome " +
-                "do agente e o conteúdo é a instrução que ele segue).",
+            "Cada conversa vira uma nota .md na subpasta \"Conversas IA\". " +
+                "Detalhes em Configurações → Avisos.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -4513,14 +5215,7 @@ private fun GeminiFreeModelsSection(store: Store, keyVersion: Int) {
     var testing by remember { mutableStateOf(false) }
     var testResult by remember { mutableStateOf<String?>(null) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
-            .padding(14.dp)
-    ) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(24.dp))
             Spacer(Modifier.width(12.dp))
@@ -4713,44 +5408,6 @@ private fun SemanticSearchSection(
 // ---- Páginas novas de Configurações (v1.8), padrão sem bloco ----
 
 @Composable
-private fun MemorySection(memoryText: String, onMemoryChange: (String) -> Unit) {
-    var draft by remember(memoryText) { mutableStateOf(memoryText) }
-    val context = LocalContext.current
-    Text(
-        "Escreva o que a IA deve sempre lembrar de você (nome, preferências, " +
-            "projetos...). Isso vai junto de toda conversa, em qualquer provedor.",
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-        style = MaterialTheme.typography.bodyMedium
-    )
-    Spacer(Modifier.height(14.dp))
-    OutlinedTextField(
-        value = draft,
-        onValueChange = { draft = it },
-        placeholder = { Text("Ex.: Meu nome é... Eu gosto de respostas curtas...") },
-        modifier = Modifier.fillMaxWidth().heightIn(min = 150.dp),
-        shape = RoundedCornerShape(14.dp)
-    )
-    Spacer(Modifier.height(12.dp))
-    Button(
-        onClick = {
-            onMemoryChange(draft)
-            Toast.makeText(context, "Memória salva.", Toast.LENGTH_SHORT).show()
-        },
-        modifier = Modifier.fillMaxWidth().height(46.dp)
-    ) { Text("Salvar memória") }
-    if (memoryText.isNotBlank()) {
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = {
-                draft = ""
-                onMemoryChange("")
-            },
-            modifier = Modifier.fillMaxWidth().height(46.dp)
-        ) { Text("Apagar memória") }
-    }
-}
-
-@Composable
 private fun PromptsSection(
     quickPrompts: List<QuickPrompt>,
     onPromptsChange: (List<QuickPrompt>) -> Unit
@@ -4759,7 +5416,7 @@ private fun PromptsSection(
     var showEditor by remember { mutableStateOf(false) }
     Text(
         "Atalhos que você cria (ex.: \"Resume isso\", \"Traduz para inglês\"). " +
-            "Na conversa, toque no raio ao lado do globo para usar.",
+            "Na conversa, eles ficam dentro do botão + (Prompts prontos).",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         style = MaterialTheme.typography.bodyMedium
     )
@@ -5115,4 +5772,437 @@ private fun SecuritySection(
             }
         )
     }
+}
+
+// ---- Avisos (v1.9): explicações num lugar só ----
+
+/**
+ * Página "Avisos": reúne as explicações que antes ficavam espalhadas
+ * pelas telas (pedido do usuário), incluindo "Modelos gratuitos do
+ * Gemini", que saiu da lista de Configurações e veio para cá.
+ */
+@Composable
+private fun AvisosSection(store: Store, keyVersion: Int) {
+    @Composable
+    fun Aviso(titulo: String, texto: String) {
+        Text(
+            titulo,
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            texto,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(16.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+        Spacer(Modifier.height(16.dp))
+    }
+
+    Aviso(
+        "Suas chaves de API",
+        "Suas chaves ficam criptografadas só neste aparelho. Elas nunca são " +
+            "enviadas para nenhum servidor além do próprio provedor escolhido, " +
+            "e não ficam no código do aplicativo."
+    )
+    Aviso(
+        "Pasta de trabalho (botão + → Pasta)",
+        "A IA lê o material da pasta anexada e pode salvar arquivos gerados " +
+            "ali dentro (opção \"Salvar na pasta\" nos três pontinhos da " +
+            "resposta). Dá para anexar várias pastas na mesma conversa."
+    )
+    Aviso(
+        "Salvar conversas numa pasta",
+        "Ligado, cada conversa vira uma nota .md na subpasta \"Conversas IA\" " +
+            "(uma por conversa, com resumo, propriedades e tag #conversa-ia), " +
+            "atualizada a cada mensagem — funciona com o cofre do Obsidian ou " +
+            "qualquer pasta, e a IA lê a pasta como contexto. Apagar a conversa " +
+            "no app apaga a nota junto. Desligar só para de salvar; as notas ficam."
+    )
+    Aviso(
+        "Agentes e Habilidades por notas",
+        "Crie notas .md na subpasta \"Agentes\" da pasta escolhida: cada nota " +
+            "vira um agente no seletor (o nome do arquivo é o nome do agente e " +
+            "o conteúdo é a instrução). Na subpasta \"Habilidades\", cada nota " +
+            "vira uma habilidade do Cérebro, que você liga e desliga — pode " +
+            "ligar várias de uma vez."
+    )
+    Aviso(
+        "Conversa temporária",
+        "O ícone de relógio no topo liga a conversa temporária: ela não é " +
+            "salva no histórico nem na pasta. Toque de novo para desligar."
+    )
+    Aviso(
+        "Busca na internet",
+        "Fica dentro do botão + (\"Busca na internet\") e vale para qualquer " +
+            "provedor e modelo. Ligada, aparece um globinho pequeno ao lado " +
+            "do nome do modelo. A lista de fontes só aparece se você pedir."
+    )
+    Aviso(
+        "Backup",
+        "O arquivo de backup contém suas chaves de API. Guarde num lugar " +
+            "seguro e não compartilhe com ninguém. Restaurar substitui as " +
+            "conversas e preferências atuais pelas do arquivo."
+    )
+    Aviso(
+        "Marca-texto",
+        "Selecione um trecho da mensagem, toque em \"Marcar\" e escolha a cor. " +
+            "A marcação fica salva até você desmarcar (selecionar o trecho de " +
+            "novo → Marcar → Desmarcar) e aparece como ==destaque== na nota da pasta."
+    )
+    // Modelos gratuitos do Gemini: explicação, mora aqui nos Avisos.
+    GeminiFreeModelsSection(store = store, keyVersion = keyVersion)
+    Spacer(Modifier.height(8.dp))
+}
+
+// ---- Personalização (v1.9) ----
+
+private val ACCENT_OPTIONS = listOf(
+    "" to "Padrão do tema",
+    "#4ADE80" to "Verde",
+    "#38BDF8" to "Azul",
+    "#BA68C8" to "Roxo",
+    "#F48FB1" to "Rosa",
+    "#FFB74D" to "Laranja",
+    "#FFD54F" to "Amarelo",
+    "#FF6B6B" to "Vermelho",
+    "#2DD4BF" to "Turquesa"
+)
+
+@Composable
+private fun ColorChoiceRow(
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Column {
+        options.chunked(3).forEach { rowOptions ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp)
+            ) {
+                rowOptions.forEach { (hex, label) ->
+                    val isSelected = selected.equals(hex, ignoreCase = true)
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelect(hex) }
+                            .padding(vertical = 8.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (hex.isBlank()) MaterialTheme.colorScheme.surfaceVariant
+                                    else Color(android.graphics.Color.parseColor(hex))
+                                )
+                                .border(
+                                    if (isSelected) 2.5.dp else 1.dp,
+                                    if (isSelected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline,
+                                    CircleShape
+                                )
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    Icons.Filled.Check,
+                                    contentDescription = "Selecionado",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = if (hex.isBlank()) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else Color.Black
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            label,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = if (isSelected) FontWeight.Bold
+                                else FontWeight.Normal,
+                                fontSize = 13.sp
+                            ),
+                            textAlign = TextAlign.Center,
+                            maxLines = 2
+                        )
+                    }
+                }
+                repeat(3 - rowOptions.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AccentColorSection(accentColor: String, onChange: (String) -> Unit) {
+    Text(
+        "Cor dos botões, dos seletores marcados e do balão das suas mensagens.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(10.dp))
+    ColorChoiceRow(ACCENT_OPTIONS, accentColor, onChange)
+    Spacer(Modifier.height(12.dp))
+    // Prévia
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Surface(
+            shape = RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp),
+            color = MaterialTheme.colorScheme.primary,
+            contentColor = MaterialTheme.colorScheme.onPrimary
+        ) {
+            Text(
+                "Assim fica a sua mensagem",
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+    }
+}
+
+private val WALLPAPER_COLOR_OPTIONS = listOf(
+    "" to "Sem papel de parede",
+    "#101418" to "Cinza escuro",
+    "#0E1A2B" to "Azul noite",
+    "#12241A" to "Verde escuro",
+    "#211631" to "Roxo escuro",
+    "#2B1A12" to "Marrom escuro",
+    "#F2EFE9" to "Creme claro",
+    "#E8F0E9" to "Verde claro",
+    "#E9EEF7" to "Azul claro"
+)
+
+@Composable
+private fun WallpaperSection(
+    wallpaperColor: String,
+    onColorChange: (String) -> Unit,
+    wallpaperUri: String,
+    onUriChange: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            Folders.takePersistable(context, uri)
+            onUriChange(uri.toString())
+        }
+    }
+    Text(
+        "Fundo atrás das mensagens da conversa: uma cor ou uma imagem sua.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(10.dp))
+    ColorChoiceRow(WALLPAPER_COLOR_OPTIONS, wallpaperColor) { hex ->
+        onColorChange(hex)
+        if (hex.isNotBlank()) onUriChange("")
+    }
+    Spacer(Modifier.height(14.dp))
+    Button(
+        onClick = { picker.launch(arrayOf("image/*")) },
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        Icon(Icons.Filled.Image, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(if (wallpaperUri.isBlank()) "Escolher imagem" else "Trocar imagem")
+    }
+    if (wallpaperUri.isNotBlank()) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { onUriChange("") },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) { Text("Remover imagem") }
+    }
+}
+
+@Composable
+private fun ChoiceListSection(
+    description: String,
+    options: List<Pair<String, String>>,
+    selected: String,
+    onSelect: (String) -> Unit
+) {
+    Text(
+        description,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(10.dp))
+    options.forEach { (id, label) ->
+        val isSelected = selected == id
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onSelect(id) }
+                .padding(horizontal = 6.dp, vertical = 13.dp)
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            if (isSelected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "Selecionado",
+                    tint = Color(0xFF4ADE80)
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+}
+
+@Composable
+private fun BubbleStyleSection(bubbleStyle: String, onChange: (String) -> Unit) {
+    ChoiceListSection(
+        description = "Formato do bloco das mensagens.",
+        options = listOf(
+            "arredondado" to "Arredondado (padrão)",
+            "quadrado" to "Quadrado",
+            "sem" to "Sem balão (só o texto)"
+        ),
+        selected = bubbleStyle,
+        onSelect = onChange
+    )
+    Spacer(Modifier.height(16.dp))
+    // Prévia dos dois lados
+    Row(Modifier.fillMaxWidth()) {
+        Surface(
+            shape = when (bubbleStyle) {
+                "quadrado" -> RoundedCornerShape(6.dp)
+                "sem" -> RoundedCornerShape(0.dp)
+                else -> RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp)
+            },
+            color = if (bubbleStyle == "sem") Color.Transparent
+            else MaterialTheme.colorScheme.surface,
+            contentColor = if (bubbleStyle == "sem") {
+                MaterialTheme.colorScheme.onBackground
+            } else MaterialTheme.colorScheme.onSurface
+        ) {
+            Text(
+                "Resposta da IA",
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Surface(
+            shape = when (bubbleStyle) {
+                "quadrado" -> RoundedCornerShape(6.dp)
+                "sem" -> RoundedCornerShape(0.dp)
+                else -> RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
+            },
+            color = if (bubbleStyle == "sem") Color.Transparent
+            else MaterialTheme.colorScheme.primary,
+            contentColor = if (bubbleStyle == "sem") {
+                MaterialTheme.colorScheme.onBackground
+            } else MaterialTheme.colorScheme.onPrimary
+        ) {
+            Text(
+                "Sua mensagem",
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 11.dp),
+                style = MaterialTheme.typography.bodyLarge
+            )
+        }
+    }
+}
+
+@Composable
+private fun AvatarsSection(
+    showAvatars: Boolean,
+    onShowAvatarsChange: (Boolean) -> Unit,
+    userAvatarUri: String,
+    onUserAvatarUriChange: (String) -> Unit,
+    aiAvatarUri: String,
+    onAiAvatarUriChange: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var pickingForUser by remember { mutableStateOf(true) }
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            Folders.takePersistable(context, uri)
+            if (pickingForUser) onUserAvatarUriChange(uri.toString())
+            else onAiAvatarUriChange(uri.toString())
+        }
+    }
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "Mostrar avatares nas mensagens",
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+            )
+            Text(
+                "Uma fotinha redonda ao lado de cada mensagem, sua e da IA.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        Switch(checked = showAvatars, onCheckedChange = onShowAvatarsChange)
+    }
+    Spacer(Modifier.height(16.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        MessageAvatar(userAvatarUri, isUser = true)
+        Spacer(Modifier.width(12.dp))
+        Text("Seu avatar", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = {
+            pickingForUser = true
+            picker.launch(arrayOf("image/*"))
+        }) { Text(if (userAvatarUri.isBlank()) "Escolher foto" else "Trocar") }
+        if (userAvatarUri.isNotBlank()) {
+            IconButton(onClick = { onUserAvatarUriChange("") }) {
+                Icon(Icons.Filled.Delete, contentDescription = "Remover seu avatar")
+            }
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        MessageAvatar(aiAvatarUri, isUser = false)
+        Spacer(Modifier.width(12.dp))
+        Text("Avatar da IA", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        OutlinedButton(onClick = {
+            pickingForUser = false
+            picker.launch(arrayOf("image/*"))
+        }) { Text(if (aiAvatarUri.isBlank()) "Escolher foto" else "Trocar") }
+        if (aiAvatarUri.isNotBlank()) {
+            IconButton(onClick = { onAiAvatarUriChange("") }) {
+                Icon(Icons.Filled.Delete, contentDescription = "Remover avatar da IA")
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpacingSection(messageSpacing: String, onChange: (String) -> Unit) {
+    ChoiceListSection(
+        description = "Distância entre uma mensagem e outra na conversa.",
+        options = listOf(
+            "juntinhas" to "Juntinhas",
+            "normal" to "Normal",
+            "separadas" to "Separadas"
+        ),
+        selected = messageSpacing,
+        onSelect = onChange
+    )
 }

@@ -73,6 +73,25 @@ class Store(private val context: Context) {
         val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
         val NOTIFY_DONE = booleanPreferencesKey("notify_done")
         val USAGE = stringPreferencesKey("usage_json")
+        // Cérebro (v1.9)
+        val INSTRUCOES = stringPreferencesKey("brain_instrucoes")
+        val TOM = stringPreferencesKey("brain_tom")
+        val PERSONALIDADE = stringPreferencesKey("brain_personalidade")
+        val SOBRE_VOCE = stringPreferencesKey("brain_sobre_voce")
+        val REGRAS = stringPreferencesKey("brain_regras")
+        val FORMATO = stringPreferencesKey("brain_formato")
+        val IDIOMA = stringPreferencesKey("brain_idioma")
+        val SKILLS = stringPreferencesKey("skills_json")
+        val ACTIVE_SKILLS = stringPreferencesKey("active_skills_json")
+        // Personalização (v1.9)
+        val ACCENT = stringPreferencesKey("accent_color")
+        val WALLPAPER_COLOR = stringPreferencesKey("wallpaper_color")
+        val WALLPAPER_URI = stringPreferencesKey("wallpaper_uri")
+        val BUBBLE_STYLE = stringPreferencesKey("bubble_style")
+        val SHOW_AVATARS = booleanPreferencesKey("show_avatars")
+        val USER_AVATAR_URI = stringPreferencesKey("user_avatar_uri")
+        val AI_AVATAR_URI = stringPreferencesKey("ai_avatar_uri")
+        val MESSAGE_SPACING = stringPreferencesKey("message_spacing")
         fun model(providerId: String) = stringPreferencesKey("model_$providerId")
         fun customModel(providerId: String) = stringPreferencesKey("custom_model_$providerId")
     }
@@ -97,7 +116,24 @@ class Store(private val context: Context) {
         val autoFallback: Boolean = true,
         val biometricLock: Boolean = false,
         val notifyDone: Boolean = true,
-        val usageJson: String = ""
+        val usageJson: String = "",
+        val instrucoes: String = "",
+        val tom: String = "",
+        val personalidade: String = "",
+        val sobreVoce: String = "",
+        val regras: String = "",
+        val formato: String = "",
+        val idioma: String = "",
+        val skillsJson: String = "",
+        val activeSkillsJson: String = "",
+        val accentColor: String = "",
+        val wallpaperColor: String = "",
+        val wallpaperUri: String = "",
+        val bubbleStyle: String = "arredondado",
+        val showAvatars: Boolean = false,
+        val userAvatarUri: String = "",
+        val aiAvatarUri: String = "",
+        val messageSpacing: String = "normal"
     )
 
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
@@ -124,7 +160,24 @@ class Store(private val context: Context) {
             autoFallback = p[Keys.AUTO_FALLBACK] ?: true,
             biometricLock = p[Keys.BIOMETRIC_LOCK] ?: false,
             notifyDone = p[Keys.NOTIFY_DONE] ?: true,
-            usageJson = p[Keys.USAGE] ?: ""
+            usageJson = p[Keys.USAGE] ?: "",
+            instrucoes = p[Keys.INSTRUCOES] ?: "",
+            tom = p[Keys.TOM] ?: "",
+            personalidade = p[Keys.PERSONALIDADE] ?: "",
+            sobreVoce = p[Keys.SOBRE_VOCE] ?: "",
+            regras = p[Keys.REGRAS] ?: "",
+            formato = p[Keys.FORMATO] ?: "",
+            idioma = p[Keys.IDIOMA] ?: "",
+            skillsJson = p[Keys.SKILLS] ?: "",
+            activeSkillsJson = p[Keys.ACTIVE_SKILLS] ?: "",
+            accentColor = p[Keys.ACCENT] ?: "",
+            wallpaperColor = p[Keys.WALLPAPER_COLOR] ?: "",
+            wallpaperUri = p[Keys.WALLPAPER_URI] ?: "",
+            bubbleStyle = p[Keys.BUBBLE_STYLE] ?: "arredondado",
+            showAvatars = p[Keys.SHOW_AVATARS] ?: false,
+            userAvatarUri = p[Keys.USER_AVATAR_URI] ?: "",
+            aiAvatarUri = p[Keys.AI_AVATAR_URI] ?: "",
+            messageSpacing = p[Keys.MESSAGE_SPACING] ?: "normal"
         )
     }
 
@@ -154,6 +207,23 @@ class Store(private val context: Context) {
     suspend fun setBiometricLock(on: Boolean) = context.dataStore.edit { it[Keys.BIOMETRIC_LOCK] = on }
     suspend fun setNotifyDone(on: Boolean) = context.dataStore.edit { it[Keys.NOTIFY_DONE] = on }
     suspend fun setUsage(json: String) = context.dataStore.edit { it[Keys.USAGE] = json }
+    suspend fun setInstrucoes(v: String) = context.dataStore.edit { it[Keys.INSTRUCOES] = v }
+    suspend fun setTom(v: String) = context.dataStore.edit { it[Keys.TOM] = v }
+    suspend fun setPersonalidade(v: String) = context.dataStore.edit { it[Keys.PERSONALIDADE] = v }
+    suspend fun setSobreVoce(v: String) = context.dataStore.edit { it[Keys.SOBRE_VOCE] = v }
+    suspend fun setRegras(v: String) = context.dataStore.edit { it[Keys.REGRAS] = v }
+    suspend fun setFormato(v: String) = context.dataStore.edit { it[Keys.FORMATO] = v }
+    suspend fun setIdioma(v: String) = context.dataStore.edit { it[Keys.IDIOMA] = v }
+    suspend fun setSkills(json: String) = context.dataStore.edit { it[Keys.SKILLS] = json }
+    suspend fun setActiveSkills(json: String) = context.dataStore.edit { it[Keys.ACTIVE_SKILLS] = json }
+    suspend fun setAccentColor(v: String) = context.dataStore.edit { it[Keys.ACCENT] = v }
+    suspend fun setWallpaperColor(v: String) = context.dataStore.edit { it[Keys.WALLPAPER_COLOR] = v }
+    suspend fun setWallpaperUri(v: String) = context.dataStore.edit { it[Keys.WALLPAPER_URI] = v }
+    suspend fun setBubbleStyle(v: String) = context.dataStore.edit { it[Keys.BUBBLE_STYLE] = v }
+    suspend fun setShowAvatars(on: Boolean) = context.dataStore.edit { it[Keys.SHOW_AVATARS] = on }
+    suspend fun setUserAvatarUri(v: String) = context.dataStore.edit { it[Keys.USER_AVATAR_URI] = v }
+    suspend fun setAiAvatarUri(v: String) = context.dataStore.edit { it[Keys.AI_AVATAR_URI] = v }
+    suspend fun setMessageSpacing(v: String) = context.dataStore.edit { it[Keys.MESSAGE_SPACING] = v }
 
     /** Todas as chaves/extras salvos (para o backup escolhido pelo usuário). */
     fun allKeys(): Map<String, String> = PROVIDERS.mapNotNull { p ->

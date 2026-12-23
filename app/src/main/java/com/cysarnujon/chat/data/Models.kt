@@ -188,3 +188,46 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
         mutableListOf()
     }
 }
+
+/** Habilidade do Cérebro: nota da pasta "Habilidades" ou criada no app. */
+data class Skill(
+    val id: String,
+    val name: String,
+    val content: String,
+    val fromNote: Boolean = false
+)
+
+fun skillsToJson(list: List<Skill>): String {
+    val arr = org.json.JSONArray()
+    for (sk in list.filter { !it.fromNote }) {
+        arr.put(
+            org.json.JSONObject().put("id", sk.id).put("name", sk.name)
+                .put("content", sk.content)
+        )
+    }
+    return arr.toString()
+}
+
+fun skillsFromJson(json: String): List<Skill> = try {
+    val arr = org.json.JSONArray(json.ifBlank { "[]" })
+    (0 until arr.length()).map {
+        val o = arr.getJSONObject(it)
+        Skill(
+            id = o.optString("id").ifBlank { "app:" + o.optString("name").lowercase() },
+            name = o.optString("name"),
+            content = o.optString("content")
+        )
+    }.filter { it.name.isNotBlank() && it.content.isNotBlank() }
+} catch (_: Exception) {
+    emptyList()
+}
+
+fun stringSetToJson(set: Set<String>): String =
+    org.json.JSONArray(set.toList()).toString()
+
+fun stringSetFromJson(json: String): Set<String> = try {
+    val arr = org.json.JSONArray(json.ifBlank { "[]" })
+    (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }.toSet()
+} catch (_: Exception) {
+    emptySet()
+}

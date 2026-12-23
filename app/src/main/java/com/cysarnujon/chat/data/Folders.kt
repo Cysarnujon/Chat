@@ -224,7 +224,7 @@ object ConversationNotes {
                         val name = cursor.getString(1) ?: continue
                         val mime = cursor.getString(2) ?: ""
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            if (name != SUBFOLDER && name != NoteAgents.SUBFOLDER && !name.startsWith(".")) walk(id, depth + 1)
+                            if (name != SUBFOLDER && name != NoteAgents.SUBFOLDER && name != NoteSkills.SUBFOLDER && !name.startsWith(".")) walk(id, depth + 1)
                         } else if (name.lowercase().endsWith(".md")) {
                             titles.add(name.dropLast(3))
                         }
@@ -413,81 +413,111 @@ object ConversationNotes {
 object NoteAgents {
 
     const val SUBFOLDER = "Agentes"
-    private const val MAX_PROMPT_CHARS = 8_000
 
-    /** Remove o frontmatter YAML (--- ... ---) do começo da nota, se houver. */
-    private fun stripFrontmatter(text: String): String {
-        val trimmed = text.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
-        if (!trimmed.startsWith("---")) return text.trim()
-        val end = trimmed.indexOf("\n---", startIndex = 3)
-        if (end < 0) return text.trim()
-        val after = trimmed.substring(end + 4)
-        return after.trimStart('-', ' ', '\n', '\r', '\t').trim()
-    }
-
-    /**
-     * Lê os agentes da subpasta "Agentes" (criando a subpasta se ainda não
-     * existir, para o usuário achar onde criar as notas). Notas vazias são
-     * ignoradas. Bloqueante: chamar fora da thread principal.
-     */
-    fun read(context: Context, folderUri: String): List<AgentType> {
-        if (folderUri.isBlank()) return emptyList()
-        val agents = mutableListOf<AgentType>()
-        try {
-            val treeUri = Uri.parse(folderUri)
-            val subId = ConversationNotes.subfolderDocId(context, treeUri, SUBFOLDER)
-            val childrenUri =
-                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, subId)
-            val entries = mutableListOf<Pair<String, String>>() // docId to nome
-            context.contentResolver.query(
-                childrenUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE
-                ),
-                null, null, null
-            )?.use { cursor ->
-                while (cursor.moveToNext()) {
-                    val id = cursor.getString(0) ?: continue
-                    val name = cursor.getString(1) ?: continue
-                    val mime = cursor.getString(2) ?: ""
-                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
-                    val lower = name.lowercase()
-                    if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
-                        entries.add(id to name)
-                    }
-                }
-            }
-            for ((docId, fileName) in entries) {
-                val agentName = fileName
-                    .removeSuffix(".md").removeSuffix(".markdown")
-                    .removeSuffix(".MD").removeSuffix(".MARKDOWN")
-                    .trim()
-                if (agentName.isBlank()) continue
-                val content = try {
-                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
-                    context.contentResolver.openInputStream(docUri)?.use {
-                        String(it.readBytes(), Charsets.UTF_8)
-                    }.orEmpty()
-                } catch (_: Exception) {
-                    ""
-                }
-                val prompt = stripFrontmatter(content).take(MAX_PROMPT_CHARS)
-                if (prompt.isBlank()) continue
-                agents.add(
-                    AgentType(
-                        id = "nota:" + agentName.lowercase(),
-                        name = agentName,
-                        description = "Agente da nota \"$agentName\" na pasta Agentes.",
-                        systemPrompt = prompt
-                    )
-                )
-            }
-        } catch (_: Exception) {
-            // Pasta inacessível/sem permissão: seletor mostra só os embutidos.
-            return emptyList()
+    fun read(context: Context, folderUri: String): List<AgentType> =
+        readNotes(context, folderUri, SUBFOLDER).map { (name, prompt) ->
+            AgentType(
+                id = "nota:" + name.lowercase(),
+                name = name,
+                description = "Agente da nota \"$name\" na pasta Agentes.",
+                systemPrompt = prompt
+            )
         }
-        return agents.distinctBy { it.id }.sortedBy { it.name.lowercase() }
+}
+
+/**
+ * Habilidades do Cérebro como notas na pasta escolhida: subpasta
+ * "Habilidades", cada nota .md é uma habilidade (nome do arquivo =
+ * nome, conteúdo = passo a passo que a IA segue quando ativa).
+ */
+object NoteSkills {
+
+    const val SUBFOLDER = "Habilidades"
+
+    fun read(context: Context, folderUri: String): List<Skill> =
+        readNotes(context, folderUri, SUBFOLDER).map { (name, content) ->
+            Skill(
+                id = "nota:" + name.lowercase(),
+                name = name,
+                content = content,
+                fromNote = true
+            )
+        }
+}
+
+private const val MAX_NOTE_CHARS = 8_000
+
+/** Remove o frontmatter YAML (--- ... ---) do começo da nota, se houver. */
+private fun stripNoteFrontmatter(text: String): String {
+    val trimmed = text.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+    if (!trimmed.startsWith("---")) return text.trim()
+    val end = trimmed.indexOf("\n---", startIndex = 3)
+    if (end < 0) return text.trim()
+    val after = trimmed.substring(end + 4)
+    return after.trimStart('-', ' ', '\n', '\r', '\t').trim()
+}
+
+/**
+ * Lê as notas .md de uma subpasta da pasta escolhida (criando a subpasta
+ * se ainda não existir, para o usuário achar onde criar as notas).
+ * Devolve pares (nome sem extensão, conteúdo sem frontmatter).
+ * Notas vazias são ignoradas. Bloqueante: chamar fora da thread principal.
+ */
+private fun readNotes(
+    context: Context,
+    folderUri: String,
+    subfolder: String
+): List<Pair<String, String>> {
+    if (folderUri.isBlank()) return emptyList()
+    val notes = mutableListOf<Pair<String, String>>()
+    try {
+        val treeUri = Uri.parse(folderUri)
+        val subId = ConversationNotes.subfolderDocId(context, treeUri, subfolder)
+        val childrenUri =
+            DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, subId)
+        val entries = mutableListOf<Pair<String, String>>() // docId to nome
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            ),
+            null, null, null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = cursor.getString(0) ?: continue
+                val name = cursor.getString(1) ?: continue
+                val mime = cursor.getString(2) ?: ""
+                if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val lower = name.lowercase()
+                if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+                    entries.add(id to name)
+                }
+            }
+        }
+        for ((docId, fileName) in entries) {
+            val noteName = fileName
+                .removeSuffix(".md").removeSuffix(".markdown")
+                .removeSuffix(".MD").removeSuffix(".MARKDOWN")
+                .trim()
+            if (noteName.isBlank()) continue
+            val content = try {
+                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                context.contentResolver.openInputStream(docUri)?.use {
+                    String(it.readBytes(), Charsets.UTF_8)
+                }.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+            val prompt = stripNoteFrontmatter(content).take(MAX_NOTE_CHARS)
+            if (prompt.isBlank()) continue
+            notes.add(noteName to prompt)
+        }
+    } catch (_: Exception) {
+        // Pasta inacessível/sem permissão: só os itens do app aparecem.
+        return emptyList()
     }
+    return notes.distinctBy { it.first.lowercase() }
+        .sortedBy { it.first.lowercase() }
 }

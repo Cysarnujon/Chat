@@ -6,6 +6,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build:
     name: Compilar APK (debug)
@@ -32,7 +35,27 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # Assinatura consistente a partir dos segredos do repositório.
+      # Sem os segredos, o passo é pulado e o APK sai com a assinatura
+      # padrão (o build não quebra), mas aí ele não atualiza por cima
+      # do APK assinado localmente.
+      - name: Preparar keystore de assinatura (se houver segredo)
+        env:
+          CHAT_KEYSTORE_BASE64: ${{ secrets.CHAT_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$CHAT_KEYSTORE_BASE64" ]; then
+            echo "$CHAT_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/chat-release.jks"
+            echo "CHAT_KEYSTORE_PATH=$RUNNER_TEMP/chat-release.jks" >> "$GITHUB_ENV"
+            echo "Keystore de assinatura configurado."
+          else
+            echo "Sem segredo CHAT_KEYSTORE_BASE64: usando assinatura padrão."
+          fi
+
       - name: Compilar APK debug
+        env:
+          CHAT_KEYSTORE_PASSWORD: ${{ secrets.CHAT_KEYSTORE_PASSWORD }}
+          CHAT_KEY_ALIAS: ${{ secrets.CHAT_KEY_ALIAS }}
+          CHAT_KEY_PASSWORD: ${{ secrets.CHAT_KEY_PASSWORD }}
         run: gradle assembleDebug --stacktrace
 
       - name: Publicar APK como artifact
@@ -41,3 +64,22 @@ jobs:
           name: chat-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
+
+      # Publica uma Release com o APK, para o botão "Verificar atualização"
+      # dentro do aplicativo encontrar a versão nova. Só na main/master,
+      # nunca em pull request.
+      - name: Publicar Release com o APK
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          TAG="v$VERSION"
+          cp app/build/outputs/apk/debug/app-debug.apk "chat-$TAG.apk"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "chat-$TAG.apk" --clobber
+          else
+            gh release create "$TAG" "chat-$TAG.apk" \
+              --title "Chat $TAG" \
+              --notes "Nova versão do aplicativo Chat. Baixe o APK ou atualize pelo botão em Configurações > Atualização dentro do aplicativo."
+          fi

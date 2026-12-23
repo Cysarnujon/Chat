@@ -19,6 +19,10 @@ data class ChatMessage(
     val role: String, // "user" | "assistant" | "error"
     val text: String,
     val attachments: List<Attachment> = emptyList(),
+    /** Trecho citado ao responder (citação), se houver. */
+    val quotedText: String? = null,
+    /** Quem escreveu o trecho citado: "Você" ou "IA". */
+    val quotedAuthor: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -43,6 +47,8 @@ fun conversationsToJson(list: List<Conversation>): String {
             mo.put("role", m.role)
             mo.put("text", m.text)
             mo.put("createdAt", m.createdAt)
+            if (!m.quotedText.isNullOrBlank()) mo.put("quotedText", m.quotedText)
+            if (!m.quotedAuthor.isNullOrBlank()) mo.put("quotedAuthor", m.quotedAuthor)
             val atts = JSONArray()
             for (a in m.attachments) {
                 val ao = JSONObject()
@@ -96,6 +102,8 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                         role = mo.optString("role", "user"),
                         text = mo.optString("text", ""),
                         attachments = atts,
+                        quotedText = mo.optString("quotedText").ifBlank { null },
+                        quotedAuthor = mo.optString("quotedAuthor").ifBlank { null },
                         createdAt = mo.optLong("createdAt", System.currentTimeMillis())
                     )
                 )

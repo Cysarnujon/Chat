@@ -64,7 +64,7 @@ class Store(private val context: Context) {
 
     data class Prefs(
         val providerId: String = "gemini",
-        val agentId: String = "conversa",
+        val agentId: String = "", // vazio = nenhum agente selecionado
         val fontId: String = "bricolage",
         val theme: String = "preto",
         val models: Map<String, String> = emptyMap(),
@@ -75,10 +75,13 @@ class Store(private val context: Context) {
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
         Prefs(
             providerId = p[Keys.PROVIDER] ?: "gemini",
-            agentId = p[Keys.AGENT] ?: "conversa",
+            agentId = p[Keys.AGENT] ?: "",
             fontId = p[Keys.FONT] ?: "bricolage",
             theme = p[Keys.THEME] ?: "preto",
-            models = PROVIDERS.associate { it.id to (p[Keys.model(it.id)] ?: it.models.first()) },
+            // Só modelos já escolhidos pelo usuário; sem escolha salva, fica sem seleção.
+            models = PROVIDERS.mapNotNull { prov ->
+                p[Keys.model(prov.id)]?.takeIf { it.isNotBlank() }?.let { prov.id to it }
+            }.toMap(),
             customModels = PROVIDERS.associate { it.id to (p[Keys.customModel(it.id)] ?: "") },
             conversationsJson = p[Keys.CONVERSATIONS]
         )

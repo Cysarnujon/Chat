@@ -62,6 +62,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Save
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LightMode
@@ -79,6 +83,7 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.VpnKey
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -153,18 +158,29 @@ import com.cysarnujon.chat.data.Attachment
 import com.cysarnujon.chat.data.ChatMessage
 import com.cysarnujon.chat.data.Conversation
 import com.cysarnujon.chat.data.FONTS
+import com.cysarnujon.chat.data.FolderRef
+import com.cysarnujon.chat.data.Folders
+import com.cysarnujon.chat.data.GEMINI_DECISION_MODELS
+import com.cysarnujon.chat.data.GEMINI_EMBEDDING_MODELS
+import com.cysarnujon.chat.data.GEMINI_LIVE_MODELS
+import com.cysarnujon.chat.data.GEMINI_TRANSCRIBE_MODELS
+import com.cysarnujon.chat.data.GEMINI_TTS_MODELS
 import com.cysarnujon.chat.data.PROVIDERS
 import com.cysarnujon.chat.data.Provider
 import com.cysarnujon.chat.data.Store
 import com.cysarnujon.chat.data.conversationsFromJson
 import com.cysarnujon.chat.data.conversationsToJson
 import com.cysarnujon.chat.net.ChatApi
+import com.cysarnujon.chat.net.GeminiApi
 import com.cysarnujon.chat.net.StreamEvent
 import com.cysarnujon.chat.ui.ChatTheme
 import com.cysarnujon.chat.update.Updater
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
+import com.cysarnujon.chat.voice.GeminiLiveCall
+import com.cysarnujon.chat.voice.PcmPlayer
 import com.cysarnujon.chat.voice.VoiceRecognizer
+import com.cysarnujon.chat.voice.WavRecorder
 import com.cysarnujon.chat.voice.VoiceSpeaker
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -207,6 +223,14 @@ fun ChatApp() {
     var sending by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
     var sendJob by remember { mutableStateOf<Job?>(null) }
+
+    var webSearch by remember { mutableStateOf(false) }
+    var liveModel by remember { mutableStateOf("gemini-live-1") }
+    var liveCall by remember { mutableStateOf<GeminiLiveCall?>(null) }
+    var callUsesLive by remember { mutableStateOf(false) }
+    var saveToFolderMsg by remember { mutableStateOf<ChatMessage?>(null) }
+    val wavRecorder = remember { WavRecorder() }
+    var transcribing by remember { mutableStateOf(false) }
 
     var sidebarTab by remember { mutableStateOf("configuracoes") }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -253,6 +277,8 @@ fun ChatApp() {
         agentId = prefs.agentId
         fontId = prefs.fontId
         themeName = prefs.theme
+        webSearch = prefs.webSearch
+        liveModel = prefs.liveModel
         modelByProvider = prefs.models
         customModelByProvider = prefs.customModels
         conversations.clear()
@@ -326,7 +352,11 @@ fun ChatApp() {
         sending = true
         streamingText = ""
         val history = conv.messages.toList()
+        val foldersSnapshot = conv.folders.toList()
+        val useWebSearch = webSearch
         sendJob = scope.launch {
+            val folderContext = if (foldersSnapshot.isEmpty()) "" else
+                withContext(Dispatchers.IO) { Folders.readFoldersContext(context, foldersSnapshot) }
             var finalText = ""
             var errorText: String? = null
             try {
@@ -336,7 +366,9 @@ fun ChatApp() {
                     accountId = store.getExtra(provider.id),
                     model = effectiveModel,
                     agent = agent,
-                    history = history
+                    history = history,
+                    webSearch = useWebSearch,
+                    folderContext = folderContext
                 ).collect { event ->
                     when (event) {
                         is StreamEvent.Delta -> streamingText += event.text
@@ -417,6 +449,36 @@ fun ChatApp() {
     }
     DisposableEffect(Unit) { onDispose { dictationRecognizer.stop() } }
 
+    // Resposta falada da chamada comum: TTS do Gemini se houver chave, senão voz do aparelho.
+    fun speakReply(text: String, onFinished: () -> Unit) {
+        val geminiKey = store.getKey("gemini")
+        if (geminiKey.isNullOrBlank()) {
+            speaker.speak(text, onFinished)
+            return
+        }
+        scope.launch {
+            try {
+                val pcm = withContext(Dispatchers.IO) {
+                    try {
+                        GeminiApi.textToSpeechPcm(geminiKey, GEMINI_TTS_MODELS[0], text)
+                    } catch (_: Exception) {
+                        GeminiApi.textToSpeechPcm(geminiKey, GEMINI_TTS_MODELS[1], text)
+                    }
+                }
+                val player = PcmPlayer(24000)
+                withContext(Dispatchers.IO) {
+                    player.write(pcm)
+                    // Espera o áudio tocar (24 kHz, 16-bit mono = 48000 bytes/s).
+                    kotlinx.coroutines.delay((pcm.size * 1000L / 48000L) + 250)
+                    player.stop()
+                }
+                onFinished()
+            } catch (_: Exception) {
+                speaker.speak(text, onFinished)
+            }
+        }
+    }
+
     // Chamada de voz: ouve -> envia -> fala a resposta -> ouve de novo.
     // rememberUpdatedState evita callbacks de voz com estado antigo capturado.
     val currentCallActive by rememberUpdatedState(callActive)
@@ -445,7 +507,7 @@ fun ChatApp() {
                     } else {
                         callStatus = "Falando..."
                         callTranscript = reply.take(280)
-                        speaker.speak(reply) {
+                        speakReply(reply) {
                             if (currentCallActive) startListeningInCall()
                         }
                     }
@@ -466,8 +528,47 @@ fun ChatApp() {
     }
     DisposableEffect(Unit) { onDispose { callRecognizer.stop() } }
 
+    fun startCall() {
+        callActive = true
+        callTranscript = ""
+        val geminiKey = store.getKey("gemini")
+        if (!geminiKey.isNullOrBlank()) {
+            // Voz ao vivo do Gemini (Live API).
+            callUsesLive = true
+            callListening = true
+            val call = GeminiLiveCall(
+                apiKey = geminiKey,
+                model = liveModel,
+                systemInstruction = ChatApi.systemInstruction(
+                    provider, liveModel, agent
+                ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro.",
+                onStatus = { status -> scope.launch { if (callActive) callStatus = status } },
+                onTranscript = { text -> scope.launch { if (callActive) callTranscript = text } },
+                onError = { msg ->
+                    scope.launch {
+                        if (!callActive) return@launch
+                        // Cai para a chamada comum (ouvir -> responder -> falar).
+                        liveCall?.stop(); liveCall = null; callUsesLive = false
+                        callStatus = msg
+                        kotlinx.coroutines.delay(1200)
+                        if (callActive) startListeningInCall(force = true)
+                    }
+                }
+            )
+            liveCall = call
+            call.start()
+        } else {
+            callUsesLive = false
+            callStatus = "Ouvindo... pode falar"
+            startListeningInCall(force = true)
+        }
+    }
+
     fun endCall() {
         callActive = false
+        liveCall?.stop()
+        liveCall = null
+        callUsesLive = false
         callRecognizer.stop()
         speaker.stop()
         callStatus = ""
@@ -507,6 +608,24 @@ fun ChatApp() {
             else toast("Não consegui anexar a foto (talvez seja grande demais).")
         }
         cameraPhotoUri = null
+    }
+
+    // Pasta de trabalho: várias por conversa, permissão persistente.
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            Folders.takePersistable(context, uri)
+            val conv = ensureConversation()
+            if (conv.folders.none { it.uri == uri.toString() }) {
+                conv.folders.add(FolderRef(uri.toString(), Folders.folderName(context, uri)))
+                messagesVersion++
+                persistConversations()
+                toast("Pasta anexada: ${conv.folders.last().name}")
+            } else {
+                toast("Essa pasta já está anexada nesta conversa.")
+            }
+        }
     }
 
     fun launchCamera() {
@@ -635,12 +754,7 @@ fun ChatApp() {
                             )
                         }
                         IconButton(onClick = {
-                            withMicPermission {
-                                callActive = true
-                                callTranscript = ""
-                                callStatus = "Ouvindo... pode falar"
-                                startListeningInCall(force = true)
-                            }
+                            withMicPermission { startCall() }
                         }) {
                             Icon(
                                 Icons.Filled.Phone,
@@ -681,8 +795,52 @@ fun ChatApp() {
                             },
                             onQuoteText = { author, trecho ->
                                 pendingQuote = author to trecho
-                            }
+                            },
+                            onSaveToFolder = if (activeConversation()?.folders.isNullOrEmpty()) null
+                            else ({ msg -> saveToFolderMsg = msg })
                         )
+                    }
+
+                    // Pastas de trabalho anexadas a esta conversa
+                    val activeFolders = activeConversation()?.folders.orEmpty()
+                    if (activeFolders.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            activeFolders.forEach { folder ->
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                                        .padding(start = 10.dp, end = 4.dp, top = 5.dp, bottom = 5.dp)
+                                ) {
+                                    Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(19.dp))
+                                    Spacer(Modifier.width(7.dp))
+                                    Text(
+                                        folder.name,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.widthIn(max = 150.dp)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            activeConversation()?.folders?.remove(folder)
+                                            messagesVersion++
+                                            persistConversations()
+                                        },
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "Remover pasta", modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
                     }
 
                     // Anexos pendentes
@@ -760,13 +918,50 @@ fun ChatApp() {
                             customModelByProvider = customModelByProvider + (provider.id to value)
                             scope.launch { store.setCustomModel(provider.id, value) }
                         },
+                        webSearch = webSearch,
+                        onWebSearchChange = { on ->
+                            webSearch = on
+                            scope.launch { store.setWebSearch(on) }
+                            toast(
+                                if (on && provider.id != "gemini")
+                                    "Busca na internet ligada — por enquanto ela funciona com o Google Gemini."
+                                else if (on) "Busca na internet ligada."
+                                else "Busca na internet desligada."
+                            )
+                        },
                         hasAttachments = pendingAttachments.isNotEmpty(),
                         sending = sending,
                         dictating = dictating,
                         onAttach = { attachSheetOpen = true },
                         onMic = {
-                            if (dictating) dictationRecognizer.stop()
-                            else withMicPermission { dictationRecognizer.start() }
+                            val geminiKey = store.getKey("gemini")
+                            when {
+                                transcribing -> { }
+                                dictating && wavRecorder.isRecording -> {
+                                    dictating = false
+                                    transcribing = true
+                                    toast("Transcrevendo com o Gemini...")
+                                    scope.launch {
+                                        try {
+                                            val wav = withContext(Dispatchers.IO) { wavRecorder.stopToWav() }
+                                            val text = withContext(Dispatchers.IO) {
+                                                GeminiApi.transcribeWav(geminiKey!!, wav)
+                                            }
+                                            input = if (input.isBlank()) text else input.trimEnd() + " " + text
+                                        } catch (e: Exception) {
+                                            toast(e.message ?: "Não consegui transcrever. Tente o microfone de novo.")
+                                        }
+                                        transcribing = false
+                                    }
+                                }
+                                dictating -> dictationRecognizer.stop()
+                                !geminiKey.isNullOrBlank() -> withMicPermission {
+                                    wavRecorder.start()
+                                    dictating = true
+                                    toast("Gravando... toque no microfone de novo para transcrever.")
+                                }
+                                else -> withMicPermission { dictationRecognizer.start() }
+                            }
                         },
                         onSend = {
                             if (effectiveModel.isBlank()) {
@@ -798,6 +993,7 @@ fun ChatApp() {
                 onDismiss = { attachSheetOpen = false },
                 onCamera = { attachSheetOpen = false; launchCamera() },
                 onPick = { mime -> attachSheetOpen = false; filePicker.launch(mime) },
+                onPickFolder = { attachSheetOpen = false; folderPicker.launch(null) },
                 onPickDocuments = {
                     attachSheetOpen = false
                     documentsPicker.launch(
@@ -853,17 +1049,104 @@ fun ChatApp() {
                     },
                     onClose = { settingsOpen = false },
                     onOpenSettings = { },
-                    showSettingsButton = false
+                    showSettingsButton = false,
+                    onOpenConversation = { id ->
+                        settingsOpen = false
+                        pendingQuote = null
+                        activeConversationId = id
+                        messagesVersion++
+                    }
                 )
             }
         }
 
+        // Salvar resposta da IA numa pasta de trabalho (com confirmação)
+        saveToFolderMsg?.let { msg ->
+            val folders = activeConversation()?.folders.orEmpty()
+            var chosenFolder by remember(msg.id) { mutableStateOf(folders.firstOrNull()) }
+            var fileName by remember(msg.id) { mutableStateOf("resposta.md") }
+            AlertDialog(
+                onDismissRequest = { saveToFolderMsg = null },
+                title = { Text("Salvar na pasta") },
+                text = {
+                    Column {
+                        Text("Escolha a pasta e o nome do arquivo:")
+                        Spacer(Modifier.height(10.dp))
+                        folders.forEach { folder ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (folder == chosenFolder) MaterialTheme.colorScheme.surfaceVariant
+                                        else Color.Transparent
+                                    )
+                                    .clickable { chosenFolder = folder }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp)
+                            ) {
+                                Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(20.dp))
+                                Spacer(Modifier.width(9.dp))
+                                Text(folder.name, style = MaterialTheme.typography.bodyLarge)
+                                if (folder == chosenFolder) {
+                                    Spacer(Modifier.weight(1f))
+                                    Icon(Icons.Filled.Check, contentDescription = null, tint = Color(0xFF4ADE80))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedTextField(
+                            value = fileName,
+                            onValueChange = { fileName = it },
+                            label = { Text("Nome do arquivo") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(13.dp)
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val folder = chosenFolder
+                            saveToFolderMsg = null
+                            if (folder != null) {
+                                scope.launch {
+                                    try {
+                                        val saved = withContext(Dispatchers.IO) {
+                                            Folders.saveTextFile(context, folder, fileName, msg.text)
+                                        }
+                                        toast("Salvo como $saved na pasta ${folder.name}.")
+                                    } catch (e: Exception) {
+                                        toast(e.message ?: "Não consegui salvar na pasta.")
+                                    }
+                                }
+                            }
+                        },
+                        enabled = chosenFolder != null && fileName.isNotBlank()
+                    ) { Text("Salvar") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { saveToFolderMsg = null }) { Text("Cancelar") }
+                }
+            )
+        }
+
         if (callActive) {
             CallOverlay(
-                providerName = provider.name,
+                providerName = if (callUsesLive) "Google Gemini — voz ao vivo" else provider.name,
                 status = callStatus,
                 transcript = callTranscript,
                 listening = callListening,
+                liveModel = if (callUsesLive) liveModel else null,
+                onLiveModelChange = { model ->
+                    liveModel = model
+                    scope.launch { store.setLiveModel(model) }
+                    // Reinicia a chamada já com o modelo escolhido.
+                    liveCall?.stop(); liveCall = null
+                    callActive = false
+                    startCall()
+                },
                 onEnd = { endCall() }
             )
         }
@@ -925,7 +1208,8 @@ private fun MessageList(
     sending: Boolean,
     scrollKey: Pair<Int, Int>,
     onQuoteMessage: (ChatMessage) -> Unit,
-    onQuoteText: (String, String) -> Unit
+    onQuoteText: (String, String) -> Unit,
+    onSaveToFolder: ((ChatMessage) -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
@@ -942,7 +1226,7 @@ private fun MessageList(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
     ) {
         items(messages, key = { it.id }) { msg ->
-            MessageBubble(msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText)
+            MessageBubble(msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText, onSaveToFolder = onSaveToFolder)
         }
         if (sending) {
             item(key = "streaming") {
@@ -1034,7 +1318,8 @@ private class QuoteTextToolbar(
 private fun MessageBubble(
     msg: ChatMessage,
     onQuoteMessage: ((ChatMessage) -> Unit)?,
-    onQuoteText: ((String, String) -> Unit)?
+    onQuoteText: ((String, String) -> Unit)?,
+    onSaveToFolder: ((ChatMessage) -> Unit)? = null
 ) {
     val isUser = msg.role == "user"
     val isError = msg.role == "error"
@@ -1190,6 +1475,21 @@ private fun MessageBubble(
                             }
                         }
                     }
+                    if (onSaveToFolder != null && msg.role == "assistant" && msg.text.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                                .clickable { onSaveToFolder(msg) }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Salvar na pasta", style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp))
+                        }
+                    }
                 }
             }
         }
@@ -1233,7 +1533,8 @@ private fun AttachSheet(
     onDismiss: () -> Unit,
     onCamera: () -> Unit,
     onPick: (String) -> Unit,
-    onPickDocuments: () -> Unit
+    onPickDocuments: () -> Unit,
+    onPickFolder: () -> Unit
 ) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1268,6 +1569,22 @@ private fun AttachSheet(
                 AttachOption(Icons.Filled.Description, "Documentos") { onPickDocuments() }
                 AttachOption(Icons.Filled.AttachFile, "Arquivos") { onPick("*/*") }
             }
+            Spacer(Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                AttachOption(Icons.Filled.Folder, "Pasta") { onPickFolder() }
+                Spacer(Modifier.width(96.dp))
+                Spacer(Modifier.width(96.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Pasta: a IA lê o material dela e pode salvar arquivos gerados ali dentro. " +
+                    "Dá para anexar várias pastas na mesma conversa.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(Modifier.height(20.dp))
         }
     }
@@ -1373,6 +1690,8 @@ private fun Composer(
     onModelChange: (String) -> Unit,
     customModel: String,
     onCustomModelChange: (String) -> Unit,
+    webSearch: Boolean,
+    onWebSearchChange: (Boolean) -> Unit,
     hasAttachments: Boolean,
     sending: Boolean,
     dictating: Boolean,
@@ -1425,9 +1744,10 @@ private fun Composer(
                         options = AGENTS.map { it.id to it.name },
                         selectedId = agentId,
                         onSelect = onAgentChange,
-                        modifier = Modifier.widthIn(max = 150.dp)
+                        modifier = Modifier.widthIn(min = 74.dp, max = 112.dp)
                     )
-                    // Seletor de modelo (do lado do agente)
+                    // Seletor de modelo (do lado do agente). Ocupa o espaço
+                    // que sobra para o escrito "Modelo" nunca sumir.
                     SelectorChip(
                         icon = Icons.Filled.Memory,
                         label = when {
@@ -1441,9 +1761,45 @@ private fun Composer(
                             (CUSTOM_MODEL to "Modelo personalizado..."),
                         selectedId = selectedModel,
                         onSelect = onModelChange,
-                        modifier = Modifier.weight(1f, fill = false).widthIn(max = 190.dp)
+                        modifier = Modifier.weight(1f).widthIn(min = 104.dp)
                     )
-                    Spacer(Modifier.weight(1f))
+                    // Busca na internet (liga/desliga)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (webSearch) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .border(
+                                1.dp,
+                                if (webSearch) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline,
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable { onWebSearchChange(!webSearch) }
+                            .padding(horizontal = 9.dp, vertical = 8.dp)
+                    ) {
+                        Icon(
+                            Icons.Filled.Language,
+                            contentDescription = if (webSearch) "Desligar busca na internet" else "Ligar busca na internet",
+                            modifier = Modifier.size(19.dp),
+                            tint = if (webSearch) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            "Web",
+                            color = if (webSearch) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     IconButton(
                         onClick = onMic,
                         modifier = if (dictating)
@@ -1542,8 +1898,9 @@ private fun SelectorChip(
                 else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp),
                 maxLines = 1,
+                softWrap = false,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false)
+                modifier = Modifier.weight(1f, fill = false).widthIn(min = 38.dp)
             )
             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(20.dp),
                 tint = if (marked) MaterialTheme.colorScheme.onPrimary
@@ -1578,6 +1935,8 @@ private fun CallOverlay(
     status: String,
     transcript: String,
     listening: Boolean,
+    liveModel: String? = null,
+    onLiveModelChange: ((String) -> Unit)? = null,
     onEnd: () -> Unit
 ) {
     Surface(
@@ -1623,7 +1982,47 @@ private fun CallOverlay(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.heightIn(min = 52.dp)
             )
-            Spacer(Modifier.height(34.dp))
+            if (liveModel != null && onLiveModelChange != null) {
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    "Modelo de voz ao vivo",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    GEMINI_LIVE_MODELS.chunked(2).forEach { rowModels ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowModels.forEach { model ->
+                                val selected = model == liveModel
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant
+                                        )
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                                        .clickable { if (!selected) onLiveModelChange(model) }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        model,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+                                        ),
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(26.dp))
             Surface(
                 shape = CircleShape,
                 color = Color(0xFFE03131),
@@ -1660,7 +2059,8 @@ private fun SidebarContent(
     onThemeChange: (String) -> Unit,
     onClose: () -> Unit,
     onOpenSettings: () -> Unit,
-    showSettingsButton: Boolean = true
+    showSettingsButton: Boolean = true,
+    onOpenConversation: (String) -> Unit = {}
 ) {
     Column(Modifier.fillMaxHeight()) {
         Row(
@@ -1697,6 +2097,7 @@ private fun SidebarContent(
                     when (tab) {
                         "provedores" -> "Provedores"
                         "personalizacao" -> "Personalização"
+                        "busca" -> "Busca no histórico"
                         else -> "Configurações"
                     },
                     style = MaterialTheme.typography.titleMedium
@@ -1777,8 +2178,23 @@ private fun SidebarContent(
                         label = "Personalização", icon = Icons.Filled.Tune,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("personalizacao") }
-                    Spacer(Modifier.height(20.dp))
+                    Spacer(Modifier.height(8.dp))
+                    SidebarTab(
+                        label = "Busca no histórico", icon = Icons.Filled.Search,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("busca") }
+                    Spacer(Modifier.height(14.dp))
+                    GeminiFreeModelsSection(store = store, keyVersion = keyVersion)
+                    Spacer(Modifier.height(14.dp))
                     UpdateSection()
+                }
+
+                "busca" -> {
+                    SemanticSearchSection(
+                        store = store,
+                        conversations = conversations,
+                        onOpenConversation = onOpenConversation
+                    )
                 }
 
                 "provedores" -> {
@@ -2013,7 +2429,7 @@ private fun UpdateSection() {
                         }
                     }
                 },
-                modifier = Modifier.fillMaxWidth().height(48.dp)
+                modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
                 Text("Baixar e instalar a versão ${release.version}")
             }
@@ -2042,7 +2458,7 @@ private fun UpdateSection() {
                 }
             },
             enabled = !checking && !downloading,
-            modifier = Modifier.fillMaxWidth().height(48.dp)
+            modifier = Modifier.fillMaxWidth().height(46.dp)
         ) {
             if (checking) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
@@ -2063,36 +2479,35 @@ private fun SidebarTab(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    // Padrão único dos botões de Configurações: compacto, alinhado à
+    // esquerda, letra maior, mesmo desenho para todos.
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
         modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (selected) MaterialTheme.colorScheme.surfaceVariant else Color.Transparent
-            )
-            .border(
-                1.dp,
-                if (selected) MaterialTheme.colorScheme.outline else Color.Transparent,
-                RoundedCornerShape(999.dp)
-            )
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
             .clickable { onClick() }
-            .padding(horizontal = 6.dp, vertical = 9.dp)
+            .padding(horizontal = 14.dp, vertical = 11.dp)
     ) {
         Icon(
-            icon, contentDescription = null, modifier = Modifier.size(20.dp),
-            tint = if (selected) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant
+            icon, contentDescription = null, modifier = Modifier.size(24.dp),
+            tint = MaterialTheme.colorScheme.onSurface
         )
-        Spacer(Modifier.width(5.dp))
+        Spacer(Modifier.width(12.dp))
         Text(
             label,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontWeight = FontWeight.SemiBold, fontSize = 17.sp
             ),
-            color = if (selected) MaterialTheme.colorScheme.onSurface
-            else MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            modifier = Modifier.weight(1f)
+        )
+        Icon(
+            Icons.Filled.KeyboardArrowDown, contentDescription = null,
+            modifier = Modifier.size(22.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }
@@ -2116,11 +2531,16 @@ private fun SubTab(
             .background(bg)
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
             .clickable { onClick() }
-            .padding(vertical = 11.dp)
+            .padding(vertical = 9.dp)
     ) {
-        Icon(icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = fg)
+        Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp), tint = fg)
         Spacer(Modifier.width(7.dp))
-        Text(label, color = fg, style = MaterialTheme.typography.labelLarge)
+        Text(
+            label, color = fg,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontWeight = FontWeight.SemiBold, fontSize = 16.sp
+            )
+        )
     }
 }
 
@@ -2372,5 +2792,211 @@ private fun decodeDataUrl(dataUrl: String): android.graphics.Bitmap? {
         android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
     } catch (_: Exception) {
         null
+    }
+}
+
+/** Modelos gratuitos do Gemini além do texto + teste simples do Decision. */
+@Composable
+private fun GeminiFreeModelsSection(store: Store, keyVersion: Int) {
+    val scope = rememberCoroutineScope()
+    @Suppress("UNUSED_EXPRESSION") keyVersion
+    val hasGeminiKey = !store.getKey("gemini").isNullOrBlank()
+    var testing by remember { mutableStateOf(false) }
+    var testResult by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+            .padding(14.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Modelos gratuitos do Gemini",
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.SemiBold, fontSize = 17.sp
+                )
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Além dos modelos de texto do seletor Modelo, com a chave do Gemini o app usa:\n" +
+                "• Voz ao vivo na chamada: ${GEMINI_LIVE_MODELS.joinToString(", ")}\n" +
+                "• Texto pra fala: ${GEMINI_TTS_MODELS.joinToString(", ")}\n" +
+                "• Transcrição do microfone: ${GEMINI_TRANSCRIBE_MODELS.joinToString(", ")}\n" +
+                "• Embeddings na busca no histórico: ${GEMINI_EMBEDDING_MODELS.joinToString(", ")}\n" +
+                "• Decision: ${GEMINI_DECISION_MODELS.joinToString(", ")}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (!hasGeminiKey) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Salve a chave do Google Gemini em Provedores para usar esses modelos.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        }
+        if (testResult != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(testResult!!, style = MaterialTheme.typography.bodyMedium)
+        }
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = {
+                val key = store.getKey("gemini")
+                if (key.isNullOrBlank()) {
+                    testResult = "Salve a chave do Google Gemini em Provedores primeiro."
+                } else {
+                    testing = true
+                    testResult = null
+                    scope.launch {
+                        testResult = try {
+                            withContext(Dispatchers.IO) {
+                                GeminiApi.decisionTest(key, "O céu é azul? Responda sim ou não.")
+                            }
+                        } catch (e: Exception) {
+                            e.message ?: "Não consegui testar os modelos Decision."
+                        }
+                        testing = false
+                    }
+                }
+            },
+            enabled = !testing,
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            if (testing) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Testando...", fontSize = 16.sp)
+            } else {
+                Text("Testar modelo Decision", fontSize = 16.sp)
+            }
+        }
+    }
+}
+
+/**
+ * Busca semântica no histórico usando embeddings gratuitos do Gemini:
+ * compara o sentido da busca com o das conversas salvas.
+ */
+@Composable
+private fun SemanticSearchSection(
+    store: Store,
+    conversations: List<Conversation>,
+    onOpenConversation: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var results by remember { mutableStateOf<List<Pair<Conversation, Double>>>(emptyList()) }
+
+    Text(
+        "Busque pelo sentido, não só pela palavra exata. Usa os embeddings gratuitos " +
+            "do Gemini (${GEMINI_EMBEDDING_MODELS.joinToString(" / ")}) com a sua chave salva.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Spacer(Modifier.height(12.dp))
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        placeholder = { Text("Ex.: conversa sobre receitas") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(13.dp)
+    )
+    Spacer(Modifier.height(10.dp))
+    Button(
+        onClick = {
+            val key = store.getKey("gemini")
+            when {
+                key.isNullOrBlank() ->
+                    status = "Salve a chave do Google Gemini em Configurações → Provedores para buscar."
+                query.isBlank() -> status = "Digite o que você quer encontrar."
+                conversations.isEmpty() -> status = "Ainda não há conversas salvas."
+                else -> {
+                    searching = true
+                    status = null
+                    results = emptyList()
+                    scope.launch {
+                        try {
+                            val scored = withContext(Dispatchers.IO) {
+                                val queryVec = GeminiApi.embed(key, query)
+                                conversations.mapNotNull { conv ->
+                                    val text = (conv.title + "\n" + conv.messages
+                                        .filter { it.role != "error" }
+                                        .joinToString("\n") { it.text }).take(6000)
+                                    if (text.isBlank()) null
+                                    else conv to GeminiApi.cosine(queryVec, GeminiApi.embed(key, text))
+                                }.sortedByDescending { it.second }.take(8)
+                            }
+                            results = scored
+                            status = if (scored.isEmpty()) "Nada encontrado." else null
+                        } catch (e: Exception) {
+                            status = e.message ?: "Não consegui buscar agora. Tente de novo."
+                        }
+                        searching = false
+                    }
+                }
+            }
+        },
+        enabled = !searching,
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        if (searching) {
+            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+            Spacer(Modifier.width(8.dp))
+            Text("Buscando...", fontSize = 16.sp)
+        } else {
+            Icon(Icons.Filled.Search, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Buscar no histórico", fontSize = 16.sp)
+        }
+    }
+    if (status != null) {
+        Spacer(Modifier.height(10.dp))
+        Text(status!!, style = MaterialTheme.typography.bodyMedium)
+    }
+    results.forEach { (conv, score) ->
+        Spacer(Modifier.height(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                .clickable { onOpenConversation(conv.id) }
+                .padding(horizontal = 14.dp, vertical = 11.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    conv.title,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold, fontSize = 16.sp
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    conv.messages.lastOrNull { it.role != "error" }?.text.orEmpty(),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "${(score * 100).toInt()}%",
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                color = Color(0xFF4ADE80)
+            )
+        }
     }
 }

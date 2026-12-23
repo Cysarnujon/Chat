@@ -17,6 +17,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Mic
@@ -104,6 +106,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -168,6 +171,8 @@ import com.cysarnujon.chat.data.GEMINI_TTS_MODELS
 import com.cysarnujon.chat.data.PROVIDERS
 import com.cysarnujon.chat.data.Provider
 import com.cysarnujon.chat.data.Store
+import com.cysarnujon.chat.data.ConversationNotes
+import com.cysarnujon.chat.data.TextHighlight
 import com.cysarnujon.chat.data.conversationsFromJson
 import com.cysarnujon.chat.data.conversationsToJson
 import com.cysarnujon.chat.net.ChatApi
@@ -175,6 +180,12 @@ import com.cysarnujon.chat.net.GeminiApi
 import com.cysarnujon.chat.net.StreamEvent
 import com.cysarnujon.chat.ui.ChatTheme
 import com.cysarnujon.chat.update.Updater
+import com.cysarnujon.chat.ui.HIGHLIGHT_COLORS
+import com.cysarnujon.chat.ui.LinkPreviewCard
+import com.cysarnujon.chat.ui.YouTubeEmbed
+import com.cysarnujon.chat.ui.extractPreviewLinks
+import com.cysarnujon.chat.ui.applyHighlights
+import com.cysarnujon.chat.ui.extractYouTubeVideos
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.voice.GeminiLiveCall
@@ -225,6 +236,11 @@ fun ChatApp() {
     var sendJob by remember { mutableStateOf<Job?>(null) }
 
     var webSearch by remember { mutableStateOf(false) }
+    // Salvar conversas como notas .md numa pasta (ex.: Obsidian)
+    var saveFolderEnabled by remember { mutableStateOf(false) }
+    var saveFolderUri by remember { mutableStateOf("") }
+    var saveFolderName by remember { mutableStateOf("") }
+    var lastNoteSyncErrorAt by remember { mutableStateOf(0L) }
     var liveModel by remember { mutableStateOf("gemini-live-1") }
     var liveCall by remember { mutableStateOf<GeminiLiveCall?>(null) }
     var callUsesLive by remember { mutableStateOf(false) }
@@ -259,9 +275,78 @@ fun ChatApp() {
         return conv
     }
 
-    fun persistConversations() {
+    /**
+     * Grava/atualiza a nota .md de cada conversa na pasta escolhida.
+     * Falha (pasta inacessível) só avisa, sem travar o chat.
+     */
+    fun syncConversationNotes() {
+        if (!saveFolderEnabled || saveFolderUri.isBlank()) return
+        var namedAny = false
+        for (conv in conversations) {
+            if (conv.messages.isNotEmpty() && conv.noteFileName.isNullOrBlank()) {
+                conv.noteFileName = ConversationNotes.fileNameFor(conv)
+                namedAny = true
+            }
+        }
+        if (namedAny) {
+            val json = conversationsToJson(conversations.toList())
+            scope.launch { store.setConversations(json) }
+        }
+        val currentProvider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
+        val currentModel = modelByProvider[currentProvider.id].orEmpty().let {
+            if (it == CUSTOM_MODEL) customModelByProvider[currentProvider.id].orEmpty().trim() else it
+        }
+        val currentAgent = AGENTS.firstOrNull { it.id == agentId }?.name.orEmpty()
+        val snapshot = conversations
+            .filter { it.messages.isNotEmpty() && !it.noteFileName.isNullOrBlank() }
+            .map { conv -> conv.copy(messages = conv.messages.toMutableList()) }
+        if (snapshot.isEmpty()) return
+        val uri = saveFolderUri
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    val vaultTitles = ConversationNotes.vaultNoteTitles(context, uri)
+                    for (conv in snapshot) {
+                        val content = ConversationNotes.markdown(
+                            conv, currentProvider.name, currentModel, currentAgent,
+                            ConversationNotes.relatedTitles(conv, vaultTitles)
+                        )
+                        ConversationNotes.writeNote(context, uri, conv.noteFileName!!, content)
+                    }
+                }
+            } catch (e: Exception) {
+                val now = System.currentTimeMillis()
+                if (now - lastNoteSyncErrorAt > 60_000) {
+                    lastNoteSyncErrorAt = now
+                    toast(
+                        "Não consegui salvar as conversas na pasta" +
+                            (if (saveFolderName.isNotBlank()) " $saveFolderName" else "") +
+                            ". Confira se ela ainda existe e se a permissão continua valendo."
+                    )
+                }
+            }
+        }
+    }
+
+    fun deleteConversationNote(conv: Conversation) {
+        val fileName = conv.noteFileName ?: return
+        if (!saveFolderEnabled || saveFolderUri.isBlank()) return
+        val uri = saveFolderUri
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    ConversationNotes.deleteNote(context, uri, fileName)
+                }
+            } catch (e: Exception) {
+                toast("Apaguei a conversa, mas não consegui apagar a nota dela na pasta.")
+            }
+        }
+    }
+
+    fun persistConversations(syncNotes: Boolean = true) {
         val json = conversationsToJson(conversations.toList())
         scope.launch { store.setConversations(json) }
+        if (syncNotes) syncConversationNotes()
     }
 
     val provider: Provider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
@@ -278,6 +363,9 @@ fun ChatApp() {
         fontId = prefs.fontId
         themeName = prefs.theme
         webSearch = prefs.webSearch
+        saveFolderEnabled = prefs.saveFolderEnabled
+        saveFolderUri = prefs.saveFolderUri
+        saveFolderName = prefs.saveFolderName
         liveModel = prefs.liveModel
         modelByProvider = prefs.models
         customModelByProvider = prefs.customModels
@@ -293,6 +381,57 @@ fun ChatApp() {
         conv.updatedAt = System.currentTimeMillis()
         messagesVersion++
         persistConversations()
+    }
+
+    val summaryInFlight = remember { mutableSetOf<String>() }
+
+    /**
+     * Resumo de 2-3 linhas para o topo da nota, gerado pela IA só de vez em
+     * quando (1ª resposta e a cada 5) para não gastar cota em toda mensagem.
+     * Se falhar, a nota usa o resumo local simples. Nunca trava o chat.
+     */
+    fun maybeUpdateSummary(conv: Conversation) {
+        if (!saveFolderEnabled || saveFolderUri.isBlank()) return
+        val assistantCount = conv.messages.count { it.role == "assistant" }
+        if (assistantCount == 0 || (assistantCount != 1 && assistantCount % 5 != 0)) return
+        if (!summaryInFlight.add(conv.id)) return
+        val apiKey = store.getKey(provider.id)
+        if (apiKey.isNullOrBlank() || effectiveModel.isBlank()) {
+            summaryInFlight.remove(conv.id)
+            return
+        }
+        val transcript = conv.messages
+            .filter { it.role == "user" || it.role == "assistant" }
+            .joinToString("\n") {
+                (if (it.role == "user") "Você: " else "IA: ") + it.text
+            }.takeLast(6000)
+        val prompt = "Resuma a conversa abaixo em português brasileiro, em 2 ou 3 linhas, " +
+            "dizendo o assunto e o que foi concluído ou combinado. Responda só com o resumo, " +
+            "sem título e sem markdown.\n\n" + transcript
+        scope.launch {
+            try {
+                var result = ""
+                ChatApi.streamChat(
+                    provider = provider,
+                    apiKey = apiKey,
+                    accountId = store.getExtra(provider.id),
+                    model = effectiveModel,
+                    agent = null,
+                    history = listOf(ChatMessage(role = "user", text = prompt)),
+                    webSearch = false
+                ).collect { event ->
+                    if (event is StreamEvent.Done) result = event.fullText.trim()
+                }
+                if (result.isNotBlank()) {
+                    conv.summary = result.take(600)
+                    persistConversations()
+                }
+            } catch (_: Exception) {
+                // Sem resumo da IA: a nota usa o resumo local.
+            } finally {
+                summaryInFlight.remove(conv.id)
+            }
+        }
     }
 
     fun sendMessage(
@@ -352,7 +491,15 @@ fun ChatApp() {
         sending = true
         streamingText = ""
         val history = conv.messages.toList()
-        val foldersSnapshot = conv.folders.toList()
+        // Cofre/pasta de notas também entra como contexto da IA (mesmos limites).
+        val foldersSnapshot = conv.folders.toList().let { attached ->
+            if (saveFolderEnabled && saveFolderUri.isNotBlank() &&
+                attached.none { it.uri == saveFolderUri }
+            ) attached + FolderRef(
+                saveFolderUri,
+                saveFolderName.ifBlank { "Pasta de conversas" }
+            ) else attached
+        }
         val useWebSearch = webSearch
         sendJob = scope.launch {
             val folderContext = if (foldersSnapshot.isEmpty()) "" else
@@ -389,6 +536,7 @@ fun ChatApp() {
                     conv.updatedAt = System.currentTimeMillis()
                     messagesVersion++
                     persistConversations()
+                    maybeUpdateSummary(conv)
                     onAssistantDone?.invoke(finalText)
                 }
                 errorText != null -> {
@@ -672,6 +820,8 @@ fun ChatApp() {
                             scope.launch { drawerState.close() }
                         },
                         onDeleteConversation = { id ->
+                            conversations.firstOrNull { it.id == id }
+                                ?.let { deleteConversationNote(it) }
                             conversations.removeAll { it.id == id }
                             if (activeConversationId == id) {
                                 activeConversationId = conversations.firstOrNull()?.id
@@ -797,7 +947,16 @@ fun ChatApp() {
                                 pendingQuote = author to trecho
                             },
                             onSaveToFolder = if (activeConversation()?.folders.isNullOrEmpty()) null
-                            else ({ msg -> saveToFolderMsg = msg })
+                            else ({ msg -> saveToFolderMsg = msg }),
+                            onHighlightsChange = { msg, highlights ->
+                                val conv = activeConversation()
+                                val idx = conv?.messages?.indexOfFirst { it.id == msg.id } ?: -1
+                                if (conv != null && idx >= 0) {
+                                    conv.messages[idx] = conv.messages[idx].copy(highlights = highlights)
+                                    messagesVersion++
+                                    persistConversations()
+                                }
+                            }
                         )
                     }
 
@@ -1047,6 +1206,23 @@ fun ChatApp() {
                     },
                     onClose = { settingsOpen = false },
                     onOpenSettings = { },
+                    saveFolderEnabled = saveFolderEnabled,
+                    saveFolderName = saveFolderName,
+                    onSaveFolderToggle = { enabled ->
+                        saveFolderEnabled = enabled
+                        scope.launch {
+                            store.setSaveFolder(enabled, saveFolderUri, saveFolderName)
+                        }
+                        if (enabled) syncConversationNotes()
+                    },
+                    onSaveFolderChosen = { uri, name ->
+                        saveFolderUri = uri
+                        saveFolderName = name
+                        saveFolderEnabled = true
+                        scope.launch { store.setSaveFolder(true, uri, name) }
+                        toast("Conversas serão salvas em: $name")
+                        syncConversationNotes()
+                    },
                     showSettingsButton = false,
                     onOpenConversation = { id ->
                         settingsOpen = false
@@ -1207,7 +1383,8 @@ private fun MessageList(
     scrollKey: Pair<Int, Int>,
     onQuoteMessage: (ChatMessage) -> Unit,
     onQuoteText: (String, String) -> Unit,
-    onSaveToFolder: ((ChatMessage) -> Unit)? = null
+    onSaveToFolder: ((ChatMessage) -> Unit)? = null,
+    onHighlightsChange: ((ChatMessage, List<TextHighlight>) -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
@@ -1224,7 +1401,7 @@ private fun MessageList(
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
     ) {
         items(messages, key = { it.id }) { msg ->
-            MessageBubble(msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText, onSaveToFolder = onSaveToFolder)
+            MessageBubble(msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText, onSaveToFolder = onSaveToFolder, onHighlightsChange = onHighlightsChange)
         }
         if (sending) {
             item(key = "streaming") {
@@ -1272,6 +1449,9 @@ private class QuoteTextToolbar(
 ) : TextToolbar {
     var visible by mutableStateOf(false)
         private set
+    /** Mostrando a paleta de cores do marca-texto em vez do menu. */
+    var paletteVisible by mutableStateOf(false)
+        private set
     private var copyAction: (() -> Unit)? = null
     private var selectAllAction: (() -> Unit)? = null
 
@@ -1288,11 +1468,23 @@ private class QuoteTextToolbar(
     ) {
         copyAction = onCopyRequested
         selectAllAction = onSelectAllRequested
+        paletteVisible = false
         visible = true
     }
 
     override fun hide() {
         visible = false
+        paletteVisible = false
+    }
+
+    fun showPalette() {
+        paletteVisible = true
+    }
+
+    /** Lê o trecho selecionado pelo mesmo truque do "Citar" (copia e lê a área de transferência). */
+    fun selectedText(): String {
+        copyAction?.invoke()
+        return clipboard.getText()?.text?.trim().orEmpty()
     }
 
     fun copy() {
@@ -1317,7 +1509,8 @@ private fun MessageBubble(
     msg: ChatMessage,
     onQuoteMessage: ((ChatMessage) -> Unit)?,
     onQuoteText: ((String, String) -> Unit)?,
-    onSaveToFolder: ((ChatMessage) -> Unit)? = null
+    onSaveToFolder: ((ChatMessage) -> Unit)? = null,
+    onHighlightsChange: ((ChatMessage, List<TextHighlight>) -> Unit)? = null
 ) {
     val isUser = msg.role == "user"
     val isError = msg.role == "error"
@@ -1336,6 +1529,20 @@ private fun MessageBubble(
         QuoteTextToolbar(clipboard) { trecho -> onQuoteText?.invoke(authorLabel, trecho) }
     }
 
+    // Vídeos do YouTube citados na mensagem viram player embutido em largura
+    // total, logo abaixo do balão. Durante o streaming (sem callbacks) não
+    // mostra, para não piscar com link ainda incompleto.
+    val youTubeVideos = remember(msg.text, isError, onQuoteMessage) {
+        if (!isError && onQuoteMessage != null) extractYouTubeVideos(msg.text)
+        else emptyList()
+    }
+    // Links de site (fora o YouTube) viram cartão de prévia abaixo do balão.
+    val previewLinks = remember(msg.text, isError, onQuoteMessage) {
+        if (!isError && onQuoteMessage != null) extractPreviewLinks(msg.text)
+        else emptyList()
+    }
+
+    Column(Modifier.fillMaxWidth()) {
     Box(Modifier.fillMaxWidth()) {
         // Ícone de responder que aparece atrás do balão durante o arrasto.
         if (canQuote && offsetX.value > 4f) {
@@ -1465,8 +1672,11 @@ private fun MessageBubble(
                         CompositionLocalProvider(LocalTextToolbar provides toolbar) {
                             SelectionContainer {
                                 Text(
-                                    text = remember(msg.text, codeBg) {
-                                        markdownToAnnotated(msg.text, codeBg)
+                                    text = remember(msg.text, msg.highlights, codeBg) {
+                                        applyHighlights(
+                                            markdownToAnnotated(msg.text, codeBg),
+                                            msg.highlights
+                                        )
                                     },
                                     style = MaterialTheme.typography.bodyLarge
                                 )
@@ -1491,6 +1701,18 @@ private fun MessageBubble(
                 }
             }
         }
+    }
+
+    // Player do YouTube em largura total da conversa (16:9, Shorts 9:16),
+    // fora do balão para não ficar pequeno/espremido.
+    youTubeVideos.forEach { video ->
+        Spacer(Modifier.height(8.dp))
+        YouTubeEmbed(video, Modifier.fillMaxWidth())
+    }
+    previewLinks.forEach { link ->
+        Spacer(Modifier.height(8.dp))
+        LinkPreviewCard(link, Modifier.fillMaxWidth())
+    }
 
         // Menu flutuante da seleção (não rouba o foco, para não desfazer a seleção).
         if (toolbar.visible) {
@@ -1501,7 +1723,7 @@ private fun MessageBubble(
                 properties = PopupProperties(focusable = false)
             ) {
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
+                    shape = RoundedCornerShape(24.dp),
                     color = MaterialTheme.colorScheme.surface,
                     contentColor = MaterialTheme.colorScheme.onSurface,
                     border = androidx.compose.foundation.BorderStroke(
@@ -1509,15 +1731,83 @@ private fun MessageBubble(
                     ),
                     shadowElevation = 6.dp
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(onClick = { toolbar.copy() }) { Text("Copiar") }
-                        if (onQuoteText != null && !isError) {
-                            TextButton(onClick = { toolbar.quote() }) { Text("Citar trecho") }
+                    if (toolbar.paletteVisible && onHighlightsChange != null) {
+                        // Paleta do marca-texto: tocar numa cor marca (ou troca a cor);
+                        // "Desmarcar" tira a marcação do trecho selecionado.
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                HIGHLIGHT_COLORS.forEach { (key, color) ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(34.dp)
+                                            .clip(CircleShape)
+                                            .background(color)
+                                            .border(
+                                                1.dp,
+                                                MaterialTheme.colorScheme.outline,
+                                                CircleShape
+                                            )
+                                            .clickable {
+                                                val trecho = toolbar.selectedText()
+                                                toolbar.hide()
+                                                if (trecho.isNotEmpty()) {
+                                                    val existing = msg.highlights.firstOrNull {
+                                                        it.text == trecho
+                                                    }
+                                                    val updated = if (existing != null) {
+                                                        // Já marcado: troca a cor.
+                                                        msg.highlights.map {
+                                                            if (it === existing) it.copy(color = key) else it
+                                                        }
+                                                    } else {
+                                                        // Nova marcação; remove marcações
+                                                        // totalmente dentro do novo trecho.
+                                                        msg.highlights.filterNot {
+                                                            trecho.contains(it.text)
+                                                        } + TextHighlight(trecho, key)
+                                                    }
+                                                    onHighlightsChange(msg, updated)
+                                                }
+                                            }
+                                    )
+                                }
+                            }
+                            if (msg.highlights.isNotEmpty()) {
+                                TextButton(onClick = {
+                                    val trecho = toolbar.selectedText()
+                                    toolbar.hide()
+                                    if (trecho.isNotEmpty()) {
+                                        val updated = msg.highlights.filterNot {
+                                            it.text == trecho ||
+                                                trecho.contains(it.text) ||
+                                                it.text.contains(trecho)
+                                        }
+                                        if (updated.size != msg.highlights.size) {
+                                            onHighlightsChange(msg, updated)
+                                        }
+                                    }
+                                }) { Text("Desmarcar") }
+                            }
                         }
-                        TextButton(onClick = { toolbar.selectAll() }) { Text("Selecionar tudo") }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { toolbar.copy() }) { Text("Copiar") }
+                            if (onQuoteText != null && !isError) {
+                                TextButton(onClick = { toolbar.quote() }) { Text("Citar trecho") }
+                            }
+                            if (onHighlightsChange != null) {
+                                TextButton(onClick = { toolbar.showPalette() }) { Text("Marcar") }
+                            }
+                            TextButton(onClick = { toolbar.selectAll() }) { Text("Selecionar tudo") }
+                        }
                     }
                 }
             }
@@ -2047,7 +2337,11 @@ private fun SidebarContent(
     onClose: () -> Unit,
     onOpenSettings: () -> Unit,
     showSettingsButton: Boolean = true,
-    onOpenConversation: (String) -> Unit = {}
+    onOpenConversation: (String) -> Unit = {},
+    saveFolderEnabled: Boolean = false,
+    saveFolderName: String = "",
+    onSaveFolderToggle: (Boolean) -> Unit = {},
+    onSaveFolderChosen: (String, String) -> Unit = { _, _ -> }
 ) {
     Column(Modifier.fillMaxHeight()) {
         Row(
@@ -2085,6 +2379,7 @@ private fun SidebarContent(
                         "provedores" -> "Provedores"
                         "personalizacao" -> "Personalização"
                         "busca" -> "Busca no histórico"
+                        "gemini" -> "Modelos gratuitos do Gemini"
                         else -> "Configurações"
                     },
                     style = MaterialTheme.typography.titleMedium
@@ -2170,10 +2465,24 @@ private fun SidebarContent(
                         label = "Busca no histórico", icon = Icons.Filled.Search,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("busca") }
+                    Spacer(Modifier.height(8.dp))
+                    SidebarTab(
+                        label = "Modelos gratuitos do Gemini", icon = Icons.Filled.AutoAwesome,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("gemini") }
                     Spacer(Modifier.height(14.dp))
-                    GeminiFreeModelsSection(store = store, keyVersion = keyVersion)
+                    SaveFolderSection(
+                        enabled = saveFolderEnabled,
+                        folderName = saveFolderName,
+                        onToggle = onSaveFolderToggle,
+                        onChosen = onSaveFolderChosen
+                    )
                     Spacer(Modifier.height(14.dp))
                     UpdateSection()
+                }
+
+                "gemini" -> {
+                    GeminiFreeModelsSection(store = store, keyVersion = keyVersion)
                 }
 
                 "busca" -> {
@@ -2203,16 +2512,59 @@ private fun SidebarContent(
                         )
                     }
                     Spacer(Modifier.height(14.dp))
-                    PROVIDERS.forEach { provider ->
+                    var expandedProviderId by remember { mutableStateOf<String?>(null) }
+                    var providerQuery by remember { mutableStateOf("") }
+                    OutlinedTextField(
+                        value = providerQuery,
+                        onValueChange = { providerQuery = it },
+                        placeholder = { Text("Pesquisar provedor") },
+                        leadingIcon = {
+                            Icon(Icons.Filled.Search, contentDescription = null)
+                        },
+                        trailingIcon = {
+                            if (providerQuery.isNotEmpty()) {
+                                IconButton(onClick = { providerQuery = "" }) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Limpar pesquisa"
+                                    )
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(999.dp)
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    val filteredProviders = PROVIDERS.filter { provider ->
+                        providerQuery.isBlank() ||
+                            normalizeForSearch(provider.name)
+                                .contains(normalizeForSearch(providerQuery.trim()))
+                    }
+                    if (filteredProviders.isEmpty()) {
+                        Text(
+                            "Nenhum provedor encontrado para \"${providerQuery.trim()}\".",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp)
+                        )
+                    }
+                    filteredProviders.forEach { provider ->
                         ProviderCard(
                             provider = provider,
                             store = store,
                             isActive = provider.id == activeProviderId,
                             keyVersion = keyVersion,
                             onKeyChanged = onKeyChanged,
-                            onUse = { onUseProvider(provider.id) }
+                            onUse = { onUseProvider(provider.id) },
+                            expanded = expandedProviderId == provider.id,
+                            onToggleExpand = {
+                                expandedProviderId =
+                                    if (expandedProviderId == provider.id) null else provider.id
+                            }
                         )
-                        Spacer(Modifier.height(12.dp))
+                        Spacer(Modifier.height(8.dp))
                     }
                 }
 
@@ -2316,6 +2668,69 @@ private fun SidebarContent(
                     selected = false, modifier = Modifier.fillMaxWidth()
                 ) { onOpenSettings() }
             }
+        }
+    }
+}
+
+@Composable
+private fun SaveFolderSection(
+    enabled: Boolean,
+    folderName: String,
+    onToggle: (Boolean) -> Unit,
+    onChosen: (String, String) -> Unit
+) {
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            Folders.takePersistable(context, uri)
+            onChosen(uri.toString(), Folders.folderName(context, uri))
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Folder, contentDescription = null, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Salvar conversas numa pasta", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    if (folderName.isNotBlank()) "Pasta: $folderName"
+                    else "Nenhuma pasta escolhida",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = enabled,
+                onCheckedChange = { on ->
+                    if (on && folderName.isBlank()) picker.launch(null) else onToggle(on)
+                }
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Ligado, cada conversa vira uma nota .md na subpasta \"Conversas IA\" " +
+                "(uma por conversa, com resumo, propriedades e tag #conversa-ia), " +
+                "atualizada a cada mensagem — funciona com o cofre do Obsidian ou " +
+                "qualquer pasta, e a IA lê a pasta como contexto. Apagar a conversa " +
+                "no app apaga a nota junto. Desligar só para de salvar; as notas ficam.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = { picker.launch(null) },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text(if (folderName.isBlank()) "Escolher pasta" else "Trocar pasta")
         }
     }
 }
@@ -2570,6 +2985,11 @@ private fun ThemeCard(
     }
 }
 
+/** Minúsculas e sem acentos, para pesquisar sem se preocupar com isso. */
+private fun normalizeForSearch(text: String): String =
+    java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}+"), "")
+
 @Composable
 private fun ProviderCard(
     provider: Provider,
@@ -2577,7 +2997,9 @@ private fun ProviderCard(
     isActive: Boolean,
     keyVersion: Int,
     onKeyChanged: () -> Unit,
-    onUse: () -> Unit
+    onUse: () -> Unit,
+    expanded: Boolean = false,
+    onToggleExpand: () -> Unit = {}
 ) {
     val context = LocalContext.current
     @Suppress("UNUSED_EXPRESSION") keyVersion
@@ -2595,18 +3017,31 @@ private fun ProviderCard(
         ),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(Modifier.padding(15.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f)) {
-                    Text(provider.name, style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        provider.description,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+        Column(Modifier.padding(horizontal = 15.dp, vertical = if (expanded) 15.dp else 10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable { onToggleExpand() }
+                    .padding(vertical = 2.dp)
+            ) {
+                Text(
+                    provider.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f)
+                )
+                if (isActive) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.Check, contentDescription = null,
+                            modifier = Modifier.size(16.dp), tint = Color(0xFF4ADE80)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text("Em uso", style = MaterialTheme.typography.labelLarge)
+                    }
+                    Spacer(Modifier.width(10.dp))
                 }
-                Spacer(Modifier.width(10.dp))
                 val saved = !savedKey.isNullOrBlank()
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -2634,8 +3069,22 @@ private fun ProviderCard(
                         else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    if (expanded) Icons.Filled.KeyboardArrowUp
+                    else Icons.Filled.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Recolher" else "Expandir",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
+            if (expanded) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                provider.description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             TextButton(
                 onClick = {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyUrl)))
@@ -2725,6 +3174,7 @@ private fun ProviderCard(
                 } else {
                     TextButton(onClick = onUse) { Text("Usar este") }
                 }
+            }
             }
         }
     }

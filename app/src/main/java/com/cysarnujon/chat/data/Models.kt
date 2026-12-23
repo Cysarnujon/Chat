@@ -26,11 +26,15 @@ data class ChatMessage(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+/** Pasta do gerenciador de arquivos anexada à conversa (permissão persistente). */
+data class FolderRef(val uri: String, val name: String)
+
 data class Conversation(
     val id: String = UUID.randomUUID().toString(),
     var title: String = "Nova conversa",
     val messages: MutableList<ChatMessage> = mutableListOf(),
-    var updatedAt: Long = System.currentTimeMillis()
+    var updatedAt: Long = System.currentTimeMillis(),
+    val folders: MutableList<FolderRef> = mutableListOf()
 )
 
 fun conversationsToJson(list: List<Conversation>): String {
@@ -62,6 +66,9 @@ fun conversationsToJson(list: List<Conversation>): String {
             mo.put("attachments", atts)
             msgs.put(mo)
         }
+        val foldersArr = JSONArray()
+        for (f in c.folders) foldersArr.put(JSONObject().put("uri", f.uri).put("name", f.name))
+        obj.put("folders", foldersArr)
         obj.put("messages", msgs)
         arr.put(obj)
     }
@@ -107,6 +114,12 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                         createdAt = mo.optLong("createdAt", System.currentTimeMillis())
                     )
                 )
+            }
+            val foldersArr = obj.optJSONArray("folders") ?: JSONArray()
+            for (k in 0 until foldersArr.length()) {
+                val fo = foldersArr.getJSONObject(k)
+                val uri = fo.optString("uri")
+                if (uri.isNotBlank()) conv.folders.add(FolderRef(uri, fo.optString("name", "Pasta")))
             }
             result.add(conv)
         }

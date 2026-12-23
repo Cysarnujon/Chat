@@ -27,7 +27,11 @@ val PROVIDERS: List<Provider> = listOf(
         keyLabel = "Pegar chave gratuita no AI Studio",
         baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
         supportsVision = true,
-        models = listOf("gemini-3.8-flash", "gemini-3.5-flash-lite")
+        models = listOf(
+            "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash",
+            "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
+            "gemma-4-31b-it", "gemma-4-26b-a4b-it"
+        )
     ),
     Provider(
         id = "groq",
@@ -172,3 +176,15 @@ val FONTS: List<FontOption> = listOf(
     FontOption("jetbrains", "JetBrains Mono", "JetBrains Mono"),
     FontOption("sistema", "Fonte do sistema", null)
 )
+
+/** Modelos gratuitos do Gemini além do chat de texto (v1.2). */
+val GEMINI_LIVE_MODELS = listOf(
+    "gemini-live-1", "gemini-live-duplex-1", "gemini-4-live",
+    "gemini-3.8-live", "gemini-4-live-translate"
+)
+val GEMINI_TTS_MODELS = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")
+val GEMINI_TRANSCRIBE_MODELS = listOf(
+    "gemini-transcribe-1", "gemini-transcribe-live-1", "gemini-3.5-transcribe"
+)
+val GEMINI_EMBEDDING_MODELS = listOf("gemini-embedding-2", "gemini-embedding-001")
+val GEMINI_DECISION_MODELS = listOf("gemini-decision-1", "gemini-decision-2")

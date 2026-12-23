@@ -3,6 +3,7 @@ package com.cysarnujon.chat.data
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
@@ -58,6 +59,8 @@ class Store(private val context: Context) {
         val FONT = stringPreferencesKey("font_id")
         val THEME = stringPreferencesKey("theme")
         val CONVERSATIONS = stringPreferencesKey("conversations_json")
+        val WEB_SEARCH = booleanPreferencesKey("web_search")
+        val LIVE_MODEL = stringPreferencesKey("live_model")
         fun model(providerId: String) = stringPreferencesKey("model_$providerId")
         fun customModel(providerId: String) = stringPreferencesKey("custom_model_$providerId")
     }
@@ -69,7 +72,9 @@ class Store(private val context: Context) {
         val theme: String = "preto",
         val models: Map<String, String> = emptyMap(),
         val customModels: Map<String, String> = emptyMap(),
-        val conversationsJson: String? = null
+        val conversationsJson: String? = null,
+        val webSearch: Boolean = false,
+        val liveModel: String = "gemini-live-1"
     )
 
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
@@ -83,7 +88,9 @@ class Store(private val context: Context) {
                 p[Keys.model(prov.id)]?.takeIf { it.isNotBlank() }?.let { prov.id to it }
             }.toMap(),
             customModels = PROVIDERS.associate { it.id to (p[Keys.customModel(it.id)] ?: "") },
-            conversationsJson = p[Keys.CONVERSATIONS]
+            conversationsJson = p[Keys.CONVERSATIONS],
+            webSearch = p[Keys.WEB_SEARCH] ?: false,
+            liveModel = p[Keys.LIVE_MODEL] ?: "gemini-live-1"
         )
     }
 
@@ -95,6 +102,8 @@ class Store(private val context: Context) {
         context.dataStore.edit { it[Keys.model(providerId)] = model }
     suspend fun setCustomModel(providerId: String, model: String) =
         context.dataStore.edit { it[Keys.customModel(providerId)] = model }
+    suspend fun setWebSearch(on: Boolean) = context.dataStore.edit { it[Keys.WEB_SEARCH] = on }
+    suspend fun setLiveModel(model: String) = context.dataStore.edit { it[Keys.LIVE_MODEL] = model }
     suspend fun setConversations(json: String) =
         context.dataStore.edit { it[Keys.CONVERSATIONS] = json }
 }

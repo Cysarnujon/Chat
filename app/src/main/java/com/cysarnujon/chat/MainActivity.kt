@@ -12,10 +12,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,8 +45,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Chat
+import androidx.compose.material.icons.automirrored.filled.Reply
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CallEnd
@@ -59,9 +70,11 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TextFields
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -76,8 +89,12 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -100,6 +117,22 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.ClipboardManager
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalTextToolbar
+import androidx.compose.ui.platform.TextToolbar
+import androidx.compose.ui.platform.TextToolbarStatus
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -128,13 +161,13 @@ import com.cysarnujon.chat.data.conversationsToJson
 import com.cysarnujon.chat.net.ChatApi
 import com.cysarnujon.chat.net.StreamEvent
 import com.cysarnujon.chat.ui.ChatTheme
+import com.cysarnujon.chat.update.Updater
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.voice.VoiceRecognizer
 import com.cysarnujon.chat.voice.VoiceSpeaker
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -154,7 +187,7 @@ fun ChatApp() {
 
     var loaded by remember { mutableStateOf(false) }
     var providerId by remember { mutableStateOf("gemini") }
-    var agentId by remember { mutableStateOf("conversa") }
+    var agentId by remember { mutableStateOf("") } // vazio = nenhum agente selecionado
     var fontId by remember { mutableStateOf("bricolage") }
     var themeName by remember { mutableStateOf("preto") }
     var modelByProvider by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
@@ -166,12 +199,17 @@ fun ChatApp() {
     var messagesVersion by remember { mutableStateOf(0) }
 
     var input by remember { mutableStateOf("") }
+    // Citação pendente (trecho selecionado ou mensagem arrastada), mostrada acima da caixa de digitar.
+    var pendingQuote by remember { mutableStateOf<Pair<String, String>?>(null) } // autor to trecho
     val pendingAttachments = remember { mutableStateListOf<Attachment>() }
+    var attachSheetOpen by remember { mutableStateOf(false) }
+    var cameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var sending by remember { mutableStateOf(false) }
     var streamingText by remember { mutableStateOf("") }
     var sendJob by remember { mutableStateOf<Job?>(null) }
 
-    var sidebarTab by remember { mutableStateOf("conversas") }
+    var sidebarTab by remember { mutableStateOf("configuracoes") }
+    var settingsOpen by remember { mutableStateOf(false) }
     var personalizacaoTab by remember { mutableStateOf("fontes") }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
@@ -203,8 +241,8 @@ fun ChatApp() {
     }
 
     val provider: Provider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
-    val agent = AGENTS.firstOrNull { it.id == agentId } ?: AGENTS.first()
-    val selectedModel = modelByProvider[provider.id] ?: provider.models.first()
+    val agent = AGENTS.firstOrNull { it.id == agentId } // null = sem agente
+    val selectedModel = modelByProvider[provider.id].orEmpty() // vazio = nenhum modelo selecionado
     val effectiveModel = if (selectedModel == CUSTOM_MODEL)
         customModelByProvider[provider.id].orEmpty().trim() else selectedModel
 
@@ -234,10 +272,22 @@ fun ChatApp() {
     fun sendMessage(
         text: String,
         attachments: List<Attachment>,
-        onAssistantDone: ((String) -> Unit)? = null
+        onAssistantDone: ((String) -> Unit)? = null,
+        quote: Pair<String, String>? = null
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
+
+        if (effectiveModel.isBlank()) {
+            addErrorMessage(
+                if (selectedModel == CUSTOM_MODEL)
+                    "Digite o nome do modelo personalizado antes de enviar."
+                else
+                    "Escolha um modelo no seletor Modelo, ao lado do seletor de agente, antes de enviar."
+            )
+            onAssistantDone?.invoke("")
+            return
+        }
 
         // keyVersion lido para recompor quando a chave muda
         @Suppress("UNUSED_EXPRESSION") keyVersion
@@ -245,7 +295,7 @@ fun ChatApp() {
         if (apiKey.isNullOrBlank()) {
             val conv = ensureConversation()
             if (trimmed.isNotEmpty() || attachments.isNotEmpty()) {
-                conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments))
+                conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
                 if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) {
                     conv.title = trimmed.take(42)
                 }
@@ -258,11 +308,6 @@ fun ChatApp() {
             onAssistantDone?.invoke("")
             return
         }
-        if (effectiveModel.isBlank()) {
-            addErrorMessage("Escolha um modelo ou digite o nome do modelo personalizado antes de enviar.")
-            onAssistantDone?.invoke("")
-            return
-        }
         if (provider.extraFieldLabel != null && store.getExtra(provider.id).isNullOrBlank()) {
             addErrorMessage(
                 "Falta preencher \"${provider.extraFieldLabel}\" na aba Provedores, no cartão do ${provider.name}."
@@ -272,7 +317,7 @@ fun ChatApp() {
         }
 
         val conv = ensureConversation()
-        conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments))
+        conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
         if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) conv.title = trimmed.take(42)
         conv.updatedAt = System.currentTimeMillis()
         messagesVersion++
@@ -440,6 +485,44 @@ fun ChatApp() {
         }
     }
 
+    // Documentos: vários tipos de uma vez (PDF, textos e documentos de escritório)
+    val documentsPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        for (uri in uris) {
+            val att = readAttachment(context, uri)
+            if (att != null) pendingAttachments.add(att)
+            else toast("Não consegui anexar um dos arquivos (talvez seja grande demais).")
+        }
+    }
+
+    // Câmera: foto salva em arquivo temporário do cache via FileProvider
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicture()
+    ) { success ->
+        val uri = cameraPhotoUri
+        if (success && uri != null) {
+            val att = readAttachment(context, uri)
+            if (att != null) pendingAttachments.add(att)
+            else toast("Não consegui anexar a foto (talvez seja grande demais).")
+        }
+        cameraPhotoUri = null
+    }
+
+    fun launchCamera() {
+        try {
+            val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+            val file = java.io.File.createTempFile("foto_", ".jpg", dir)
+            val uri = FileProvider.getUriForFile(
+                context, "${context.packageName}.fileprovider", file
+            )
+            cameraPhotoUri = uri
+            cameraLauncher.launch(uri)
+        } catch (_: Exception) {
+            toast("Não consegui abrir a câmera.")
+        }
+    }
+
     val fontFamily = rememberFontFamily(fontId)
 
     ChatTheme(themeName = themeName, fontFamily = fontFamily) {
@@ -451,11 +534,12 @@ fun ChatApp() {
                     drawerContainerColor = MaterialTheme.colorScheme.background
                 ) {
                     SidebarContent(
-                        tab = sidebarTab,
-                        onTabChange = { sidebarTab = it },
+                        tab = "conversas",
+                        onTabChange = { },
                         conversations = conversations,
                         activeConversationId = activeConversationId,
                         onNewChat = {
+                            pendingQuote = null
                             val conv = Conversation()
                             conversations.add(0, conv)
                             activeConversationId = conv.id
@@ -463,6 +547,7 @@ fun ChatApp() {
                             scope.launch { drawerState.close() }
                         },
                         onSelectConversation = { id ->
+                            pendingQuote = null
                             activeConversationId = id
                             messagesVersion++
                             scope.launch { drawerState.close() }
@@ -496,7 +581,12 @@ fun ChatApp() {
                             themeName = theme
                             scope.launch { store.setTheme(theme) }
                         },
-                        onClose = { scope.launch { drawerState.close() } }
+                        onClose = { scope.launch { drawerState.close() } },
+                        onOpenSettings = {
+                            sidebarTab = "configuracoes"
+                            settingsOpen = true
+                            scope.launch { drawerState.close() }
+                        }
                     )
                 }
             }
@@ -523,7 +613,7 @@ fun ChatApp() {
                             Icon(
                                 painter = painterResource(R.drawable.ic_two_lines),
                                 contentDescription = "Abrir barra lateral",
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(29.dp)
                             )
                         }
                         Column(
@@ -555,7 +645,7 @@ fun ChatApp() {
                             Icon(
                                 Icons.Filled.Phone,
                                 contentDescription = "Chamada de voz",
-                                modifier = Modifier.size(25.dp)
+                                modifier = Modifier.size(28.dp)
                             )
                         }
                     }
@@ -575,7 +665,7 @@ fun ChatApp() {
                             hasKey = !store.getKey(provider.id).isNullOrBlank().also { keyVersion },
                             onOpenProviders = {
                                 sidebarTab = "provedores"
-                                scope.launch { drawerState.open() }
+                                settingsOpen = true
                             }
                         )
                     } else {
@@ -584,7 +674,14 @@ fun ChatApp() {
                             messages = messages,
                             streamingText = streamingText,
                             sending = sending,
-                            scrollKey = messages.size to streamingText.length
+                            scrollKey = messages.size to streamingText.length,
+                            onQuoteMessage = { msg ->
+                                pendingQuote =
+                                    (if (msg.role == "user") "Você" else "IA") to msg.text
+                            },
+                            onQuoteText = { author, trecho ->
+                                pendingQuote = author to trecho
+                            }
                         )
                     }
 
@@ -598,6 +695,47 @@ fun ChatApp() {
                         ) {
                             pendingAttachments.forEach { att ->
                                 AttachmentChip(att) { pendingAttachments.remove(att) }
+                            }
+                        }
+                    }
+
+                    // Bloquinho da citação pendente, logo acima da caixa de digitar
+                    pendingQuote?.let { (author, trecho) ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(3.dp)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "Respondendo a $author",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.Bold, fontSize = 12.5.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    trecho,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            IconButton(onClick = { pendingQuote = null }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Cancelar citação")
                             }
                         }
                     }
@@ -625,30 +763,98 @@ fun ChatApp() {
                         hasAttachments = pendingAttachments.isNotEmpty(),
                         sending = sending,
                         dictating = dictating,
-                        onAttach = { filePicker.launch("*/*") },
+                        onAttach = { attachSheetOpen = true },
                         onMic = {
                             if (dictating) dictationRecognizer.stop()
                             else withMicPermission { dictationRecognizer.start() }
                         },
                         onSend = {
+                            if (effectiveModel.isBlank()) {
+                                // Não limpa a caixa: o texto fica para enviar depois de escolher.
+                                toast(
+                                    if (selectedModel == CUSTOM_MODEL)
+                                        "Digite o nome do modelo personalizado antes de enviar."
+                                    else
+                                        "Escolha um modelo no seletor Modelo antes de enviar."
+                                )
+                            } else {
                             val text = input
                             val atts = pendingAttachments.toList()
+                            val quote = pendingQuote
                             input = ""
                             pendingAttachments.clear()
-                            sendMessage(text, atts)
+                            pendingQuote = null
+                            sendMessage(text, atts, quote = quote)
+                            }
                         },
                         onStop = { stopSending() }
                     )
-                    Text(
-                        text = "As respostas vêm do provedor escolhido, com a sua chave. Confira informações importantes.",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.5.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                }
+            }
+        }
+
+        if (attachSheetOpen) {
+            AttachSheet(
+                onDismiss = { attachSheetOpen = false },
+                onCamera = { attachSheetOpen = false; launchCamera() },
+                onPick = { mime -> attachSheetOpen = false; filePicker.launch(mime) },
+                onPickDocuments = {
+                    attachSheetOpen = false
+                    documentsPicker.launch(
+                        arrayOf(
+                            "application/pdf",
+                            "text/*",
+                            "application/msword",
+                            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                            "application/vnd.ms-excel",
+                            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            "application/vnd.ms-powerpoint",
+                            "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                            "application/json"
+                        )
                     )
                 }
+            )
+        }
+
+        if (settingsOpen) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                SidebarContent(
+                    tab = sidebarTab,
+                    onTabChange = { sidebarTab = it },
+                    conversations = conversations,
+                    activeConversationId = activeConversationId,
+                    onNewChat = { },
+                    onSelectConversation = { },
+                    onDeleteConversation = { },
+                    store = store,
+                    activeProviderId = provider.id,
+                    keyVersion = keyVersion,
+                    onKeyChanged = { keyVersion++ },
+                    onUseProvider = { id ->
+                        providerId = id
+                        scope.launch { store.setProvider(id) }
+                        toast("Provedor ativo: ${PROVIDERS.first { it.id == id }.name}")
+                    },
+                    personalizacaoTab = personalizacaoTab,
+                    onPersonalizacaoTabChange = { personalizacaoTab = it },
+                    fontId = fontId,
+                    onFontChange = { id ->
+                        fontId = id
+                        scope.launch { store.setFont(id) }
+                    },
+                    themeName = themeName,
+                    onThemeChange = { theme ->
+                        themeName = theme
+                        scope.launch { store.setTheme(theme) }
+                    },
+                    onClose = { settingsOpen = false },
+                    onOpenSettings = { },
+                    showSettingsButton = false
+                )
             }
         }
 
@@ -717,7 +923,9 @@ private fun MessageList(
     messages: List<ChatMessage>,
     streamingText: String,
     sending: Boolean,
-    scrollKey: Pair<Int, Int>
+    scrollKey: Pair<Int, Int>,
+    onQuoteMessage: (ChatMessage) -> Unit,
+    onQuoteText: (String, String) -> Unit
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
@@ -733,7 +941,9 @@ private fun MessageList(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
     ) {
-        items(messages, key = { it.id }) { msg -> MessageBubble(msg) }
+        items(messages, key = { it.id }) { msg ->
+            MessageBubble(msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText)
+        }
         if (sending) {
             item(key = "streaming") {
                 if (streamingText.isEmpty()) {
@@ -758,72 +968,337 @@ private fun MessageList(
                         }
                     }
                 } else {
-                    MessageBubble(ChatMessage(role = "assistant", text = streamingText))
+                    MessageBubble(
+                        ChatMessage(role = "assistant", text = streamingText),
+                        onQuoteMessage = null,
+                        onQuoteText = null
+                    )
                 }
             }
         }
     }
 }
 
+/**
+ * Menu de seleção de texto próprio, com "Citar trecho" além de Copiar/Selecionar tudo.
+ * O Compose não entrega o texto selecionado ao menu; então "Citar" aciona o copiar
+ * nativo e lê o trecho da área de transferência logo em seguida.
+ */
+private class QuoteTextToolbar(
+    private val clipboard: ClipboardManager,
+    private val onQuote: (String) -> Unit
+) : TextToolbar {
+    var visible by mutableStateOf(false)
+        private set
+    private var copyAction: (() -> Unit)? = null
+    private var selectAllAction: (() -> Unit)? = null
+
+    override var status: TextToolbarStatus
+        get() = if (visible) TextToolbarStatus.Shown else TextToolbarStatus.Hidden
+        set(_) {}
+
+    override fun showMenu(
+        rect: Rect,
+        onCopyRequested: (() -> Unit)?,
+        onPasteRequested: (() -> Unit)?,
+        onCutRequested: (() -> Unit)?,
+        onSelectAllRequested: (() -> Unit)?
+    ) {
+        copyAction = onCopyRequested
+        selectAllAction = onSelectAllRequested
+        visible = true
+    }
+
+    override fun hide() {
+        visible = false
+    }
+
+    fun copy() {
+        copyAction?.invoke()
+        hide()
+    }
+
+    fun quote() {
+        copyAction?.invoke()
+        val trecho = clipboard.getText()?.text?.trim().orEmpty()
+        hide()
+        if (trecho.isNotEmpty()) onQuote(trecho)
+    }
+
+    fun selectAll() {
+        selectAllAction?.invoke()
+    }
+}
+
 @Composable
-private fun MessageBubble(msg: ChatMessage) {
+private fun MessageBubble(
+    msg: ChatMessage,
+    onQuoteMessage: ((ChatMessage) -> Unit)?,
+    onQuoteText: ((String, String) -> Unit)?
+) {
     val isUser = msg.role == "user"
     val isError = msg.role == "error"
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
-    ) {
-        Surface(
-            modifier = Modifier.widthIn(max = 560.dp),
-            shape = if (isUser)
-                RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
-            else
-                RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp),
-            color = when {
-                isError -> Color.Transparent
-                isUser -> MaterialTheme.colorScheme.primary
-                else -> MaterialTheme.colorScheme.surface
-            },
-            contentColor = when {
-                isError -> MaterialTheme.colorScheme.error
-                isUser -> MaterialTheme.colorScheme.onPrimary
-                else -> MaterialTheme.colorScheme.onSurface
-            },
-            border = if (isError)
-                androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)
-            else null
+    val authorLabel = if (isUser) "Você" else "IA"
+    val canQuote = onQuoteMessage != null && !isError && msg.text.isNotBlank()
+
+    // Arrastar para o lado responde citando a mensagem inteira.
+    val density = LocalDensity.current
+    val maxDragPx = with(density) { 88.dp.toPx() }
+    val thresholdPx = with(density) { 52.dp.toPx() }
+    val offsetX = remember(msg.id) { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
+    val clipboard = LocalClipboardManager.current
+    val toolbar = remember(msg.id, clipboard) {
+        QuoteTextToolbar(clipboard) { trecho -> onQuoteText?.invoke(authorLabel, trecho) }
+    }
+
+    Box(Modifier.fillMaxWidth()) {
+        // Ícone de responder que aparece atrás do balão durante o arrasto.
+        if (canQuote && offsetX.value > 4f) {
+            Icon(
+                Icons.AutoMirrored.Filled.Reply,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 6.dp)
+                    .size(24.dp)
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.toInt(), 0) }
+                .then(
+                    if (canQuote) Modifier.pointerInput(msg.id) {
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                val shouldQuote = offsetX.value >= thresholdPx
+                                scope.launch { offsetX.animateTo(0f) }
+                                if (shouldQuote) onQuoteMessage?.invoke(msg)
+                            },
+                            onDragCancel = {
+                                scope.launch { offsetX.animateTo(0f) }
+                            }
+                        ) { change, dragAmount ->
+                            val newValue = (offsetX.value + dragAmount).coerceIn(0f, maxDragPx)
+                            if (newValue != offsetX.value) {
+                                change.consume()
+                                scope.launch { offsetX.snapTo(newValue) }
+                            }
+                        }
+                    } else Modifier
+                ),
+            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
         ) {
-            Column(Modifier.padding(horizontal = 15.dp, vertical = 11.dp)) {
-                msg.attachments.forEach { att ->
-                    if (att.isImage) {
-                        val bitmap = remember(att.dataUrl) { decodeDataUrl(att.dataUrl!!) }
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap.asImageBitmap(),
-                                contentDescription = att.name,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 260.dp)
-                                    .clip(RoundedCornerShape(14.dp)),
-                                contentScale = ContentScale.FillWidth
+            Surface(
+                modifier = Modifier.widthIn(max = 560.dp),
+                shape = if (isUser)
+                    RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
+                else
+                    RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp),
+                color = when {
+                    isError -> Color.Transparent
+                    isUser -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.surface
+                },
+                contentColor = when {
+                    isError -> MaterialTheme.colorScheme.error
+                    isUser -> MaterialTheme.colorScheme.onPrimary
+                    else -> MaterialTheme.colorScheme.onSurface
+                },
+                border = if (isError)
+                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                else null
+            ) {
+                Column(Modifier.padding(horizontal = 15.dp, vertical = 11.dp)) {
+                    // Bloco da citação dentro do balão
+                    if (!msg.quotedText.isNullOrBlank()) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                                    else MaterialTheme.colorScheme.surfaceVariant
+                                )
+                                .padding(horizontal = 10.dp, vertical = 7.dp)
+                        ) {
+                            Box(
+                                Modifier
+                                    .width(3.dp)
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(LocalContentColor.current.copy(alpha = 0.55f))
                             )
-                            Spacer(Modifier.height(8.dp))
+                            Spacer(Modifier.width(9.dp))
+                            Column {
+                                if (!msg.quotedAuthor.isNullOrBlank()) {
+                                    Text(
+                                        msg.quotedAuthor,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.Bold, fontSize = 12.5.sp
+                                        ),
+                                        color = LocalContentColor.current.copy(alpha = 0.75f)
+                                    )
+                                }
+                                Text(
+                                    msg.quotedText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = LocalContentColor.current.copy(alpha = 0.88f),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(8.dp))
+                    }
+                    msg.attachments.forEach { att ->
+                        if (att.isImage) {
+                            val bitmap = remember(att.dataUrl) { decodeDataUrl(att.dataUrl!!) }
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = att.name,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 260.dp)
+                                        .clip(RoundedCornerShape(14.dp)),
+                                    contentScale = ContentScale.FillWidth
+                                )
+                                Spacer(Modifier.height(8.dp))
+                            } else {
+                                AttachmentLabel(att)
+                            }
                         } else {
                             AttachmentLabel(att)
                         }
-                    } else {
-                        AttachmentLabel(att)
                     }
-                }
-                if (msg.text.isNotEmpty()) {
-                    val codeBg = MaterialTheme.colorScheme.surfaceVariant
-                    Text(
-                        text = remember(msg.text, codeBg) { markdownToAnnotated(msg.text, codeBg) },
-                        style = MaterialTheme.typography.bodyLarge
-                    )
+                    if (msg.text.isNotEmpty()) {
+                        val codeBg = MaterialTheme.colorScheme.surfaceVariant
+                        // Texto selecionável: segurar e selecionar abre o menu
+                        // Copiar / Citar trecho / Selecionar tudo.
+                        CompositionLocalProvider(LocalTextToolbar provides toolbar) {
+                            SelectionContainer {
+                                Text(
+                                    text = remember(msg.text, codeBg) {
+                                        markdownToAnnotated(msg.text, codeBg)
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+
+        // Menu flutuante da seleção (não rouba o foco, para não desfazer a seleção).
+        if (toolbar.visible) {
+            Popup(
+                alignment = Alignment.TopCenter,
+                offset = IntOffset(0, with(density) { (-54).dp.roundToPx() }),
+                onDismissRequest = { toolbar.hide() },
+                properties = PopupProperties(focusable = false)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    border = androidx.compose.foundation.BorderStroke(
+                        1.dp, MaterialTheme.colorScheme.outline
+                    ),
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = { toolbar.copy() }) { Text("Copiar") }
+                        if (onQuoteText != null && !isError) {
+                            TextButton(onClick = { toolbar.quote() }) { Text("Citar trecho") }
+                        }
+                        TextButton(onClick = { toolbar.selectAll() }) { Text("Selecionar tudo") }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AttachSheet(
+    onDismiss: () -> Unit,
+    onCamera: () -> Unit,
+    onPick: (String) -> Unit,
+    onPickDocuments: () -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(),
+        containerColor = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Anexar",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                AttachOption(Icons.Filled.PhotoCamera, "Câmera") { onCamera() }
+                AttachOption(Icons.Filled.PhotoLibrary, "Fotos") { onPick("image/*") }
+                AttachOption(Icons.Filled.Movie, "Vídeos") { onPick("video/*") }
+            }
+            Spacer(Modifier.height(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                AttachOption(Icons.Filled.AudioFile, "Áudios") { onPick("audio/*") }
+                AttachOption(Icons.Filled.Description, "Documentos") { onPickDocuments() }
+                AttachOption(Icons.Filled.AttachFile, "Arquivos") { onPick("*/*") }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable
+private fun AttachOption(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(96.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable { onClick() }
+            .padding(vertical = 8.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(60.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
+        ) {
+            Icon(icon, contentDescription = label, modifier = Modifier.size(30.dp))
+        }
+        Spacer(Modifier.height(7.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -940,13 +1415,14 @@ private fun Composer(
                 ) {
                     // + de arquivos
                     IconButton(onClick = onAttach) {
-                        Icon(Icons.Filled.Add, contentDescription = "Anexar arquivo")
+                        Icon(Icons.Filled.Add, contentDescription = "Anexar arquivo", modifier = Modifier.size(28.dp))
                     }
                     // Seletor de agente (separado do +)
                     SelectorChip(
-                        icon = Icons.Filled.SmartToy,
+                        icon = null,
                         label = AGENTS.firstOrNull { it.id == agentId }?.name ?: "Agente",
-                        options = AGENTS.map { it.id to "${it.name} — ${it.description}" },
+                        marked = AGENTS.any { it.id == agentId },
+                        options = AGENTS.map { it.id to it.name },
                         selectedId = agentId,
                         onSelect = onAgentChange,
                         modifier = Modifier.widthIn(max = 150.dp)
@@ -954,7 +1430,13 @@ private fun Composer(
                     // Seletor de modelo (do lado do agente)
                     SelectorChip(
                         icon = Icons.Filled.Memory,
-                        label = if (selectedModel == CUSTOM_MODEL) "Personalizado" else selectedModel,
+                        label = when {
+                            selectedModel.isBlank() -> "Modelo"
+                            selectedModel == CUSTOM_MODEL ->
+                                customModel.trim().ifBlank { "Personalizado" }
+                            else -> selectedModel
+                        },
+                        marked = selectedModel.isNotBlank(),
                         options = provider.models.map { it to it } +
                             (CUSTOM_MODEL to "Modelo personalizado..."),
                         selectedId = selectedModel,
@@ -971,6 +1453,7 @@ private fun Composer(
                         Icon(
                             Icons.Filled.Mic,
                             contentDescription = "Ditar por voz",
+                            modifier = Modifier.size(27.dp),
                             tint = if (dictating) Color.White else MaterialTheme.colorScheme.onSurface
                         )
                     }
@@ -983,7 +1466,7 @@ private fun Composer(
                                 modifier = Modifier.size(40.dp).clickable { onStop() }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.Stop, contentDescription = "Parar", modifier = Modifier.size(20.dp))
+                                    Icon(Icons.Filled.Stop, contentDescription = "Parar", modifier = Modifier.size(23.dp))
                                 }
                             }
                         }
@@ -995,7 +1478,7 @@ private fun Composer(
                                 modifier = Modifier.size(40.dp).clickable { onSend() }
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.ArrowUpward, contentDescription = "Enviar", modifier = Modifier.size(21.dp))
+                                    Icon(Icons.Filled.ArrowUpward, contentDescription = "Enviar", modifier = Modifier.size(24.dp))
                                 }
                             }
                         }
@@ -1020,8 +1503,9 @@ private fun Composer(
 
 @Composable
 private fun SelectorChip(
-    icon: ImageVector,
+    icon: ImageVector?,
     label: String,
+    marked: Boolean = false,
     options: List<Pair<String, String>>,
     selectedId: String,
     onSelect: (String) -> Unit,
@@ -1033,30 +1517,50 @@ private fun SelectorChip(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .clip(RoundedCornerShape(999.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
+                .background(
+                    if (marked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surfaceVariant
+                )
+                .border(
+                    if (marked) 1.5.dp else 1.dp,
+                    if (marked) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline,
+                    RoundedCornerShape(999.dp)
+                )
                 .clickable { expanded = true }
                 .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp)
         ) {
-            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(Modifier.width(5.dp))
+            if (icon != null) {
+                Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp),
+                    tint = if (marked) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(5.dp))
+            }
             Text(
                 label,
+                color = if (marked) MaterialTheme.colorScheme.onPrimary
+                else MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f, fill = false)
             )
-            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(17.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(20.dp),
+                tint = if (marked) MaterialTheme.colorScheme.onPrimary
+                else MaterialTheme.colorScheme.onSurfaceVariant)
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { (id, text) ->
                 DropdownMenuItem(
-                    text = { Text(text, maxLines = 2) },
-                    leadingIcon = if (id == selectedId) {
-                        { Icon(Icons.Filled.Check, contentDescription = null) }
+                    text = {
+                        Text(
+                            text,
+                            maxLines = 2,
+                            fontWeight = if (id == selectedId) FontWeight.Bold else FontWeight.Normal
+                        )
+                    },
+                    trailingIcon = if (id == selectedId) {
+                        { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(18.dp)) }
                     } else null,
                     onClick = {
                         onSelect(id)
@@ -1154,7 +1658,9 @@ private fun SidebarContent(
     onFontChange: (String) -> Unit,
     themeName: String,
     onThemeChange: (String) -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    onOpenSettings: () -> Unit,
+    showSettingsButton: Boolean = true
 ) {
     Column(Modifier.fillMaxHeight()) {
         Row(
@@ -1172,24 +1678,30 @@ private fun SidebarContent(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            SidebarTab(
-                label = "Conversas", icon = Icons.AutoMirrored.Filled.Chat,
-                selected = tab == "conversas", modifier = Modifier.weight(1f)
-            ) { onTabChange("conversas") }
-            SidebarTab(
-                label = "Provedores", icon = Icons.Filled.VpnKey,
-                selected = tab == "provedores", modifier = Modifier.weight(1f)
-            ) { onTabChange("provedores") }
-            SidebarTab(
-                label = "Personalização", icon = Icons.Filled.Tune,
-                selected = tab == "personalizacao", modifier = Modifier.weight(1.25f)
-            ) { onTabChange("personalizacao") }
+        if (tab != "conversas") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = {
+                    if (tab == "configuracoes") onClose() else onTabChange("configuracoes")
+                }) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Voltar"
+                    )
+                }
+                Text(
+                    when (tab) {
+                        "provedores" -> "Provedores"
+                        "personalizacao" -> "Personalização"
+                        else -> "Configurações"
+                    },
+                    style = MaterialTheme.typography.titleMedium
+                )
+            }
         }
 
         Column(
@@ -1253,6 +1765,20 @@ private fun SidebarContent(
                             }
                         }
                     }
+                }
+
+                "configuracoes" -> {
+                    SidebarTab(
+                        label = "Provedores", icon = Icons.Filled.VpnKey,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("provedores") }
+                    Spacer(Modifier.height(8.dp))
+                    SidebarTab(
+                        label = "Personalização", icon = Icons.Filled.Tune,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("personalizacao") }
+                    Spacer(Modifier.height(20.dp))
+                    UpdateSection()
                 }
 
                 "provedores" -> {
@@ -1374,6 +1900,158 @@ private fun SidebarContent(
             }
             Spacer(Modifier.height(16.dp))
         }
+
+        if (showSettingsButton) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 12.dp)
+            ) {
+                SidebarTab(
+                    label = "Configurações", icon = Icons.Filled.Settings,
+                    selected = false, modifier = Modifier.fillMaxWidth()
+                ) { onOpenSettings() }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val installed = remember { Updater.installedVersion(context) }
+    var checking by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    var progress by remember { mutableStateOf(-1f) }
+    var available by remember { mutableStateOf<Updater.ReleaseInfo?>(null) }
+    var status by remember { mutableStateOf<String?>(null) }
+    var downloadedApk by remember { mutableStateOf<java.io.File?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(18.dp))
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.SystemUpdate, contentDescription = null, modifier = Modifier.size(24.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Atualização", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Versão atual: $installed",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        if (status != null) {
+            Spacer(Modifier.height(10.dp))
+            Text(status!!, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (downloading) {
+            Spacer(Modifier.height(12.dp))
+            if (progress >= 0f) {
+                LinearProgressIndicator(
+                    progress = { progress },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Baixando atualização... ${(progress * 100).toInt()}%",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Baixando atualização...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        val release = available
+        if (release != null && !downloading) {
+            Button(
+                onClick = {
+                    if (!Updater.canInstall(context)) {
+                        status = "Permita instalar aplicativos por este app na tela que vai abrir, " +
+                            "depois volte aqui e toque em Baixar e instalar de novo."
+                        Updater.openInstallPermissionSettings(context)
+                    } else {
+                        val existing = downloadedApk
+                        if (existing != null && existing.exists()) {
+                            Updater.install(context, existing)
+                        } else {
+                            downloading = true
+                            progress = -1f
+                            status = null
+                            scope.launch {
+                                try {
+                                    val apk = withContext(Dispatchers.IO) {
+                                        Updater.download(context, release) { p ->
+                                            scope.launch { progress = p }
+                                        }
+                                    }
+                                    downloadedApk = apk
+                                    downloading = false
+                                    status = "Download concluído. Abrindo o instalador..."
+                                    Updater.install(context, apk)
+                                } catch (e: Exception) {
+                                    downloading = false
+                                    status = e.message
+                                        ?: "Não consegui baixar a atualização. Confira sua internet e tente de novo."
+                                }
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text("Baixar e instalar a versão ${release.version}")
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        OutlinedButton(
+            onClick = {
+                checking = true
+                status = null
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { Updater.check(context) }
+                    checking = false
+                    when (result) {
+                        is Updater.CheckResult.UpdateAvailable -> {
+                            available = result.release
+                            downloadedApk = null
+                            status = "Há uma versão nova: ${result.release.version} " +
+                                "(você está na $installed)."
+                        }
+                        is Updater.CheckResult.UpToDate -> {
+                            available = null
+                            status = "Você já está na versão mais nova ($installed)."
+                        }
+                        is Updater.CheckResult.Error -> status = result.message
+                    }
+                }
+            },
+            enabled = !checking && !downloading,
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) {
+            if (checking) {
+                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                Spacer(Modifier.width(8.dp))
+                Text("Verificando...")
+            } else {
+                Text("Verificar atualização")
+            }
+        }
     }
 }
 
@@ -1402,7 +2080,7 @@ private fun SidebarTab(
             .padding(horizontal = 6.dp, vertical = 9.dp)
     ) {
         Icon(
-            icon, contentDescription = null, modifier = Modifier.size(16.dp),
+            icon, contentDescription = null, modifier = Modifier.size(20.dp),
             tint = if (selected) MaterialTheme.colorScheme.onSurface
             else MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -1649,11 +2327,20 @@ private fun ProviderCard(
 private fun readAttachment(context: android.content.Context, uri: Uri): Attachment? {
     return try {
         val resolver = context.contentResolver
-        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        var mime = resolver.getType(uri) ?: "application/octet-stream"
         var name = "arquivo"
         resolver.query(uri, null, null, null, null)?.use { cursor ->
             val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
             if (idx >= 0 && cursor.moveToFirst()) name = cursor.getString(idx) ?: name
+        }
+        if (mime == "application/octet-stream") {
+            val lower = (name + uri.toString()).lowercase()
+            mime = when {
+                lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+                lower.endsWith(".png") -> "image/png"
+                else -> mime
+            }
+            if (name == "arquivo" && mime == "image/jpeg") name = "foto.jpg"
         }
         val bytes = resolver.openInputStream(uri)?.use { it.readBytes() } ?: return null
         when {

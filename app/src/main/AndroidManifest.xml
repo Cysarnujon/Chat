@@ -20,6 +20,7 @@
         android:label="Chat"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:hardwareAccelerated="true"
         android:theme="@style/Theme.Chat"
         android:usesCleartextTraffic="false">
 

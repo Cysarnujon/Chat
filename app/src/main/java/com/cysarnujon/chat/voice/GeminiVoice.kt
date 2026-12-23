@@ -142,6 +142,7 @@ class WavRecorder {
 class GeminiLiveCall(
     private val apiKey: String,
     private val model: String,
+    private val voiceName: String = "Kore",
     private val systemInstruction: String,
     private val onStatus: (String) -> Unit,
     private val onTranscript: (String) -> Unit,
@@ -176,7 +177,7 @@ class GeminiLiveCall(
                         .put("responseModalities", JSONArray().put("AUDIO"))
                         .put("speechConfig", JSONObject()
                             .put("voiceConfig", JSONObject().put(
-                                "prebuiltVoiceConfig", JSONObject().put("voiceName", "Kore")
+                                "prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName)
                             ))
                             .put("languageCode", "pt-BR")))
                     .put("systemInstruction", JSONObject().put(

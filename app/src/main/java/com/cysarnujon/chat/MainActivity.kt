@@ -99,6 +99,8 @@ import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.HistoryToggleOff
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
@@ -206,6 +208,7 @@ import com.cysarnujon.chat.data.GEMINI_EMBEDDING_MODELS
 import com.cysarnujon.chat.data.GEMINI_LIVE_MODELS
 import com.cysarnujon.chat.data.GEMINI_TRANSCRIBE_MODELS
 import com.cysarnujon.chat.data.GEMINI_TTS_MODELS
+import com.cysarnujon.chat.data.GEMINI_VOICES
 import com.cysarnujon.chat.data.PROVIDERS
 import com.cysarnujon.chat.data.Provider
 import com.cysarnujon.chat.data.Store
@@ -373,7 +376,12 @@ fun ChatApp() {
     var callUsesLive by remember { mutableStateOf(false) }
     var saveToFolderMsg by remember { mutableStateOf<ChatMessage?>(null) }
     val wavRecorder = remember { WavRecorder() }
-    var transcribing by remember { mutableStateOf(false) }
+    // Mensagem de voz (v2.0): gravando pelo microfone do composer.
+    var voiceRecording by remember { mutableStateOf(false) }
+    var voiceRecordingStartedAt by remember { mutableStateOf(0L) }
+    // Voz do Gemini escolhida em Configurações -> Voz (v2.0).
+    var geminiVoice by remember { mutableStateOf("Kore") }
+    var activePcmPlayer by remember { mutableStateOf<PcmPlayer?>(null) }
 
     // ---- v1.8 ----
     var fontScale by remember { mutableStateOf(1f) }
@@ -423,7 +431,6 @@ fun ChatApp() {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
 
     // Voz
-    var dictating by remember { mutableStateOf(false) }
     var callActive by remember { mutableStateOf(false) }
     var callStatus by remember { mutableStateOf("") }
     var callTranscript by remember { mutableStateOf("") }
@@ -570,6 +577,19 @@ fun ChatApp() {
         }
     }
 
+    /** Apaga do aparelho os arquivos de áudio das mensagens removidas. */
+    fun deleteAudioFiles(messages: List<ChatMessage>) {
+        for (m in messages) {
+            val name = m.audioFileName ?: continue
+            try {
+                java.io.File(
+                    java.io.File(context.filesDir, "voice_messages"), name
+                ).delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     fun persistConversations(syncNotes: Boolean = true) {
         // Conversas temporárias nunca são salvas no histórico.
         val json = conversationsToJson(conversations.filter { !it.temporary })
@@ -622,6 +642,7 @@ fun ChatApp() {
         userAvatarUri = prefs.userAvatarUri
         aiAvatarUri = prefs.aiAvatarUri
         messageSpacing = prefs.messageSpacing
+        geminiVoice = prefs.geminiVoice
         if (prefs.biometricLock) locked = true
         conversations.clear()
         conversations.addAll(conversationsFromJson(prefs.conversationsJson))
@@ -659,7 +680,11 @@ fun ChatApp() {
         val transcript = conv.messages
             .filter { it.role == "user" || it.role == "assistant" }
             .joinToString("\n") {
-                (if (it.role == "user") "Você: " else "IA: ") + it.text
+                (if (it.role == "user") "Você: " else "IA: ") +
+                    it.text.ifBlank {
+                        if (!it.audioFileName.isNullOrBlank()) "[mensagem de voz]"
+                        else ""
+                    }
             }.takeLast(6000)
         val prompt = "Resuma a conversa abaixo em português brasileiro, em 2 ou 3 linhas, " +
             "dizendo o assunto e o que foi concluído ou combinado. Responda só com o resumo, " +
@@ -923,6 +948,7 @@ fun ChatApp() {
             toast("Não achei a pergunta desta resposta para regenerar.")
             return
         }
+        deleteAudioFiles(conv.messages.drop(userIdx + 1))
         while (conv.messages.size > userIdx + 1) {
             conv.messages.removeAt(conv.messages.size - 1)
         }
@@ -941,6 +967,7 @@ fun ChatApp() {
         val quote = if (!msg.quotedText.isNullOrBlank()) {
             (msg.quotedAuthor ?: "Você") to msg.quotedText
         } else null
+        deleteAudioFiles(conv.messages.drop(idx))
         while (conv.messages.size > idx) conv.messages.removeAt(conv.messages.size - 1)
         messagesVersion++
         persistConversations()
@@ -950,6 +977,7 @@ fun ChatApp() {
     /** Apagar uma mensagem só (a nota da pasta reflete na sincronização). */
     fun deleteMessage(msg: ChatMessage) {
         val conv = activeConversation() ?: return
+        deleteAudioFiles(listOf(msg))
         conv.messages.removeAll { it.id == msg.id }
         conv.updatedAt = System.currentTimeMillis()
         messagesVersion++
@@ -991,19 +1019,13 @@ fun ChatApp() {
         }
     }
 
-    val dictationRecognizer = remember {
-        VoiceRecognizer(
-            context = context,
-            onPartial = { input = it },
-            onFinal = { input = it },
-            onErrorPt = { toast(it) },
-            onListeningChanged = { dictating = it }
-        )
-    }
-    DisposableEffect(Unit) { onDispose { dictationRecognizer.stop() } }
-
-    // Resposta falada da chamada comum: TTS do Gemini se houver chave, senão voz do aparelho.
-    fun speakReply(text: String, onFinished: () -> Unit) {
+    // Resposta falada: TTS do Gemini na voz escolhida (Configurações ->
+    // Voz) se houver chave; sem chave do Gemini, voz do aparelho.
+    fun speakReply(
+        text: String,
+        voiceName: String = geminiVoice,
+        onFinished: () -> Unit
+    ) {
         val geminiKey = store.getKey("gemini")
         if (geminiKey.isNullOrBlank()) {
             speaker.speak(text, onFinished)
@@ -1013,21 +1035,168 @@ fun ChatApp() {
             try {
                 val pcm = withContext(Dispatchers.IO) {
                     try {
-                        GeminiApi.textToSpeechPcm(geminiKey, GEMINI_TTS_MODELS[0], text)
+                        GeminiApi.textToSpeechPcm(
+                            geminiKey, GEMINI_TTS_MODELS[0], text, voiceName
+                        )
                     } catch (_: Exception) {
-                        GeminiApi.textToSpeechPcm(geminiKey, GEMINI_TTS_MODELS[1], text)
+                        GeminiApi.textToSpeechPcm(
+                            geminiKey, GEMINI_TTS_MODELS[1], text, voiceName
+                        )
                     }
                 }
                 val player = PcmPlayer(24000)
+                activePcmPlayer = player
                 withContext(Dispatchers.IO) {
                     player.write(pcm)
                     // Espera o áudio tocar (24 kHz, 16-bit mono = 48000 bytes/s).
                     kotlinx.coroutines.delay((pcm.size * 1000L / 48000L) + 250)
                     player.stop()
                 }
+                if (activePcmPlayer === player) activePcmPlayer = null
                 onFinished()
             } catch (_: Exception) {
                 speaker.speak(text, onFinished)
+            }
+        }
+    }
+
+    /** Prévia de uma voz na página Configurações -> Voz. */
+    fun previewVoice(voiceName: String, onFinished: () -> Unit) {
+        if (store.getKey("gemini").isNullOrBlank()) {
+            toast(
+                "Salve a chave do Google Gemini em Provedores para ouvir " +
+                    "as vozes. Sem ela, o app usa a voz do aparelho."
+            )
+            onFinished()
+            return
+        }
+        speakReply(
+            "Olá! Eu sou a voz $voiceName. Assim eu leio as mensagens " +
+                "para você.",
+            voiceName = voiceName,
+            onFinished = onFinished
+        )
+    }
+
+    // ---- Mensagem de voz (v2.0, estilo WhatsApp/Telegram) ----
+
+    fun startVoiceRecording() {
+        if (sending) {
+            toast("Espere a resposta terminar para gravar.")
+            return
+        }
+        withMicPermission {
+            wavRecorder.start()
+            voiceRecordingStartedAt = System.currentTimeMillis()
+            voiceRecording = true
+        }
+    }
+
+    fun cancelVoiceRecording() {
+        voiceRecording = false
+        wavRecorder.cancel()
+        toast("Gravação cancelada.")
+    }
+
+    /**
+     * Para a gravação, salva o áudio na conversa (player na tela, igual
+     * WhatsApp/Telegram) e transcreve POR TRÁS, sem mostrar texto nem
+     * "transcrevendo": a transcrição oculta vai para o provedor/modelo
+     * escolhido, seja ele qual for.
+     */
+    fun sendVoiceMessage() {
+        if (!voiceRecording) return
+        voiceRecording = false
+        val quote = pendingQuote
+        pendingQuote = null
+        sendJob = scope.launch {
+            try {
+                val wav = withContext(Dispatchers.IO) { wavRecorder.stopToWav() }
+                // WAV 16 kHz 16-bit mono: 32.000 bytes por segundo.
+                val durationMs = ((wav.size - 44).coerceAtLeast(0) * 1000L) / 32000L
+                if (durationMs < 400) {
+                    toast("Gravação muito curta. Segure a conversa e grave de novo.")
+                    return@launch
+                }
+                val msgId = java.util.UUID.randomUUID().toString()
+                val fileName = "$msgId.wav"
+                withContext(Dispatchers.IO) {
+                    val dir = java.io.File(context.filesDir, "voice_messages")
+                        .apply { mkdirs() }
+                    java.io.File(dir, fileName).writeBytes(wav)
+                }
+                val conv = ensureConversation()
+                val msg = ChatMessage(
+                    id = msgId,
+                    role = "user",
+                    text = "",
+                    quotedText = quote?.second,
+                    quotedAuthor = quote?.first,
+                    audioFileName = fileName,
+                    audioDurationMs = durationMs
+                )
+                conv.messages.add(msg)
+                if (conv.title == "Nova conversa") conv.title = "Mensagem de voz"
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+
+                // O áudio já está na conversa; se faltar modelo/chave, ele
+                // não se perde, só a resposta não vem.
+                if (effectiveModel.isBlank()) {
+                    addErrorMessage(
+                        "Escolha um modelo no seletor Modelo para a IA " +
+                            "responder à mensagem de voz."
+                    )
+                    return@launch
+                }
+                if (store.getKey(provider.id).isNullOrBlank()) {
+                    addErrorMessage(
+                        "Falta a chave de API do ${provider.name} para a IA " +
+                            "responder. Abra Configurações → Provedores e cole a chave."
+                    )
+                    return@launch
+                }
+                if (provider.extraFieldLabel != null &&
+                    store.getExtra(provider.id).isNullOrBlank()
+                ) {
+                    addErrorMessage(
+                        "Falta preencher \"${provider.extraFieldLabel}\" " +
+                            "em Configurações → Provedores, no cartão do ${provider.name}."
+                    )
+                    return@launch
+                }
+
+                // Pontinhos de "pensando" enquanto entende o áudio, sem
+                // nenhum texto de transcrição na tela.
+                sending = true
+                streamingText = ""
+                val transcript = withContext(Dispatchers.IO) {
+                    GeminiApi.transcribeVoiceMessage(
+                        geminiKey = store.getKey("gemini"),
+                        groqKey = store.getKey("groq"),
+                        wavBytes = wav
+                    )
+                }
+                val idx = conv.messages.indexOfFirst { it.id == msgId }
+                if (idx >= 0) {
+                    conv.messages[idx] =
+                        conv.messages[idx].copy(hiddenTranscript = transcript)
+                    messagesVersion++
+                    persistConversations()
+                }
+                generateResponse(conv)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                sending = false
+                streamingText = ""
+                throw e
+            } catch (e: Exception) {
+                sending = false
+                streamingText = ""
+                addErrorMessage(
+                    e.message ?: "Não consegui entender o áudio. " +
+                        "O áudio ficou na conversa; tente gravar de novo."
+                )
             }
         }
     }
@@ -1036,6 +1205,8 @@ fun ChatApp() {
     fun toggleSpeak(msg: ChatMessage) {
         if (speakingMsgId == msg.id) {
             speaker.stop()
+            activePcmPlayer?.stop()
+            activePcmPlayer = null
             speakingMsgId = null
             return
         }
@@ -1105,6 +1276,7 @@ fun ChatApp() {
             val call = GeminiLiveCall(
                 apiKey = geminiKey,
                 model = liveModel,
+                voiceName = geminiVoice,
                 systemInstruction = ChatApi.systemInstruction(
                     provider, liveModel, agent,
                     memoryText = memoryText, brainText = brainText()
@@ -1138,6 +1310,8 @@ fun ChatApp() {
         callUsesLive = false
         callRecognizer.stop()
         speaker.stop()
+        activePcmPlayer?.stop()
+        activePcmPlayer = null
         callStatus = ""
         callTranscript = ""
     }
@@ -1251,6 +1425,7 @@ fun ChatApp() {
         prefs.put("bubbleStyle", bubbleStyle)
         prefs.put("showAvatars", showAvatars)
         prefs.put("messageSpacing", messageSpacing)
+        prefs.put("geminiVoice", geminiVoice)
         val models = JSONObject()
         for ((id, model) in modelByProvider) models.put(id, model)
         prefs.put("models", models)
@@ -1303,6 +1478,7 @@ fun ChatApp() {
             bubbleStyle = prefs.optString("bubbleStyle", bubbleStyle)
             showAvatars = prefs.optBoolean("showAvatars", showAvatars)
             messageSpacing = prefs.optString("messageSpacing", messageSpacing)
+            geminiVoice = prefs.optString("geminiVoice", geminiVoice)
             val models = prefs.optJSONObject("models") ?: JSONObject()
             modelByProvider = models.keys().asSequence()
                 .associateWith { models.optString(it) }
@@ -1344,6 +1520,7 @@ fun ChatApp() {
                 store.setBubbleStyle(bubbleStyle)
                 store.setShowAvatars(showAvatars)
                 store.setMessageSpacing(messageSpacing)
+                store.setGeminiVoice(geminiVoice)
                 for ((id, model) in modelByProvider) store.setModel(id, model)
                 for ((id, model) in customModelByProvider) store.setCustomModel(id, model)
             }
@@ -1524,7 +1701,10 @@ fun ChatApp() {
                         },
                         onDeleteConversation = { id ->
                             conversations.firstOrNull { it.id == id }
-                                ?.let { deleteConversationNote(it) }
+                                ?.let {
+                                    deleteConversationNote(it)
+                                    deleteAudioFiles(it.messages)
+                                }
                             conversations.removeAll { it.id == id }
                             if (activeConversationId == id) {
                                 activeConversationId = conversations.firstOrNull()?.id
@@ -1675,7 +1855,11 @@ fun ChatApp() {
                     // Mensagens (com papel de parede atrás, se escolhido)
                     val conv = activeConversation()
                     @Suppress("UNUSED_EXPRESSION") messagesVersion
-                    val messages = conv?.messages.orEmpty()
+                    // Cópia da lista a cada recomposição: com a mesma
+                    // referência mutável o Compose pulava a MessageList e a
+                    // marcação do marca-texto só aparecia ao sair e voltar
+                    // da conversa (bug relatado pelo usuário na v1.9).
+                    val messages = conv?.messages?.toList().orEmpty()
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         WallpaperBackground(wallpaperColor, wallpaperUri)
                     if (!loaded) {
@@ -1854,38 +2038,12 @@ fun ChatApp() {
                         webSearch = webSearch,
                         hasAttachments = pendingAttachments.isNotEmpty(),
                         sending = sending,
-                        dictating = dictating,
+                        voiceRecording = voiceRecording,
+                        voiceRecordingStartedAt = voiceRecordingStartedAt,
                         onAttach = { attachSheetOpen = true },
-                        onMic = {
-                            val geminiKey = store.getKey("gemini")
-                            when {
-                                transcribing -> { }
-                                dictating && wavRecorder.isRecording -> {
-                                    dictating = false
-                                    transcribing = true
-                                    toast("Transcrevendo com o Gemini...")
-                                    scope.launch {
-                                        try {
-                                            val wav = withContext(Dispatchers.IO) { wavRecorder.stopToWav() }
-                                            val text = withContext(Dispatchers.IO) {
-                                                GeminiApi.transcribeWav(geminiKey!!, wav)
-                                            }
-                                            input = if (input.isBlank()) text else input.trimEnd() + " " + text
-                                        } catch (e: Exception) {
-                                            toast(e.message ?: "Não consegui transcrever. Tente o microfone de novo.")
-                                        }
-                                        transcribing = false
-                                    }
-                                }
-                                dictating -> dictationRecognizer.stop()
-                                !geminiKey.isNullOrBlank() -> withMicPermission {
-                                    wavRecorder.start()
-                                    dictating = true
-                                    toast("Gravando... toque no microfone de novo para transcrever.")
-                                }
-                                else -> withMicPermission { dictationRecognizer.start() }
-                            }
-                        },
+                        onMic = { startVoiceRecording() },
+                        onCancelVoice = { cancelVoiceRecording() },
+                        onSendVoice = { sendVoiceMessage() },
                         onSend = {
                             if (effectiveModel.isBlank()) {
                                 // Não limpa a caixa: o texto fica para enviar depois de escolher.
@@ -2101,6 +2259,14 @@ fun ChatApp() {
                         messageSpacing = value
                         scope.launch { store.setMessageSpacing(value) }
                     },
+                    geminiVoice = geminiVoice,
+                    onGeminiVoiceChange = { value ->
+                        geminiVoice = value
+                        scope.launch { store.setGeminiVoice(value) }
+                    },
+                    onPreviewVoice = { voice, onFinished ->
+                        previewVoice(voice, onFinished)
+                    },
                     showSettingsButton = false,
                     onOpenConversation = { id ->
                         settingsOpen = false
@@ -2159,8 +2325,14 @@ fun ChatApp() {
                 title = { Text("Apagar mensagem?") },
                 text = {
                     Text(
-                        "\"" + msg.text.take(160) +
-                            (if (msg.text.length > 160) "..." else "") + "\"\n\n" +
+                        (if (!msg.audioFileName.isNullOrBlank()) {
+                            val secs = (msg.audioDurationMs / 1000).coerceAtLeast(1)
+                            "Mensagem de voz (" + (secs / 60) + ":" +
+                                String.format(java.util.Locale.US, "%02d", secs % 60) + ")"
+                        } else {
+                            "\"" + msg.text.take(160) +
+                                (if (msg.text.length > 160) "..." else "") + "\""
+                        }) + "\n\n" +
                             "A mensagem sai da conversa" +
                             (if (saveFolderEnabled) " e da nota na pasta." else ".")
                     )
@@ -2807,6 +2979,9 @@ private fun MessageBubble(
                     androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)
                 else null
             ) {
+                // Balão do tamanho do texto (v2.0): nenhum filho força
+                // largura total, então mensagem curta = balão pequeno,
+                // dos dois lados. Os três pontinhos alinham à direita.
                 Column(
                     Modifier.padding(
                         start = 15.dp, end = 8.dp, top = 6.dp, bottom = 11.dp
@@ -2817,7 +2992,7 @@ private fun MessageBubble(
                     if (onQuoteMessage != null && !isError) {
                         var menuOpen by remember(msg.id) { mutableStateOf(false) }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.align(Alignment.End),
                             horizontalArrangement = Arrangement.End
                         ) {
                             Box {
@@ -2836,7 +3011,7 @@ private fun MessageBubble(
                                     expanded = menuOpen,
                                     onDismissRequest = { menuOpen = false }
                                 ) {
-                                    DropdownMenuItem(
+                                    if (msg.text.isNotBlank()) DropdownMenuItem(
                                         text = { Text("Copiar mensagem") },
                                         onClick = {
                                             menuOpen = false
@@ -2933,7 +3108,7 @@ private fun MessageBubble(
                     if (!msg.quotedText.isNullOrBlank()) {
                         Row(
                             modifier = Modifier
-                                .fillMaxWidth()
+                                .align(Alignment.Start)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     if (isUser) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
@@ -2978,7 +3153,8 @@ private fun MessageBubble(
                                     bitmap = bitmap.asImageBitmap(),
                                     contentDescription = att.name,
                                     modifier = Modifier
-                                        .fillMaxWidth()
+                                        .align(Alignment.Start)
+                                        .widthIn(max = 280.dp)
                                         .heightIn(max = 260.dp)
                                         .clip(RoundedCornerShape(14.dp)),
                                     contentScale = ContentScale.FillWidth
@@ -2991,12 +3167,21 @@ private fun MessageBubble(
                             AttachmentLabel(att)
                         }
                     }
+                    if (!msg.audioFileName.isNullOrBlank()) {
+                        VoiceMessagePlayer(
+                            fileName = msg.audioFileName,
+                            durationMs = msg.audioDurationMs,
+                            modifier = Modifier.align(Alignment.Start)
+                        )
+                    }
                     if (msg.text.isNotEmpty()) {
                         val codeBg = MaterialTheme.colorScheme.surfaceVariant
                         // Texto selecionável: segurar e selecionar abre o menu
                         // Copiar / Citar trecho / Selecionar tudo.
                         CompositionLocalProvider(LocalTextToolbar provides toolbar) {
-                            SelectionContainer {
+                            SelectionContainer(
+                                modifier = Modifier.align(Alignment.Start)
+                            ) {
                                 Text(
                                     text = remember(msg.text, msg.highlights, codeBg) {
                                         applyHighlights(
@@ -3016,6 +3201,7 @@ private fun MessageBubble(
                         Spacer(Modifier.height(6.dp))
                         Text(
                             msg.via,
+                            modifier = Modifier.align(Alignment.Start),
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
                             color = LocalContentColor.current.copy(alpha = 0.65f)
                         )
@@ -3152,6 +3338,151 @@ private fun MessageBubble(
                 }
             }
         }
+    }
+}
+
+
+/**
+ * Player da mensagem de voz dentro da conversa (estilo WhatsApp/Telegram):
+ * play/pausa, barrinhas de onda e duração. O arquivo fica em
+ * filesDir/voice_messages, então sobrevive a fechar e abrir o app.
+ * A transcrição é oculta e nunca aparece aqui.
+ */
+@Composable
+private fun VoiceMessagePlayer(
+    fileName: String,
+    durationMs: Long,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val file = remember(fileName) {
+        java.io.File(java.io.File(context.filesDir, "voice_messages"), fileName)
+    }
+    var playing by remember(fileName) { mutableStateOf(false) }
+    var positionMs by remember(fileName) { mutableStateOf(0L) }
+    val mediaPlayer = remember(fileName) { android.media.MediaPlayer() }
+    DisposableEffect(fileName) {
+        onDispose {
+            try { mediaPlayer.release() } catch (_: Exception) {}
+        }
+    }
+    LaunchedEffect(playing) {
+        while (playing) {
+            try {
+                positionMs = mediaPlayer.currentPosition.toLong()
+            } catch (_: Exception) {
+            }
+            kotlinx.coroutines.delay(200)
+        }
+    }
+    fun formatTime(ms: Long): String {
+        val secs = (ms / 1000).coerceAtLeast(0)
+        return (secs / 60).toString() + ":" +
+            String.format(java.util.Locale.US, "%02d", secs % 60)
+    }
+    val totalMs = durationMs.coerceAtLeast(1)
+    val fraction = (positionMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    val contentColor = LocalContentColor.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.width(238.dp).padding(end = 7.dp, bottom = 2.dp)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(contentColor.copy(alpha = 0.18f))
+                .clickable {
+                    if (playing) {
+                        try { mediaPlayer.pause() } catch (_: Exception) {}
+                        playing = false
+                    } else if (!file.exists()) {
+                        Toast.makeText(
+                            context,
+                            "Este áudio não está mais neste aparelho.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        try {
+                            mediaPlayer.reset()
+                            mediaPlayer.setDataSource(file.absolutePath)
+                            mediaPlayer.setOnCompletionListener {
+                                playing = false
+                                positionMs = 0
+                            }
+                            mediaPlayer.prepare()
+                            if (positionMs > 0 && positionMs < totalMs - 300) {
+                                mediaPlayer.seekTo(positionMs.toInt())
+                            }
+                            mediaPlayer.start()
+                            playing = true
+                        } catch (_: Exception) {
+                            playing = false
+                            Toast.makeText(
+                                context,
+                                "Não consegui tocar este áudio.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+        ) {
+            Icon(
+                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                contentDescription = if (playing) {
+                    "Pausar mensagem de voz"
+                } else {
+                    "Ouvir mensagem de voz"
+                },
+                modifier = Modifier.size(26.dp),
+                tint = contentColor
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            // Barrinhas de onda (desenho fixo) que acendem conforme toca.
+            val bars = remember {
+                listOf(
+                    10, 16, 22, 14, 26, 18, 12, 24, 28, 16, 20, 12,
+                    24, 18, 28, 14, 22, 16, 26, 12, 20, 24, 15, 10
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.5.dp),
+                modifier = Modifier.height(30.dp)
+            ) {
+                bars.forEachIndexed { index, height ->
+                    val lit = (index + 1).toFloat() / bars.size <= fraction ||
+                        (playing && index == 0)
+                    Box(
+                        Modifier
+                            .width(3.dp)
+                            .height(height.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(
+                                contentColor.copy(alpha = if (lit) 0.95f else 0.35f)
+                            )
+                    )
+                }
+            }
+            Text(
+                if (playing || positionMs > 0) {
+                    formatTime(positionMs) + " / " + formatTime(totalMs)
+                } else {
+                    formatTime(totalMs)
+                },
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
+                color = contentColor.copy(alpha = 0.75f)
+            )
+        }
+        Icon(
+            Icons.Filled.Mic,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+            tint = contentColor.copy(alpha = 0.65f)
+        )
     }
 }
 
@@ -3531,9 +3862,12 @@ private fun Composer(
     webSearch: Boolean,
     hasAttachments: Boolean,
     sending: Boolean,
-    dictating: Boolean,
+    voiceRecording: Boolean = false,
+    voiceRecordingStartedAt: Long = 0L,
     onAttach: () -> Unit,
     onMic: () -> Unit,
+    onCancelVoice: () -> Unit = {},
+    onSendVoice: () -> Unit = {},
     onSend: () -> Unit,
     onStop: () -> Unit,
     activeSkillCount: Int = 0,
@@ -3542,7 +3876,7 @@ private fun Composer(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp)
+            .padding(horizontal = 10.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(26.dp),
@@ -3550,9 +3884,65 @@ private fun Composer(
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+            Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                 // Linha de cima: +, campo de texto, microfone e enviar/parar.
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (voiceRecording) {
+                        // Gravando mensagem de voz: cancelar, tempo, enviar.
+                        var nowMs by remember(voiceRecordingStartedAt) {
+                            mutableStateOf(System.currentTimeMillis())
+                        }
+                        LaunchedEffect(voiceRecordingStartedAt) {
+                            while (true) {
+                                nowMs = System.currentTimeMillis()
+                                kotlinx.coroutines.delay(250)
+                            }
+                        }
+                        val elapsedSecs =
+                            ((nowMs - voiceRecordingStartedAt) / 1000)
+                                .coerceAtLeast(0)
+                        IconButton(onClick = onCancelVoice) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription = "Cancelar gravação",
+                                modifier = Modifier.size(26.dp),
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        Box(
+                            Modifier
+                                .size(11.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.error)
+                        )
+                        Spacer(Modifier.width(9.dp))
+                        Text(
+                            "Gravando mensagem de voz  " +
+                                (elapsedSecs / 60) + ":" +
+                                String.format(
+                                    java.util.Locale.US, "%02d", elapsedSecs % 60
+                                ),
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(42.dp).clickable { onSendVoice() }
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.ArrowUpward,
+                                    contentDescription = "Enviar mensagem de voz",
+                                    modifier = Modifier.size(25.dp)
+                                )
+                            }
+                        }
+                    } else {
                     IconButton(onClick = onAttach) {
                         Icon(Icons.Filled.Add, contentDescription = "Anexar arquivo", modifier = Modifier.size(28.dp))
                     }
@@ -3570,17 +3960,12 @@ private fun Composer(
                         ),
                         maxLines = 6
                     )
-                    IconButton(
-                        onClick = onMic,
-                        modifier = if (dictating)
-                            Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.error)
-                        else Modifier
-                    ) {
+                    IconButton(onClick = onMic) {
                         Icon(
                             Icons.Filled.Mic,
-                            contentDescription = "Ditar por voz",
+                            contentDescription = "Gravar mensagem de voz",
                             modifier = Modifier.size(27.dp),
-                            tint = if (dictating) Color.White else MaterialTheme.colorScheme.onSurface
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     when {
@@ -3609,6 +3994,7 @@ private fun Composer(
                             }
                         }
                     }
+                    }
                 }
                 // Linha de baixo: SÓ três seletores, esquerda para direita —
                 // Modelos, Agentes e Cérebro (pedido do usuário), bem
@@ -3632,7 +4018,7 @@ private fun Composer(
                             (CUSTOM_MODEL to "Modelo personalizado..."),
                         selectedId = selectedModel,
                         onSelect = onModelChange,
-                        modifier = Modifier.weight(1.35f).widthIn(min = 108.dp),
+                        modifier = Modifier.weight(1.3f),
                         trailingIcon = if (webSearch) Icons.Filled.Language else null
                     )
                     SelectorChip(
@@ -3643,15 +4029,16 @@ private fun Composer(
                         selectedId = agentId,
                         onSelect = onAgentChange,
                         onExpand = onAgentSelectorOpen,
-                        modifier = Modifier.weight(1f).widthIn(min = 76.dp)
+                        modifier = Modifier.weight(1f)
                     )
                     // Cérebro: Memória, Instruções, Habilidades, Tom etc.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                         modifier = Modifier
-                            .weight(1f)
-                            .widthIn(min = 90.dp)
+                            // Largura fixa: "Cérebro" cabe inteiro, sem
+                            // cortar para "Cére..." (bug da v1.9).
+                            .width(if (activeSkillCount > 0) 120.dp else 102.dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(
                                 if (activeSkillCount > 0) MaterialTheme.colorScheme.primary
@@ -3664,12 +4051,12 @@ private fun Composer(
                                 RoundedCornerShape(999.dp)
                             )
                             .clickable { onBrainClick() }
-                            .padding(start = 10.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+                            .padding(start = 9.dp, end = 9.dp, top = 8.dp, bottom = 8.dp)
                     ) {
                         Icon(
                             Icons.Filled.Psychology,
                             contentDescription = "Cérebro",
-                            modifier = Modifier.size(20.dp),
+                            modifier = Modifier.size(19.dp),
                             tint = if (activeSkillCount > 0)
                                 MaterialTheme.colorScheme.onPrimary
                             else MaterialTheme.colorScheme.onSurfaceVariant
@@ -3682,19 +4069,10 @@ private fun Composer(
                                 MaterialTheme.colorScheme.onPrimary
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp
+                                fontWeight = FontWeight.SemiBold, fontSize = 13.sp
                             ),
                             maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Icon(
-                            Icons.Filled.KeyboardArrowDown,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp),
-                            tint = if (activeSkillCount > 0)
-                                MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
+                            softWrap = false
                         )
                     }
                 }
@@ -3745,10 +4123,10 @@ private fun SelectorChip(
                     RoundedCornerShape(999.dp)
                 )
                 .clickable { onExpand(); expanded = true }
-                .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp)
+                .padding(start = 9.dp, end = 5.dp, top = 8.dp, bottom = 8.dp)
         ) {
             if (icon != null) {
-                Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp),
+                Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp),
                     tint = if (marked) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(5.dp))
@@ -3757,7 +4135,7 @@ private fun SelectorChip(
                 label,
                 color = if (marked) MaterialTheme.colorScheme.onPrimary
                 else MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, fontSize = 13.sp),
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -3774,7 +4152,7 @@ private fun SelectorChip(
                 )
                 Spacer(Modifier.width(2.dp))
             }
-            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(20.dp),
+            Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp),
                 tint = if (marked) MaterialTheme.colorScheme.onPrimary
                 else MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -3971,7 +4349,10 @@ private fun SidebarContent(
     aiAvatarUri: String = "",
     onAiAvatarUriChange: (String) -> Unit = {},
     messageSpacing: String = "normal",
-    onMessageSpacingChange: (String) -> Unit = {}
+    onMessageSpacingChange: (String) -> Unit = {},
+    geminiVoice: String = "Kore",
+    onGeminiVoiceChange: (String) -> Unit = {},
+    onPreviewVoice: (String, () -> Unit) -> Unit = { _, done -> done() }
 ) {
     Column(Modifier.fillMaxHeight()) {
         Row(
@@ -4001,6 +4382,7 @@ private fun SidebarContent(
                         tab == "configuracoes" -> onClose()
                         tab == "personalizacao" && personalizacaoTab != "menu" ->
                             onPersonalizacaoTabChange("menu")
+                        tab == "ideias" -> onTabChange("projetos")
                         else -> onTabChange("configuracoes")
                     }
                 }) {
@@ -4032,6 +4414,9 @@ private fun SidebarContent(
                         "uso" -> "Uso de hoje"
                         "backup" -> "Backup e restauração"
                         "respostas" -> "Respostas"
+                        "voz" -> "Voz"
+                        "projetos" -> "Projetos futuros"
+                        "ideias" -> "Ideias"
                         "seguranca" -> "Segurança"
                         else -> "Configurações"
                     },
@@ -4265,6 +4650,10 @@ private fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("cerebro") }
                     SidebarTab(
+                        label = "Voz", icon = Icons.Filled.VolumeUp,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("voz") }
+                    SidebarTab(
                         label = "Prompts prontos", icon = Icons.Filled.Bolt,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("prompts") }
@@ -4289,6 +4678,10 @@ private fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("seguranca") }
                     SidebarTab(
+                        label = "Projetos futuros", icon = Icons.Filled.Lightbulb,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("projetos") }
+                    SidebarTab(
                         label = "Atualização", icon = Icons.Filled.SystemUpdate,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("atualizacao") }
@@ -4300,6 +4693,25 @@ private fun SidebarContent(
 
                 "cerebro" -> {
                     brainSection()
+                }
+
+                "voz" -> {
+                    VoiceSettingsSection(
+                        geminiVoice = geminiVoice,
+                        onGeminiVoiceChange = onGeminiVoiceChange,
+                        onPreviewVoice = onPreviewVoice
+                    )
+                }
+
+                "projetos" -> {
+                    SidebarTab(
+                        label = "Ideias", icon = Icons.Filled.Lightbulb,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("ideias") }
+                }
+
+                "ideias" -> {
+                    FutureIdeasSection()
                 }
 
                 "prompts" -> {
@@ -5774,6 +6186,152 @@ private fun SecuritySection(
     }
 }
 
+
+/**
+ * Configurações -> Voz (v2.0): escolher a voz do Gemini usada para ouvir
+ * as mensagens e na chamada ao vivo. Toque numa voz para escolher; no
+ * play, ouve uma prévia. Sem chave do Gemini, vale a voz do aparelho.
+ * Padrão sem bloco, igual ao resto das Configurações.
+ */
+@Composable
+private fun VoiceSettingsSection(
+    geminiVoice: String,
+    onGeminiVoiceChange: (String) -> Unit,
+    onPreviewVoice: (String, () -> Unit) -> Unit
+) {
+    var previewing by remember { mutableStateOf<String?>(null) }
+    Text(
+        "Voz do Gemini para ouvir as mensagens e para a chamada de voz.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(8.dp))
+    GEMINI_VOICES.forEach { (name, description) ->
+        val selected = name == geminiVoice
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onGeminiVoiceChange(name) }
+                .padding(horizontal = 2.dp, vertical = 9.dp)
+        ) {
+            Icon(
+                Icons.Filled.VolumeUp,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = if (selected) MaterialTheme.colorScheme.primary
+                else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (selected) FontWeight.Bold
+                        else FontWeight.SemiBold,
+                        fontSize = 17.sp
+                    )
+                )
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "Voz escolhida",
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(22.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+            }
+            IconButton(
+                onClick = {
+                    if (previewing == null) {
+                        previewing = name
+                        onPreviewVoice(name) { previewing = null }
+                    }
+                },
+                modifier = Modifier.size(40.dp)
+            ) {
+                if (previewing == name) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(19.dp),
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = "Ouvir prévia da voz $name",
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+}
+
+/**
+ * Configurações -> Projetos futuros -> Ideias (v2.0): sugestões guardadas
+ * para depois, ainda NÃO implementadas nos três pontinhos da mensagem.
+ */
+@Composable
+private fun FutureIdeasSection() {
+    val ideas = listOf(
+        "Compartilhar mensagem" to
+            "Mandar a mensagem para outro aplicativo, direto dos três pontinhos.",
+        "Traduzir" to "Traduzir aquela mensagem para outro idioma.",
+        "Resumir" to "Um resumo curto de uma mensagem longa.",
+        "Explicar" to "A IA explica o que aquela mensagem quis dizer.",
+        "Continuar escrevendo" to
+            "A IA continua escrevendo a partir daquela mensagem.",
+        "Fixar mensagem" to "Deixar a mensagem fixada no topo da conversa.",
+        "Salvar como prompt" to
+            "Transformar a mensagem num prompt pronto, para usar de novo.",
+        "Adicionar à memória" to
+            "Guardar aquela mensagem na memória do Cérebro."
+    )
+    Text(
+        "Ideias guardadas para os três pontinhos das mensagens, para fazer depois.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(8.dp))
+    ideas.forEach { (title, description) ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp, vertical = 11.dp)
+        ) {
+            Icon(
+                Icons.Filled.Lightbulb,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold, fontSize = 17.sp
+                    )
+                )
+                Text(
+                    description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+}
+
 // ---- Avisos (v1.9): explicações num lugar só ----
 
 /**
@@ -5850,6 +6408,27 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         "Selecione um trecho da mensagem, toque em \"Marcar\" e escolha a cor. " +
             "A marcação fica salva até você desmarcar (selecionar o trecho de " +
             "novo → Marcar → Desmarcar) e aparece como ==destaque== na nota da pasta."
+    )
+    Aviso(
+        "Voz e mensagem de voz",
+        "Em Configurações → Voz você escolhe a voz do Gemini para ouvir " +
+            "as mensagens e para a chamada de voz; sem chave do Gemini, o " +
+            "app usa a voz do aparelho. O microfone da caixa de digitar " +
+            "grava uma mensagem de voz: o áudio aparece na conversa com " +
+            "player, igual WhatsApp/Telegram, e a transcrição fica oculta " +
+            "(nunca aparece na tela) só para a IA entender e responder, " +
+            "com qualquer provedor e modelo. Para transcrever, o app usa " +
+            "a chave salva do Gemini ou, sem ela, a da Groq. Os áudios " +
+            "ficam guardados neste aparelho; o arquivo de backup não " +
+            "inclui os áudios das mensagens de voz."
+    )
+    Aviso(
+        "Projetos futuros",
+        "Em Configurações → Projetos futuros → Ideias ficam guardadas as " +
+            "ideias para os três pontinhos das mensagens (compartilhar, " +
+            "traduzir, resumir, explicar, continuar escrevendo, fixar " +
+            "mensagem, salvar como prompt e adicionar à memória), para " +
+            "fazer depois."
     )
     // Modelos gratuitos do Gemini: explicação, mora aqui nos Avisos.
     GeminiFreeModelsSection(store = store, keyVersion = keyVersion)

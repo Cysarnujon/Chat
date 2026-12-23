@@ -2,6 +2,7 @@ package com.cysarnujon.chat.net
 
 import android.util.Base64
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -114,6 +115,68 @@ object GeminiApi {
             }
         }
         throw lastError ?: IOException("Não consegui transcrever o áudio.")
+    }
+
+    /**
+     * Transcrição da mensagem de voz (oculta): tenta o Gemini com a chave
+     * salva; sem chave do Gemini (ou se ele falhar), tenta o Whisper da
+     * Groq com a chave salva da Groq. Assim a mensagem de voz funciona
+     * com qualquer provedor/modelo de conversa. Bloqueante.
+     */
+    fun transcribeVoiceMessage(
+        geminiKey: String?,
+        groqKey: String?,
+        wavBytes: ByteArray
+    ): String {
+        var lastError: Exception? = null
+        if (!geminiKey.isNullOrBlank()) {
+            try {
+                return transcribeWav(geminiKey, wavBytes)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        if (!groqKey.isNullOrBlank()) {
+            try {
+                return transcribeGroq(groqKey, wavBytes)
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        throw lastError ?: IOException(
+            "Para a IA entender a mensagem de voz, salve a chave do " +
+                "Google Gemini (ou da Groq) em Configurações → Provedores."
+        )
+    }
+
+    /** Whisper da Groq (grátis com a chave da Groq): WAV -> texto pt-BR. */
+    fun transcribeGroq(apiKey: String, wavBytes: ByteArray): String {
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .addFormDataPart(
+                "file", "mensagem-de-voz.wav",
+                wavBytes.toRequestBody("audio/wav".toMediaType())
+            )
+            .addFormDataPart("model", "whisper-large-v3-turbo")
+            .addFormDataPart("language", "pt")
+            .addFormDataPart("response_format", "json")
+            .build()
+        val request = Request.Builder()
+            .url("https://api.groq.com/openai/v1/audio/transcriptions")
+            .header("Authorization", "Bearer $apiKey")
+            .post(body)
+            .build()
+        client.newCall(request).execute().use { resp ->
+            val text = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException(
+                    "A transcrição pela Groq falhou (código ${resp.code})."
+                )
+            }
+            val transcript = JSONObject(text).optString("text").trim()
+            if (transcript.isBlank()) throw IOException("Transcrição vazia.")
+            return transcript
+        }
     }
 
     /** Embedding de um texto (gemini-embedding-2; cai para gemini-embedding-001). */

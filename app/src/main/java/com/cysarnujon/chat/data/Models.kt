@@ -37,6 +37,16 @@ data class ChatMessage(
     val highlights: List<TextHighlight> = emptyList(),
     /** Quem respondeu (comparar modelos / troca automática): "Provedor · modelo". */
     val via: String? = null,
+    /** Mensagem de voz (v2.0): nome do arquivo .wav em filesDir/voice_messages. */
+    val audioFileName: String? = null,
+    /** Duração da mensagem de voz, em milissegundos. */
+    val audioDurationMs: Long = 0,
+    /**
+     * Transcrição OCULTA da mensagem de voz: nunca aparece na tela, na nota
+     * nem na exportação; serve só para a IA entender o áudio (qualquer
+     * provedor/modelo recebe esse texto como conteúdo da mensagem).
+     */
+    val hiddenTranscript: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -77,6 +87,13 @@ fun conversationsToJson(list: List<Conversation>): String {
             if (!m.quotedText.isNullOrBlank()) mo.put("quotedText", m.quotedText)
             if (!m.quotedAuthor.isNullOrBlank()) mo.put("quotedAuthor", m.quotedAuthor)
             if (!m.via.isNullOrBlank()) mo.put("via", m.via)
+            if (!m.audioFileName.isNullOrBlank()) {
+                mo.put("audioFileName", m.audioFileName)
+                mo.put("audioDurationMs", m.audioDurationMs)
+            }
+            if (!m.hiddenTranscript.isNullOrBlank()) {
+                mo.put("hiddenTranscript", m.hiddenTranscript)
+            }
             if (m.highlights.isNotEmpty()) {
                 val hs = JSONArray()
                 for (h in m.highlights) {
@@ -150,6 +167,9 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                         quotedText = mo.optString("quotedText").ifBlank { null },
                         quotedAuthor = mo.optString("quotedAuthor").ifBlank { null },
                         via = mo.optString("via").ifBlank { null },
+                        audioFileName = mo.optString("audioFileName").ifBlank { null },
+                        audioDurationMs = mo.optLong("audioDurationMs", 0),
+                        hiddenTranscript = mo.optString("hiddenTranscript").ifBlank { null },
                         highlights = run {
                             val hs = mutableListOf<TextHighlight>()
                             val hArr = mo.optJSONArray("highlights") ?: JSONArray()

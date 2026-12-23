@@ -66,6 +66,19 @@ object ChatApi {
         return sb.toString()
     }
 
+    /**
+     * Texto que vai para o provedor: numa mensagem de voz é a transcrição
+     * oculta (nunca mostrada na tela), para qualquer provedor/modelo
+     * entender o áudio. Sem transcrição, avisa o modelo em vez de inventar.
+     */
+    fun effectiveText(msg: ChatMessage): String = when {
+        msg.text.isNotBlank() -> msg.text
+        !msg.hiddenTranscript.isNullOrBlank() -> msg.hiddenTranscript
+        !msg.audioFileName.isNullOrBlank() ->
+            "[Mensagem de voz do usuário, sem transcrição disponível.]"
+        else -> msg.text
+    }
+
     private fun buildMessagesJson(
         provider: Provider,
         model: String,
@@ -93,7 +106,7 @@ object ChatApi {
                     .append(msg.quotedText.replace("\n", "\n> "))
                     .append("\n\n")
             }
-            textParts.append(msg.text)
+            textParts.append(effectiveText(msg))
             for (att in msg.attachments) {
                 if (att.textContent != null) {
                     textParts.append("\n\n[Arquivo anexado: ").append(att.name).append("]\n")
@@ -276,11 +289,19 @@ object ChatApi {
 
     /** Consulta de busca a partir da última mensagem do usuário. */
     private fun buildSearchQuery(history: List<ChatMessage>): String {
-        val userMsgs = history.filter { it.role == "user" && it.text.isNotBlank() }
-        var query = userMsgs.lastOrNull()?.text?.trim().orEmpty()
+        val userMsgs = history.filter {
+            it.role == "user" && effectiveText(it).isNotBlank() &&
+                it.audioFileName.isNullOrBlank()
+        }
+        var query = userMsgs.lastOrNull()?.let { effectiveText(it) }?.trim().orEmpty()
+        if (query.isBlank()) {
+            // Última mensagem foi de voz: usa a transcrição oculta na busca.
+            query = history.lastOrNull { it.role == "user" }
+                ?.hiddenTranscript?.trim().orEmpty()
+        }
         // Pergunta curta/genérica ("e ele?", "quais são?"): junta contexto mínimo.
         if (query.length < 20 && userMsgs.size >= 2) {
-            val prev = userMsgs[userMsgs.size - 2].text.trim().take(120)
+            val prev = effectiveText(userMsgs[userMsgs.size - 2]).trim().take(120)
             if (prev.isNotBlank()) query = "$prev $query"
         }
         query = query.replace(Regex("\\s+"), " ").take(200)
@@ -361,7 +382,7 @@ object ChatApi {
                 if (!msg.quotedAuthor.isNullOrBlank()) text.append(" (de ").append(msg.quotedAuthor).append(")")
                 text.append(":\n> ").append(msg.quotedText.replace("\n", "\n> ")).append("\n\n")
             }
-            text.append(msg.text)
+            text.append(effectiveText(msg))
             for (att in msg.attachments) {
                 if (att.textContent != null) {
                     text.append("\n\n[Arquivo anexado: ").append(att.name).append("]\n")

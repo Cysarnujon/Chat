@@ -145,3 +145,37 @@ val GEMINI_TRANSCRIBE_MODELS = listOf(
 )
 val GEMINI_EMBEDDING_MODELS = listOf("gemini-embedding-2", "gemini-embedding-001")
 val GEMINI_DECISION_MODELS = listOf("gemini-decision-1", "gemini-decision-2")
+
+/** Vozes prontas do Gemini (TTS e Live): nome da API to descrição curta. */
+val GEMINI_VOICES: List<Pair<String, String>> = listOf(
+    "Kore" to "Firme",
+    "Puck" to "Animada",
+    "Charon" to "Informativa",
+    "Fenrir" to "Empolgada",
+    "Leda" to "Jovem",
+    "Aoede" to "Leve",
+    "Zephyr" to "Brilhante",
+    "Orus" to "Firme e grave",
+    "Callirrhoe" to "Descontraída",
+    "Autonoe" to "Brilhante",
+    "Enceladus" to "Suave, com respiro",
+    "Iapetus" to "Clara",
+    "Umbriel" to "Descontraída e grave",
+    "Algieba" to "Suave",
+    "Despina" to "Suave",
+    "Erinome" to "Clara",
+    "Algenib" to "Rouca",
+    "Rasalgethi" to "Informativa",
+    "Laomedeia" to "Animada",
+    "Achernar" to "Suave",
+    "Alnilam" to "Firme",
+    "Schedar" to "Equilibrada",
+    "Gacrux" to "Madura",
+    "Pulcherrima" to "Direta",
+    "Achird" to "Amigável",
+    "Zubenelgenubi" to "Casual",
+    "Vindemiatrix" to "Gentil",
+    "Sadachbia" to "Viva",
+    "Sadaltager" to "Sábia",
+    "Sulafat" to "Calorosa"
+)

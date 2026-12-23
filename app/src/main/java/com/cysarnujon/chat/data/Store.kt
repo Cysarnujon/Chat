@@ -92,6 +92,8 @@ class Store(private val context: Context) {
         val USER_AVATAR_URI = stringPreferencesKey("user_avatar_uri")
         val AI_AVATAR_URI = stringPreferencesKey("ai_avatar_uri")
         val MESSAGE_SPACING = stringPreferencesKey("message_spacing")
+        // Voz do Gemini escolhida (v2.0): ouvir mensagem + chamada ao vivo.
+        val GEMINI_VOICE = stringPreferencesKey("gemini_voice")
         fun model(providerId: String) = stringPreferencesKey("model_$providerId")
         fun customModel(providerId: String) = stringPreferencesKey("custom_model_$providerId")
     }
@@ -133,7 +135,8 @@ class Store(private val context: Context) {
         val showAvatars: Boolean = false,
         val userAvatarUri: String = "",
         val aiAvatarUri: String = "",
-        val messageSpacing: String = "normal"
+        val messageSpacing: String = "normal",
+        val geminiVoice: String = "Kore"
     )
 
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
@@ -177,7 +180,8 @@ class Store(private val context: Context) {
             showAvatars = p[Keys.SHOW_AVATARS] ?: false,
             userAvatarUri = p[Keys.USER_AVATAR_URI] ?: "",
             aiAvatarUri = p[Keys.AI_AVATAR_URI] ?: "",
-            messageSpacing = p[Keys.MESSAGE_SPACING] ?: "normal"
+            messageSpacing = p[Keys.MESSAGE_SPACING] ?: "normal",
+            geminiVoice = p[Keys.GEMINI_VOICE]?.takeIf { it.isNotBlank() } ?: "Kore"
         )
     }
 
@@ -224,6 +228,7 @@ class Store(private val context: Context) {
     suspend fun setUserAvatarUri(v: String) = context.dataStore.edit { it[Keys.USER_AVATAR_URI] = v }
     suspend fun setAiAvatarUri(v: String) = context.dataStore.edit { it[Keys.AI_AVATAR_URI] = v }
     suspend fun setMessageSpacing(v: String) = context.dataStore.edit { it[Keys.MESSAGE_SPACING] = v }
+    suspend fun setGeminiVoice(v: String) = context.dataStore.edit { it[Keys.GEMINI_VOICE] = v }
 
     /** Todas as chaves/extras salvos (para o backup escolhido pelo usuário). */
     fun allKeys(): Map<String, String> = PROVIDERS.mapNotNull { p ->

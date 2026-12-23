@@ -78,7 +78,14 @@ fun conversationToText(conv: Conversation): String {
         if (!m.quotedText.isNullOrBlank()) {
             sb.append("> ").append(m.quotedText.replace("\n", "\n> ")).append("\n")
         }
-        sb.append(m.text).append("\n")
+        if (m.text.isNotBlank()) sb.append(m.text).append("\n")
+        if (!m.audioFileName.isNullOrBlank()) {
+            val secs = (m.audioDurationMs / 1000).coerceAtLeast(1)
+            sb.append("[Mensagem de voz ")
+                .append(secs / 60).append(":")
+                .append(String.format(java.util.Locale.US, "%02d", secs % 60))
+                .append("]\n")
+        }
         for (a in m.attachments) sb.append("[Anexo: ").append(a.name).append("]\n")
         sb.append("\n")
     }

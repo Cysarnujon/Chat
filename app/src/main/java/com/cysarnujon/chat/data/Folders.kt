@@ -298,6 +298,13 @@ object ConversationNotes {
                 }
             }
             if (text.isNotBlank()) sb.append(text).append("\n")
+            if (!msg.audioFileName.isNullOrBlank()) {
+                val secs = (msg.audioDurationMs / 1000).coerceAtLeast(1)
+                sb.append("🎤 Mensagem de voz (")
+                    .append(secs / 60).append(":")
+                    .append(String.format(java.util.Locale.US, "%02d", secs % 60))
+                    .append(")\n")
+            }
             for (att in msg.attachments) {
                 sb.append("\n📎 ").append(att.name).append("\n")
             }

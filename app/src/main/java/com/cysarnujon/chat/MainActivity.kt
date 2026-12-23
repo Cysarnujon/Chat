@@ -211,6 +211,8 @@ import com.cysarnujon.chat.data.GEMINI_TTS_MODELS
 import com.cysarnujon.chat.data.GEMINI_VOICES
 import com.cysarnujon.chat.data.PROVIDERS
 import com.cysarnujon.chat.data.Provider
+import com.cysarnujon.chat.data.REMOVED_PROVIDERS
+import com.cysarnujon.chat.data.providerDisplayName
 import com.cysarnujon.chat.data.Store
 import com.cysarnujon.chat.data.ConversationNotes
 import com.cysarnujon.chat.data.TextHighlight
@@ -600,6 +602,11 @@ fun ChatApp() {
     }
 
     val provider: Provider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
+    // Provedor salvo que foi removido na v2.2 (OpenAI/Cohere/ModelScope/
+    // LLM7.io/SambaNova/OpenCode): o nome guardado continua aparecendo e
+    // enviar pede para trocar de provedor/modelo, sem quebrar a conversa.
+    val providerRemoved = PROVIDERS.none { it.id == providerId }
+    val removedProviderName = providerDisplayName(providerId)
     val agent = allAgents().firstOrNull { it.id == agentId } // null = sem agente
     val selectedModel = modelByProvider[provider.id].orEmpty() // vazio = nenhum modelo selecionado
     val effectiveModel = if (selectedModel == CUSTOM_MODEL)
@@ -675,7 +682,7 @@ fun ChatApp() {
         if (assistantCount == 0 || (assistantCount != 1 && assistantCount % 5 != 0)) return
         if (!summaryInFlight.add(conv.id)) return
         val apiKey = store.getKey(provider.id)
-        if (apiKey.isNullOrBlank() || effectiveModel.isBlank()) {
+        if (providerRemoved || (provider.needsKey && apiKey.isNullOrBlank()) || effectiveModel.isBlank()) {
             summaryInFlight.remove(conv.id)
             return
         }
@@ -696,7 +703,7 @@ fun ChatApp() {
                 var result = ""
                 ChatApi.streamChat(
                     provider = provider,
-                    apiKey = apiKey,
+                    apiKey = apiKey.orEmpty(),
                     accountId = store.getExtra(provider.id),
                     model = effectiveModel,
                     agent = null,
@@ -776,6 +783,17 @@ fun ChatApp() {
 
     /** Gera a resposta da conversa (com troca automática e comparar modelos). */
     fun generateResponse(conv: Conversation, onAssistantDone: ((String) -> Unit)? = null) {
+        if (providerRemoved) {
+            addErrorMessage(
+                "O provedor $removedProviderName foi removido do app " +
+                    "(ele pedia assinatura/cartão). Abra Configurações → " +
+                    "Provedores, escolha outro provedor em \"Usar este\" e " +
+                    "selecione um modelo no seletor Modelo para continuar " +
+                    "esta conversa."
+            )
+            onAssistantDone?.invoke("")
+            return
+        }
         sending = true
         streamingText = ""
         val history = conv.messages.toList()
@@ -813,7 +831,7 @@ fun ChatApp() {
             val compareProvider = PROVIDERS.firstOrNull { it.id == compareProviderId }
             if (compareEnabled && compareProvider != null &&
                 compareModel.isNotBlank() &&
-                !store.getKey(compareProvider.id).isNullOrBlank() &&
+                compareProvider.isReady(store.getKey(compareProvider.id), store.getExtra(compareProvider.id)) &&
                 !(compareProvider.id == provider.id && compareModel == effectiveModel)
             ) {
                 var firstText = ""
@@ -839,9 +857,9 @@ fun ChatApp() {
             if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
                 val candidates = PROVIDERS.filter { candidate ->
                     candidate.id != provider.id &&
-                        !store.getKey(candidate.id).isNullOrBlank() &&
-                        (candidate.extraFieldLabel == null ||
-                            !store.getExtra(candidate.id).isNullOrBlank())
+                        candidate.isReady(
+                            store.getKey(candidate.id), store.getExtra(candidate.id)
+                        )
                 }
                 for (candidate in candidates) {
                     val candidateModel = modelByProvider[candidate.id].orEmpty().let {
@@ -893,6 +911,16 @@ fun ChatApp() {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
 
+        if (providerRemoved) {
+            val conv = ensureConversation()
+            conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
+            if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) conv.title = trimmed.take(42)
+            messagesVersion++
+            persistConversations()
+            generateResponse(conv, onAssistantDone)
+            return
+        }
+
         if (effectiveModel.isBlank()) {
             addErrorMessage(
                 if (selectedModel == CUSTOM_MODEL)
@@ -906,7 +934,7 @@ fun ChatApp() {
 
         @Suppress("UNUSED_EXPRESSION") keyVersion
         val apiKey = store.getKey(provider.id)
-        if (apiKey.isNullOrBlank()) {
+        if (provider.needsKey && apiKey.isNullOrBlank()) {
             val conv = ensureConversation()
             conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
             if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) {
@@ -1152,7 +1180,7 @@ fun ChatApp() {
                     )
                     return@launch
                 }
-                if (store.getKey(provider.id).isNullOrBlank()) {
+                if (provider.needsKey && store.getKey(provider.id).isNullOrBlank()) {
                     addErrorMessage(
                         "Falta a chave de API do ${provider.name} para a IA " +
                             "responder. Abra Configurações → Provedores e cole a chave."
@@ -1718,7 +1746,7 @@ fun ChatApp() {
                             persistConversations()
                         },
                         store = store,
-                        activeProviderId = provider.id,
+                        activeProviderId = providerId,
                         keyVersion = keyVersion,
                         onKeyChanged = { keyVersion++ },
                         onUseProvider = { id ->
@@ -1799,15 +1827,17 @@ fun ChatApp() {
                             modifier = Modifier.weight(1f),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            if (effectiveModel.isNotBlank()) {
+                            if (effectiveModel.isNotBlank() || providerRemoved) {
                                 Text(
-                                    text = provider.name,
+                                    text = if (providerRemoved) removedProviderName
+                                    else provider.name,
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = effectiveModel,
+                                    text = if (providerRemoved) "removido do app"
+                                    else effectiveModel,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -1875,7 +1905,7 @@ fun ChatApp() {
                         Welcome(
                             modifier = Modifier.fillMaxSize(),
                             provider = provider,
-                            hasKey = !store.getKey(provider.id).isNullOrBlank().also { keyVersion },
+                            hasKey = provider.isReady(store.getKey(provider.id), store.getExtra(provider.id)).also { keyVersion },
                             onOpenProviders = {
                                 sidebarTab = "provedores"
                                 settingsOpen = true
@@ -2032,6 +2062,10 @@ fun ChatApp() {
                         provider = provider,
                         selectedModel = selectedModel,
                         onModelChange = { model ->
+                            if (providerRemoved) {
+                                providerId = provider.id
+                                scope.launch { store.setProvider(provider.id) }
+                            }
                             modelByProvider = modelByProvider + (provider.id to model)
                             scope.launch { store.setModel(provider.id, model) }
                         },
@@ -2135,7 +2169,7 @@ fun ChatApp() {
                     onSelectConversation = { },
                     onDeleteConversation = { },
                     store = store,
-                    activeProviderId = provider.id,
+                    activeProviderId = providerId,
                     keyVersion = keyVersion,
                     onKeyChanged = { keyVersion++ },
                     onUseProvider = { id ->
@@ -2501,7 +2535,7 @@ fun ChatApp() {
                                     if (on && compareProviderId.isBlank()) {
                                         val other = PROVIDERS.firstOrNull {
                                             it.id != provider.id &&
-                                                !store.getKey(it.id).isNullOrBlank()
+                                                it.isReady(store.getKey(it.id), store.getExtra(it.id))
                                         } ?: PROVIDERS.firstOrNull { it.id != provider.id }
                                         if (other != null) {
                                             compareProviderId = other.id
@@ -2514,9 +2548,15 @@ fun ChatApp() {
                         if (compareEnabled) {
                             Spacer(Modifier.height(8.dp))
                             PROVIDERS.forEach { candidate ->
-                                val hasKey = !store.getKey(candidate.id).isNullOrBlank()
+                                val hasKey = candidate.isReady(
+                                    store.getKey(candidate.id), store.getExtra(candidate.id)
+                                )
                                 Text(
-                                    candidate.name + if (hasKey) "" else " (sem chave)",
+                                    candidate.name + when {
+                                        hasKey -> ""
+                                        candidate.baseUrlField -> " (sem endereço)"
+                                        else -> " (sem chave)"
+                                    },
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         fontWeight = FontWeight.SemiBold
                                     ),
@@ -5438,9 +5478,12 @@ private fun ProviderCard(
     val context = LocalContext.current
     @Suppress("UNUSED_EXPRESSION") keyVersion
     val savedKey = store.getKey(provider.id)
+    val savedExtra = store.getExtra(provider.id)
     var keyInput by remember(provider.id, savedKey) { mutableStateOf(savedKey.orEmpty()) }
     var extraInput by remember(provider.id) { mutableStateOf(store.getExtra(provider.id).orEmpty()) }
     var showKey by remember(provider.id) { mutableStateOf(false) }
+    val cardScope = rememberCoroutineScope()
+    var testing by remember(provider.id) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 6.dp, vertical = if (expanded) 12.dp else 8.dp)) {
@@ -5468,7 +5511,18 @@ private fun ProviderCard(
                     }
                     Spacer(Modifier.width(10.dp))
                 }
-                val saved = !savedKey.isNullOrBlank()
+                val saved = when {
+                    provider.baseUrlField -> !savedExtra.isNullOrBlank()
+                    provider.needsKey -> !savedKey.isNullOrBlank()
+                    else -> true // sem chave: pronto para usar
+                }
+                val badgeText = when {
+                    provider.baseUrlField ->
+                        if (saved) "Endereço salvo" else "Sem endereço"
+                    provider.needsKey ->
+                        if (saved) "Chave salva" else "Sem chave"
+                    else -> "Não precisa de chave"
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -5487,7 +5541,7 @@ private fun ProviderCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        if (saved) "Chave salva" else "Sem chave",
+                        badgeText,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 11.5.sp, fontWeight = FontWeight.Bold
                         ),
@@ -5511,6 +5565,7 @@ private fun ProviderCard(
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            if (provider.keyUrl.isNotBlank()) {
             TextButton(
                 onClick = {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(provider.keyUrl)))
@@ -5521,7 +5576,9 @@ private fun ProviderCard(
                 Spacer(Modifier.width(6.dp))
                 Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
             }
+            }
 
+            if (provider.needsKey) {
             OutlinedTextField(
                 value = keyInput,
                 onValueChange = { keyInput = it },
@@ -5540,6 +5597,7 @@ private fun ProviderCard(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(13.dp)
             )
+            }
 
             if (provider.extraFieldLabel != null) {
                 Spacer(Modifier.height(9.dp))
@@ -5559,30 +5617,74 @@ private fun ProviderCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (provider.needsKey || provider.baseUrlField) {
                 Button(
                     onClick = {
-                        if (keyInput.isBlank()) {
-                            Toast.makeText(context, "Cole a chave antes de salvar.", Toast.LENGTH_SHORT).show()
-                        } else {
-                            store.setKey(provider.id, keyInput)
-                            if (provider.extraFieldLabel != null) store.setExtra(provider.id, extraInput)
-                            onKeyChanged()
-                            Toast.makeText(
-                                context,
-                                "Chave do ${provider.name} salva neste aparelho.",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                        when {
+                            provider.baseUrlField && extraInput.isBlank() ->
+                                Toast.makeText(
+                                    context,
+                                    "Coloque o endereço base (IP:porta) antes de salvar.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            provider.needsKey && keyInput.isBlank() ->
+                                Toast.makeText(context, "Cole a chave antes de salvar.", Toast.LENGTH_SHORT).show()
+                            else -> {
+                                if (provider.needsKey) store.setKey(provider.id, keyInput)
+                                if (provider.extraFieldLabel != null) store.setExtra(provider.id, extraInput)
+                                onKeyChanged()
+                                Toast.makeText(
+                                    context,
+                                    if (provider.baseUrlField)
+                                        "Endereço do llama.cpp salvo neste aparelho."
+                                    else
+                                        "Chave do ${provider.name} salva neste aparelho.",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors()
                 ) { Text("Salvar") }
+                }
 
-                if (!savedKey.isNullOrBlank()) {
+                if (provider.baseUrlField) {
+                    OutlinedButton(
+                        onClick = {
+                            testing = true
+                            cardScope.launch {
+                                val result = kotlinx.coroutines.withContext(
+                                    kotlinx.coroutines.Dispatchers.IO
+                                ) { ChatApi.testLlamaServer(extraInput) }
+                                testing = false
+                                Toast.makeText(
+                                    context,
+                                    result.fold(
+                                        onSuccess = { "Conectou! Modelo do servidor: $it" },
+                                        onFailure = { it.message ?: "Não consegui conectar no servidor." }
+                                    ),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
+                        },
+                        enabled = !testing && extraInput.isNotBlank()
+                    ) { Text(if (testing) "Testando..." else "Testar conexão") }
+                }
+
+                if (provider.needsKey && !savedKey.isNullOrBlank()) {
                     OutlinedButton(onClick = {
                         store.removeKey(provider.id)
                         keyInput = ""
                         onKeyChanged()
                         Toast.makeText(context, "Chave removida.", Toast.LENGTH_SHORT).show()
+                    }) { Text("Remover") }
+                }
+                if (provider.baseUrlField && !savedExtra.isNullOrBlank()) {
+                    OutlinedButton(onClick = {
+                        store.setExtra(provider.id, "")
+                        extraInput = ""
+                        onKeyChanged()
+                        Toast.makeText(context, "Endereço removido.", Toast.LENGTH_SHORT).show()
                     }) { Text("Remover") }
                 }
 
@@ -6469,6 +6571,56 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "traduzir, resumir, explicar, continuar escrevendo, fixar " +
             "mensagem, salvar como prompt e adicionar à memória), para " +
             "fazer depois."
+    )
+    Aviso(
+        "Provedores gratuitos sem cartão",
+        "A lista de Provedores só tem gratuitos de verdade, sem cartão " +
+            "de crédito e sem assinatura. Com chave gratuita: Google " +
+            "Gemini (AI Studio), NVIDIA, Cloudflare, Groq, OpenRouter " +
+            "(modelos :free), Zhipu/GLM na z.ai (modelos Flash, chave " +
+            "Standard), Requesty e Routeway (200 pedidos/dia nos " +
+            "modelos gratuitos). Em cada cartão há o link de onde pegar " +
+            "a chave. OpenAI, Cohere, ModelScope, LLM7.io, SambaNova e " +
+            "OpenCode saíram da lista porque pediam assinatura/cartão " +
+            "ou só funcionavam dentro do próprio serviço."
+    )
+    Aviso(
+        "Provedores sem chave",
+        "Kilo, Pollinations e OVHcloud funcionam sem chave e sem " +
+            "conta: é só tocar em \"Usar este\", escolher o modelo e " +
+            "conversar. Os limites são por aparelho/internet (Kilo: " +
+            "cerca de 200 pedidos/hora; Pollinations: cerca de 100 " +
+            "respostas/dia com pausa entre elas; OVHcloud: cerca de 2 " +
+            "pedidos/minuto por modelo) e os catálogos gratuitos mudam " +
+            "com frequência."
+    )
+    Aviso(
+        "Gateways gratuitos e seus dados",
+        "Nos provedores gratuitos de gateway (Kilo, Requesty, " +
+            "Routeway, Pollinations, OVHcloud e os modelos :free em " +
+            "geral), o serviço pode registrar as conversas e usar os " +
+            "prompts para treinamento em troca do acesso gratuito. Não " +
+            "mande senhas, dados bancários nem informações sensíveis " +
+            "por esses provedores."
+    )
+    Aviso(
+        "llama.cpp (seu servidor)",
+        "O provedor llama.cpp conversa com o seu servidor llama-server " +
+            "rodando no notebook/computador, sem chave de API: em " +
+            "Configurações → Provedores, no cartão do llama.cpp, coloque " +
+            "só o endereço base (IP e porta, ex.: 192.168.0.10:8080), " +
+            "salve e use \"Testar conexão\" para conferir. O celular " +
+            "precisa estar na mesma rede Wi-Fi do notebook e o servidor " +
+            "precisa aceitar conexões da rede (llama-server com " +
+            "--host 0.0.0.0). O modelo usado é o que estiver carregado " +
+            "no servidor; a conversa vai direto do celular para o seu " +
+            "notebook, sem passar por nenhum serviço na internet."
+    )
+    Aviso(
+        "Voz da chamada mais alta",
+        "A voz da IA na chamada e ao ouvir mensagens sai bem mais " +
+            "alta por padrão; se ficar alto demais, abaixe no volume " +
+            "do aparelho."
     )
     // Modelos gratuitos do Gemini: explicação, mora aqui nos Avisos.
     GeminiFreeModelsSection(store = store, keyVersion = keyVersion)

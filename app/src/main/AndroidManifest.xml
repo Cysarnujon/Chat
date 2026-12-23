@@ -17,6 +17,9 @@
         </intent>
     </queries>
 
+    <!-- usesCleartextTraffic=true só para o llama.cpp na rede local
+         (http://IP:porta do servidor do usuário); todos os outros
+         provedores continuam em https. -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
@@ -25,7 +28,7 @@
         android:supportsRtl="true"
         android:hardwareAccelerated="true"
         android:theme="@style/Theme.Chat"
-        android:usesCleartextTraffic="false">
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"

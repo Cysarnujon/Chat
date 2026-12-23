@@ -20,7 +20,15 @@ import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Toca PCM 16-bit mono (padrão 24 kHz, saída de voz do Gemini). */
+/**
+ * Toca PCM 16-bit mono (padrão 24 kHz, saída de voz do Gemini).
+ *
+ * v2.2 (pedido do usuário: voz da IA muito baixinha mesmo com o volume
+ * no máximo): saída de MÍDIA em vez de comunicação (bem mais alta no
+ * alto-falante; o usuário controla no volume do aparelho) e
+ * amplificação do PCM com limite suave (tanh) para não distorcer.
+ * Vale para a chamada ao vivo e para ouvir mensagem (TTS do Gemini).
+ */
 class PcmPlayer(private val sampleRate: Int = 24000) {
     private var track: AudioTrack? = null
 
@@ -33,7 +41,7 @@ class PcmPlayer(private val sampleRate: Int = 24000) {
         track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -47,13 +55,37 @@ class PcmPlayer(private val sampleRate: Int = 24000) {
             .setBufferSizeInBytes(maxOf(minBuf, sampleRate))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        track?.setVolume(1f)
         track?.play()
     }
 
     @Synchronized
     fun write(pcm: ByteArray) {
         ensureStarted()
-        track?.write(pcm, 0, pcm.size)
+        val amplified = amplifyPcm16(pcm, GAIN)
+        track?.write(amplified, 0, amplified.size)
+    }
+
+    companion object {
+        /** Ganho da voz da IA (v2.2): bem mais alto, sem estourar. */
+        private const val GAIN = 2.4
+
+        /** Amplifica PCM 16-bit little-endian com clip suave (tanh). */
+        fun amplifyPcm16(pcm: ByteArray, gain: Double): ByteArray {
+            val out = ByteArray(pcm.size)
+            var i = 0
+            while (i + 1 < pcm.size) {
+                val sample = (pcm[i].toInt() and 0xFF) or (pcm[i + 1].toInt() shl 8)
+                val normalized = sample / 32768.0
+                val boosted = kotlin.math.tanh(normalized * gain)
+                val value = (boosted * 32767.0).toInt().coerceIn(-32768, 32767)
+                out[i] = (value and 0xFF).toByte()
+                out[i + 1] = ((value shr 8) and 0xFF).toByte()
+                i += 2
+            }
+            if (pcm.size % 2 == 1) out[pcm.size - 1] = pcm[pcm.size - 1]
+            return out
+        }
     }
 
     /** Descarta o áudio enfileirado (interrupção/barge-in). */

@@ -11,13 +11,65 @@ data class Provider(
     val supportsVision: Boolean,
     val models: List<String>,
     val extraFieldLabel: String? = null,
-    val extraFieldPlaceholder: String? = null
+    val extraFieldPlaceholder: String? = null,
+    /** false = funciona sem chave (Kilo, Pollinations, OVHcloud, llama.cpp). */
+    val needsKey: Boolean = true,
+    /** true = o campo extra é o endereço base do servidor (llama.cpp). */
+    val baseUrlField: Boolean = false
 ) {
     fun chatCompletionsUrl(accountId: String?): String =
-        baseUrl.replace("{accountId}", accountId?.trim().orEmpty()) + "/chat/completions"
+        if (baseUrlField) llamaApiBase(accountId) + "/chat/completions"
+        else baseUrl.replace("{accountId}", accountId?.trim().orEmpty()) + "/chat/completions"
+
+    /** Pronto para enviar? (chave quando precisa + campo extra quando existe) */
+    fun isReady(key: String?, extra: String?): Boolean =
+        (!needsKey || !key.isNullOrBlank()) &&
+            (extraFieldLabel == null || !extra.isNullOrBlank())
 }
 
-/** Provedores com chave de API gratuita (ou plano gratuito) e endpoint compatível com OpenAI. */
+/**
+ * Normaliza o endereço base do llama.cpp digitado pelo usuário
+ * ("192.168.0.10:8080", "http://192.168.0.10:8080/", ".../v1") para a
+ * base da API OpenAI-compatível do llama-server (termina em /v1).
+ */
+fun llamaApiBase(raw: String?): String {
+    var v = raw?.trim().orEmpty().trimEnd('/')
+    if (v.isBlank()) return ""
+    if (!v.contains("://")) v = "http://$v"
+    if (!v.endsWith("/v1")) v += "/v1"
+    return v
+}
+
+/** Modelo placeholder do llama.cpp: o app busca o modelo real em /v1/models. */
+const val LLAMA_AUTO_MODEL = "modelo do servidor"
+
+/**
+ * Provedores removidos na v2.2 a pedido do usuário (pediam assinatura,
+ * cartão ou pagamento; OpenCode free só dentro do próprio OpenCode).
+ * Conversas antigas guardam o id: o nome continua aparecendo e, ao
+ * tentar enviar, o app pede para trocar de provedor/modelo.
+ */
+val REMOVED_PROVIDERS: Map<String, String> = mapOf(
+    "openai" to "OpenAI",
+    "cohere" to "Cohere",
+    "modelscope" to "ModelScope",
+    "llm7" to "LLM7.io",
+    "sambanova" to "SambaNova",
+    "opencode" to "OpenCode"
+)
+
+fun providerDisplayName(providerId: String): String =
+    PROVIDERS.firstOrNull { it.id == providerId }?.name
+        ?: REMOVED_PROVIDERS[providerId]
+        ?: providerId
+
+/**
+ * Provedores gratuitos sem cartão de crédito e sem assinatura
+ * (pesquisa de 2026-12-23 em chat-app-provedores-gratuitos.md),
+ * todos com endpoint compatível com OpenAI. Kilo, Pollinations e
+ * OVHcloud funcionam sem chave; llama.cpp é o servidor do próprio
+ * usuário (endereço base, sem chave).
+ */
 val PROVIDERS: List<Provider> = listOf(
     Provider(
         id = "gemini", name = "Google Gemini",
@@ -34,13 +86,6 @@ val PROVIDERS: List<Provider> = listOf(
         models = listOf("nvidia/nemotron-3-ultra-550b-a55b","nvidia/nemotron-3.5-lightning-30b-a3b","nvidia/nemotron-3.5-super-vl-120b-a12b","z-ai/glm-5.3-flash","moonshotai/kimi-k3.1-pro","minimaxai/minimax-m3.1-flash","stepfun-ai/step-5-preview","poolside/laguna-xs-2.1")
     ),
     Provider(
-        id = "opencode", name = "OpenCode",
-        description = "Modelos free do OpenCode. Aviso: oficialmente só funcionam dentro do OpenCode; aqui é pra testar e pode recusar.",
-        keyUrl = "https://opencode.ai", keyLabel = "Pegar chave no OpenCode",
-        baseUrl = "https://opencode.ai/inference/openai/v1", supportsVision = true,
-        models = listOf("big-pickle","deepseek-v4.1-flash-free","hy4-flash-free","mimo-v2.6-flash-free","nemotron-3.5-lightning-free","nemotron-3.5-super-vl-free","muse-ember-1.1-free","subq-savant-1.4-free","iceman-free","flint-v1.1-free")
-    ),
-    Provider(
         id = "cloudflare", name = "Cloudflare Workers AI",
         description = "10.000 neurônios grátis por dia. Precisa do token e do ID da conta. Sem cartão.",
         keyUrl = "https://dash.cloudflare.com/profile/api-tokens", keyLabel = "Criar token na Cloudflare",
@@ -50,45 +95,72 @@ val PROVIDERS: List<Provider> = listOf(
     ),
     Provider(
         id = "groq", name = "Groq",
-        description = "Ultrarrápido. Grátis: cerca de 100 pedidos/dia por modelo. Sem cartão.",
+        description = "Ultrarrápido. Grátis: cerca de 100 pedidos/dia. Sem cartão.",
         keyUrl = "https://console.groq.com/keys", keyLabel = "Pegar chave gratuita na Groq",
         baseUrl = "https://api.groq.com/openai/v1", supportsVision = true,
         models = listOf("openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b")
     ),
     Provider(
         id = "openrouter", name = "OpenRouter",
-        description = "Modelos :free grátis: 50 pedidos/dia (1.000/dia após comprar US$10 uma vez). Sem cartão.",
+        description = "Modelos :free grátis: 50 pedidos/dia. Sem cartão.",
         keyUrl = "https://openrouter.ai/keys", keyLabel = "Pegar chave no OpenRouter",
         baseUrl = "https://openrouter.ai/api/v1", supportsVision = true,
         models = listOf("openrouter/free","nvidia/nemotron-3-ultra-550b-a55b:free","nvidia/nemotron-3.5-super-vl:free","nvidia/nemotron-3.5-lightning:free","z-ai/glm-5.3:free","google/gemma-4-31b-it:free","google/gemma-4-26b-a4b-it:free","recursive/flint-v1.1:free")
     ),
     Provider(
-        id = "cohere", name = "Cohere",
-        description = "Chave trial gratuita: 1.000 chamadas/mês, uso pessoal/teste. Sem cartão.",
-        keyUrl = "https://dashboard.cohere.com/api-keys", keyLabel = "Pegar chave trial na Cohere",
-        baseUrl = "https://api.cohere.ai/compatibility/v1", supportsVision = true,
-        models = listOf("command-a-plus-05-2026","command-a-03-2025","command-a-reasoning-08-2025","command-a-vision-07-2025","north-mini-code-1-0","command-r-plus-08-2024","command-r7b-12-2024")
+        id = "zhipu", name = "Zhipu / GLM (z.ai)",
+        description = "Modelos GLM Flash gratuitos permanentes. Sem cartão. Pegue a chave Standard (não a do Coding Plan).",
+        keyUrl = "https://z.ai/manage-apikey/apikey-list", keyLabel = "Pegar chave gratuita na z.ai",
+        baseUrl = "https://api.z.ai/api/paas/v4", supportsVision = true,
+        models = listOf("glm-4.7-flash","glm-4.5-flash","glm-4.6v-flash")
     ),
     Provider(
-        id = "modelscope", name = "ModelScope",
-        description = "Até 2.000 pedidos grátis/dia. Aviso: cadastro pode pedir verificação de telefone/conta Alibaba.",
-        keyUrl = "https://modelscope.cn/my/myaccesstoken", keyLabel = "Pegar token no ModelScope",
-        baseUrl = "https://api-inference.modelscope.cn/v1", supportsVision = false,
-        models = listOf("Qwen/Qwen3.8-27B","deepseek-ai/DeepSeek-V4.1-Flash","ZhipuAI/GLM-5.2","MiniMax/MiniMax-M3","Qwen/Qwen3.5-35B-A3B")
+        id = "requesty", name = "Requesty",
+        description = "Modelos gratuitos com saldo zero: 200 pedidos/dia. Sem cartão e sem método de pagamento.",
+        keyUrl = "https://docs.requesty.ai/features/free-models", keyLabel = "Pegar chave gratuita na Requesty",
+        baseUrl = "https://router.requesty.ai/v1", supportsVision = true,
+        models = listOf("google/gemma-4-31b-it","nvidia/nemotron-3-ultra-550b-a55b","nvidia/nemotron-3.5-lightning-30b-a3b","nvidia/nemotron-3-nano-omni-30b-a3b-reasoning")
     ),
     Provider(
-        id = "llm7", name = "LLM7.io",
-        description = "Gateway gratuito com token grátis (limite por hora). Sem cartão. Catálogo muda com frequência.",
-        keyUrl = "https://token.llm7.io", keyLabel = "Pegar token gratuito no LLM7",
-        baseUrl = "https://api.llm7.io/v1", supportsVision = false,
-        models = listOf("gpt-oss:20b","codestral-latest","mistral-Nemo-Instruct-2407","DeepSeek-V4-Flash-0731","glm-5.3-flash")
+        id = "routeway", name = "Routeway",
+        description = "Modelos :free com saldo zero: 200 pedidos/dia. Sem cartão. O catálogo gratuito muda com frequência.",
+        keyUrl = "https://docs.routeway.ai/getting-started/models", keyLabel = "Pegar chave gratuita na Routeway",
+        baseUrl = "https://api.routeway.ai/v1", supportsVision = true,
+        models = listOf("gemma-4-26b-a4b-it-chimerax:free","gemma-4-26b-a4b-it-luminous:free","gemma-4-26b-a4b-it-moonlight:free")
     ),
     Provider(
-        id = "sambanova", name = "SambaNova",
-        description = "Grátis sem cartão: 20 pedidos/dia por modelo.",
-        keyUrl = "https://cloud.sambanova.ai/apis", keyLabel = "Pegar chave gratuita na SambaNova",
-        baseUrl = "https://api.sambanova.ai/v1", supportsVision = false,
-        models = listOf("gpt-oss-120b","gemma-4-31B-it")
+        id = "llamacpp", name = "llama.cpp (seu servidor)",
+        description = "Seu servidor llama.cpp (llama-server) no notebook/computador. Sem chave: só o endereço base (IP e porta), com o celular na mesma rede Wi-Fi.",
+        keyUrl = "", keyLabel = "",
+        baseUrl = "", supportsVision = false,
+        models = listOf(LLAMA_AUTO_MODEL),
+        extraFieldLabel = "Endereço base (IP:porta)",
+        extraFieldPlaceholder = "192.168.0.10:8080",
+        needsKey = false, baseUrlField = true
+    ),
+    Provider(
+        id = "kilo", name = "Kilo (sem chave)",
+        description = "Não precisa de chave nem conta: modelos gratuitos, cerca de 200 pedidos/hora. É só escolher e usar.",
+        keyUrl = "", keyLabel = "",
+        baseUrl = "https://ai-gateway.kilo.ai/api/v1", supportsVision = true,
+        models = listOf("kilo-auto/free","nvidia/nemotron-3.5-lightning:free","nvidia/nemotron-3.5-super-vl:free","nvidia/nemotron-3-ultra-550b-a55b:free","openrouter/free"),
+        needsKey = false
+    ),
+    Provider(
+        id = "pollinations", name = "Pollinations (sem chave)",
+        description = "Não precisa de chave nem conta: cerca de 100 respostas/dia, com pausa entre uma e outra. É só escolher e usar.",
+        keyUrl = "", keyLabel = "",
+        baseUrl = "https://text.pollinations.ai/openai", supportsVision = false,
+        models = listOf("openai-fast","openai"),
+        needsKey = false
+    ),
+    Provider(
+        id = "ovhcloud", name = "OVHcloud (sem chave)",
+        description = "Não precisa de chave nem conta: uso anônimo, cerca de 2 pedidos/minuto por modelo. É só escolher e usar.",
+        keyUrl = "", keyLabel = "",
+        baseUrl = "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", supportsVision = false,
+        models = listOf("gpt-oss-120b","Qwen3.5-397B-A17B","Meta-Llama-3_3-70B-Instruct","DeepSeek-V4.1-Flash-1017","gpt-oss-20b"),
+        needsKey = false
     )
 )
 

@@ -2,6 +2,7 @@ package com.cysarnujon.chat.voice
 
 import android.content.Context
 import android.content.Intent
+import android.media.AudioAttributes
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -131,7 +132,21 @@ class VoiceSpeaker(context: Context) {
 
     private fun speakNow(text: String) {
         tts.language = Locale("pt", "BR")
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "chat-utterance")
+        // v2.2: voz do aparelho na saída de mídia, volume máximo do app
+        // (o usuário controla no volume do aparelho), igual à chamada.
+        try {
+            tts.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+        } catch (_: Exception) {
+        }
+        val params = Bundle().apply {
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
+        }
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "chat-utterance")
     }
 
     fun stop() {

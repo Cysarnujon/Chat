@@ -1710,104 +1710,25 @@ private fun Composer(
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                TextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    placeholder = { Text("Mensagem...") },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp, max = 150.dp),
-                    colors = TextFieldDefaults.colors(
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        focusedIndicatorColor = Color.Transparent,
-                        unfocusedIndicatorColor = Color.Transparent,
-                        disabledIndicatorColor = Color.Transparent
-                    ),
-                    maxLines = 6
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // + de arquivos
+                // Linha de cima: +, campo de texto, microfone e enviar/parar.
+                Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = onAttach) {
                         Icon(Icons.Filled.Add, contentDescription = "Anexar arquivo", modifier = Modifier.size(28.dp))
                     }
-                    // Seletor de agente (separado do +)
-                    SelectorChip(
-                        icon = null,
-                        label = AGENTS.firstOrNull { it.id == agentId }?.name ?: "Agente",
-                        marked = AGENTS.any { it.id == agentId },
-                        options = AGENTS.map { it.id to it.name },
-                        selectedId = agentId,
-                        onSelect = onAgentChange,
-                        modifier = Modifier.widthIn(min = 74.dp, max = 96.dp)
+                    TextField(
+                        value = input,
+                        onValueChange = onInputChange,
+                        placeholder = { Text("Mensagem...") },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp, max = 150.dp),
+                        colors = TextFieldDefaults.colors(
+                            focusedContainerColor = Color.Transparent,
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent,
+                            disabledIndicatorColor = Color.Transparent
+                        ),
+                        maxLines = 6
                     )
-                    // Seletor de modelo (do lado do agente). Ocupa o espaço
-                    // que sobra para o escrito "Modelo" nunca sumir.
-                    SelectorChip(
-                        icon = Icons.Filled.Memory,
-                        label = when {
-                            selectedModel.isBlank() -> "Modelo"
-                            selectedModel == CUSTOM_MODEL ->
-                                customModel.trim().ifBlank { "Personalizado" }
-                            else -> selectedModel
-                        },
-                        marked = selectedModel.isNotBlank(),
-                        options = provider.models.map { it to it } +
-                            (CUSTOM_MODEL to "Modelo personalizado..."),
-                        selectedId = selectedModel,
-                        onSelect = onModelChange,
-                        modifier = Modifier.weight(1f).widthIn(min = 130.dp)
-                    )
-                }
-                // Segunda linha de controles: Web à esquerda, microfone e
-                // enviar à direita. Numa linha só, em celular estreito
-                // (~360dp), o seletor de modelo colapsava sem texto.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(top = 2.dp)
-                ) {
-                    // Busca na internet (liga/desliga)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (webSearch) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.surfaceVariant
-                            )
-                            .border(
-                                1.dp,
-                                if (webSearch) MaterialTheme.colorScheme.primary
-                                else MaterialTheme.colorScheme.outline,
-                                RoundedCornerShape(999.dp)
-                            )
-                            .clickable { onWebSearchChange(!webSearch) }
-                            .padding(horizontal = 9.dp, vertical = 8.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.Language,
-                            contentDescription = if (webSearch) "Desligar busca na internet" else "Ligar busca na internet",
-                            modifier = Modifier.size(19.dp),
-                            tint = if (webSearch) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(Modifier.width(4.dp))
-                        Text(
-                            "Web",
-                            color = if (webSearch) MaterialTheme.colorScheme.onPrimary
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold, fontSize = 13.5.sp
-                            ),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
                     IconButton(
                         onClick = onMic,
                         modifier = if (dictating)
@@ -1846,6 +1767,63 @@ private fun Composer(
                                 }
                             }
                         }
+                    }
+                }
+                // Linha de baixo: agente, modelo e Web (só ícone) numa linha só.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
+                    SelectorChip(
+                        icon = null,
+                        label = AGENTS.firstOrNull { it.id == agentId }?.name ?: "Agente",
+                        marked = AGENTS.any { it.id == agentId },
+                        options = AGENTS.map { it.id to it.name },
+                        selectedId = agentId,
+                        onSelect = onAgentChange,
+                        modifier = Modifier.widthIn(min = 80.dp, max = 104.dp)
+                    )
+                    SelectorChip(
+                        icon = Icons.Filled.Memory,
+                        label = when {
+                            selectedModel.isBlank() -> "Modelo"
+                            selectedModel == CUSTOM_MODEL ->
+                                customModel.trim().ifBlank { "Personalizado" }
+                            else -> selectedModel
+                        },
+                        marked = selectedModel.isNotBlank(),
+                        options = provider.models.map { it to it } +
+                            (CUSTOM_MODEL to "Modelo personalizado..."),
+                        selectedId = selectedModel,
+                        onSelect = onModelChange,
+                        modifier = Modifier.weight(1f).widthIn(min = 130.dp)
+                    )
+                    // Busca na internet: só o globo, estado bem visível.
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (webSearch) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.surfaceVariant
+                            )
+                            .border(
+                                if (webSearch) 1.5.dp else 1.dp,
+                                if (webSearch) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.outline,
+                                CircleShape
+                            )
+                            .clickable { onWebSearchChange(!webSearch) }
+                    ) {
+                        Icon(
+                            Icons.Filled.Language,
+                            contentDescription = if (webSearch) "Desligar busca na internet" else "Ligar busca na internet",
+                            modifier = Modifier.size(22.dp),
+                            tint = if (webSearch) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
                 if (selectedModel == CUSTOM_MODEL) {

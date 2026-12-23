@@ -61,6 +61,9 @@ class Store(private val context: Context) {
         val CONVERSATIONS = stringPreferencesKey("conversations_json")
         val WEB_SEARCH = booleanPreferencesKey("web_search")
         val LIVE_MODEL = stringPreferencesKey("live_model")
+        val SAVE_FOLDER_ENABLED = booleanPreferencesKey("save_folder_enabled")
+        val SAVE_FOLDER_URI = stringPreferencesKey("save_folder_uri")
+        val SAVE_FOLDER_NAME = stringPreferencesKey("save_folder_name")
         fun model(providerId: String) = stringPreferencesKey("model_$providerId")
         fun customModel(providerId: String) = stringPreferencesKey("custom_model_$providerId")
     }
@@ -74,7 +77,10 @@ class Store(private val context: Context) {
         val customModels: Map<String, String> = emptyMap(),
         val conversationsJson: String? = null,
         val webSearch: Boolean = false,
-        val liveModel: String = "gemini-live-1"
+        val liveModel: String = "gemini-live-1",
+        val saveFolderEnabled: Boolean = false,
+        val saveFolderUri: String = "",
+        val saveFolderName: String = ""
     )
 
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
@@ -90,7 +96,10 @@ class Store(private val context: Context) {
             customModels = PROVIDERS.associate { it.id to (p[Keys.customModel(it.id)] ?: "") },
             conversationsJson = p[Keys.CONVERSATIONS],
             webSearch = p[Keys.WEB_SEARCH] ?: false,
-            liveModel = p[Keys.LIVE_MODEL] ?: "gemini-live-1"
+            liveModel = p[Keys.LIVE_MODEL] ?: "gemini-live-1",
+            saveFolderEnabled = p[Keys.SAVE_FOLDER_ENABLED] ?: false,
+            saveFolderUri = p[Keys.SAVE_FOLDER_URI] ?: "",
+            saveFolderName = p[Keys.SAVE_FOLDER_NAME] ?: ""
         )
     }
 
@@ -104,6 +113,12 @@ class Store(private val context: Context) {
         context.dataStore.edit { it[Keys.customModel(providerId)] = model }
     suspend fun setWebSearch(on: Boolean) = context.dataStore.edit { it[Keys.WEB_SEARCH] = on }
     suspend fun setLiveModel(model: String) = context.dataStore.edit { it[Keys.LIVE_MODEL] = model }
+    suspend fun setSaveFolder(enabled: Boolean, uri: String, name: String) =
+        context.dataStore.edit {
+            it[Keys.SAVE_FOLDER_ENABLED] = enabled
+            it[Keys.SAVE_FOLDER_URI] = uri
+            it[Keys.SAVE_FOLDER_NAME] = name
+        }
     suspend fun setConversations(json: String) =
         context.dataStore.edit { it[Keys.CONVERSATIONS] = json }
 }

@@ -35,6 +35,8 @@ data class ChatMessage(
     val quotedAuthor: String? = null,
     /** Trechos marcados com marca-texto nesta mensagem. */
     val highlights: List<TextHighlight> = emptyList(),
+    /** Quem respondeu (comparar modelos / troca automática): "Provedor · modelo". */
+    val via: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -50,7 +52,11 @@ data class Conversation(
     /** Nome do arquivo .md desta conversa na pasta de notas, se já criado. */
     var noteFileName: String? = null,
     /** Resumo curto da conversa para o topo da nota (gerado de vez em quando). */
-    var summary: String? = null
+    var summary: String? = null,
+    /** Fixada no topo da barra lateral. */
+    var pinned: Boolean = false,
+    /** Modo temporário: não salva no histórico nem na pasta (não é serializada). */
+    var temporary: Boolean = false
 )
 
 fun conversationsToJson(list: List<Conversation>): String {
@@ -60,6 +66,7 @@ fun conversationsToJson(list: List<Conversation>): String {
         obj.put("id", c.id)
         obj.put("title", c.title)
         obj.put("updatedAt", c.updatedAt)
+        if (c.pinned) obj.put("pinned", true)
         val msgs = JSONArray()
         for (m in c.messages) {
             val mo = JSONObject()
@@ -69,6 +76,7 @@ fun conversationsToJson(list: List<Conversation>): String {
             mo.put("createdAt", m.createdAt)
             if (!m.quotedText.isNullOrBlank()) mo.put("quotedText", m.quotedText)
             if (!m.quotedAuthor.isNullOrBlank()) mo.put("quotedAuthor", m.quotedAuthor)
+            if (!m.via.isNullOrBlank()) mo.put("via", m.via)
             if (m.highlights.isNotEmpty()) {
                 val hs = JSONArray()
                 for (h in m.highlights) {
@@ -141,6 +149,7 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                         attachments = atts,
                         quotedText = mo.optString("quotedText").ifBlank { null },
                         quotedAuthor = mo.optString("quotedAuthor").ifBlank { null },
+                        via = mo.optString("via").ifBlank { null },
                         highlights = run {
                             val hs = mutableListOf<TextHighlight>()
                             val hArr = mo.optJSONArray("highlights") ?: JSONArray()
@@ -169,6 +178,7 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                 val uri = fo.optString("uri")
                 if (uri.isNotBlank()) conv.folders.add(FolderRef(uri, fo.optString("name", "Pasta")))
             }
+            conv.pinned = obj.optBoolean("pinned", false)
             conv.noteFileName = obj.optString("noteFileName").ifBlank { null }
             conv.summary = obj.optString("summary").ifBlank { null }
             result.add(conv)

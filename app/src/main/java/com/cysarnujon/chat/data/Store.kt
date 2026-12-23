@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import androidx.security.crypto.EncryptedSharedPreferences
@@ -64,6 +65,14 @@ class Store(private val context: Context) {
         val SAVE_FOLDER_ENABLED = booleanPreferencesKey("save_folder_enabled")
         val SAVE_FOLDER_URI = stringPreferencesKey("save_folder_uri")
         val SAVE_FOLDER_NAME = stringPreferencesKey("save_folder_name")
+        val FONT_SCALE = floatPreferencesKey("font_scale")
+        val MEMORY_TEXT = stringPreferencesKey("memory_text")
+        val PROMPTS = stringPreferencesKey("prompts_json")
+        val TEMPERATURE = floatPreferencesKey("temperature")
+        val AUTO_FALLBACK = booleanPreferencesKey("auto_fallback")
+        val BIOMETRIC_LOCK = booleanPreferencesKey("biometric_lock")
+        val NOTIFY_DONE = booleanPreferencesKey("notify_done")
+        val USAGE = stringPreferencesKey("usage_json")
         fun model(providerId: String) = stringPreferencesKey("model_$providerId")
         fun customModel(providerId: String) = stringPreferencesKey("custom_model_$providerId")
     }
@@ -80,7 +89,15 @@ class Store(private val context: Context) {
         val liveModel: String = "gemini-live-1",
         val saveFolderEnabled: Boolean = false,
         val saveFolderUri: String = "",
-        val saveFolderName: String = ""
+        val saveFolderName: String = "",
+        val fontScale: Float = 1f,
+        val memoryText: String = "",
+        val promptsJson: String = "",
+        val temperature: Float = 0.7f,
+        val autoFallback: Boolean = true,
+        val biometricLock: Boolean = false,
+        val notifyDone: Boolean = true,
+        val usageJson: String = ""
     )
 
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
@@ -99,7 +116,15 @@ class Store(private val context: Context) {
             liveModel = p[Keys.LIVE_MODEL] ?: "gemini-live-1",
             saveFolderEnabled = p[Keys.SAVE_FOLDER_ENABLED] ?: false,
             saveFolderUri = p[Keys.SAVE_FOLDER_URI] ?: "",
-            saveFolderName = p[Keys.SAVE_FOLDER_NAME] ?: ""
+            saveFolderName = p[Keys.SAVE_FOLDER_NAME] ?: "",
+            fontScale = p[Keys.FONT_SCALE] ?: 1f,
+            memoryText = p[Keys.MEMORY_TEXT] ?: "",
+            promptsJson = p[Keys.PROMPTS] ?: "",
+            temperature = p[Keys.TEMPERATURE] ?: 0.7f,
+            autoFallback = p[Keys.AUTO_FALLBACK] ?: true,
+            biometricLock = p[Keys.BIOMETRIC_LOCK] ?: false,
+            notifyDone = p[Keys.NOTIFY_DONE] ?: true,
+            usageJson = p[Keys.USAGE] ?: ""
         )
     }
 
@@ -121,4 +146,20 @@ class Store(private val context: Context) {
         }
     suspend fun setConversations(json: String) =
         context.dataStore.edit { it[Keys.CONVERSATIONS] = json }
+    suspend fun setFontScale(v: Float) = context.dataStore.edit { it[Keys.FONT_SCALE] = v }
+    suspend fun setMemoryText(v: String) = context.dataStore.edit { it[Keys.MEMORY_TEXT] = v }
+    suspend fun setPrompts(json: String) = context.dataStore.edit { it[Keys.PROMPTS] = json }
+    suspend fun setTemperature(v: Float) = context.dataStore.edit { it[Keys.TEMPERATURE] = v }
+    suspend fun setAutoFallback(on: Boolean) = context.dataStore.edit { it[Keys.AUTO_FALLBACK] = on }
+    suspend fun setBiometricLock(on: Boolean) = context.dataStore.edit { it[Keys.BIOMETRIC_LOCK] = on }
+    suspend fun setNotifyDone(on: Boolean) = context.dataStore.edit { it[Keys.NOTIFY_DONE] = on }
+    suspend fun setUsage(json: String) = context.dataStore.edit { it[Keys.USAGE] = json }
+
+    /** Todas as chaves/extras salvos (para o backup escolhido pelo usuário). */
+    fun allKeys(): Map<String, String> = PROVIDERS.mapNotNull { p ->
+        getKey(p.id)?.let { p.id to it }
+    }.toMap()
+    fun allExtras(): Map<String, String> = PROVIDERS.mapNotNull { p ->
+        getExtra(p.id)?.let { p.id to it }
+    }.toMap()
 }

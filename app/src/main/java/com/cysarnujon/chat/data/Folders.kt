@@ -224,7 +224,7 @@ object ConversationNotes {
                         val name = cursor.getString(1) ?: continue
                         val mime = cursor.getString(2) ?: ""
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                            if (name != SUBFOLDER && !name.startsWith(".")) walk(id, depth + 1)
+                            if (name != SUBFOLDER && name != NoteAgents.SUBFOLDER && !name.startsWith(".")) walk(id, depth + 1)
                         } else if (name.lowercase().endsWith(".md")) {
                             titles.add(name.dropLast(3))
                         }
@@ -327,19 +327,23 @@ object ConversationNotes {
         return null
     }
 
-    /** DocId da subpasta "Conversas IA", criando se não existir. */
-    private fun subfolderDocId(context: Context, treeUri: Uri): String {
+    /** DocId de uma subpasta da pasta escolhida, criando se não existir. */
+    internal fun subfolderDocId(context: Context, treeUri: Uri, name: String = SUBFOLDER): String {
         val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
-        findChildIn(context, treeUri, rootDocId, SUBFOLDER)?.let { (id, mime) ->
+        findChildIn(context, treeUri, rootDocId, name)?.let { (id, mime) ->
             if (mime == DocumentsContract.Document.MIME_TYPE_DIR) return id
         }
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
         val created = DocumentsContract.createDocument(
             context.contentResolver, parentUri,
-            DocumentsContract.Document.MIME_TYPE_DIR, SUBFOLDER
-        ) ?: throw IllegalStateException("Não consegui criar a subpasta $SUBFOLDER.")
+            DocumentsContract.Document.MIME_TYPE_DIR, name
+        ) ?: throw IllegalStateException("Não consegui criar a subpasta $name.")
         return DocumentsContract.getDocumentId(created)
     }
+
+    internal fun findChild(
+        context: Context, treeUri: Uri, parentDocId: String, name: String
+    ): Pair<String, String>? = findChildIn(context, treeUri, parentDocId, name)
 
     /** Cria ou sobrescreve a nota na subpasta. Bloqueante: fora da thread principal. */
     fun writeNote(context: Context, folderUri: String, fileName: String, content: String) {
@@ -397,5 +401,93 @@ object ConversationNotes {
             ) failed = true
         }
         if (failed) throw IllegalStateException("Não consegui apagar a nota na pasta.")
+    }
+}
+
+/**
+ * Agentes criados pelo usuário como notas na pasta escolhida
+ * (ex.: cofre do Obsidian): subpasta "Agentes", cada nota .md vira um
+ * agente no seletor — o nome do arquivo é o nome do agente e o conteúdo
+ * da nota é a instrução de sistema. Editou a nota, o agente muda junto.
+ */
+object NoteAgents {
+
+    const val SUBFOLDER = "Agentes"
+    private const val MAX_PROMPT_CHARS = 8_000
+
+    /** Remove o frontmatter YAML (--- ... ---) do começo da nota, se houver. */
+    private fun stripFrontmatter(text: String): String {
+        val trimmed = text.trimStart('\uFEFF', ' ', '\n', '\r', '\t')
+        if (!trimmed.startsWith("---")) return text.trim()
+        val end = trimmed.indexOf("\n---", startIndex = 3)
+        if (end < 0) return text.trim()
+        val after = trimmed.substring(end + 4)
+        return after.trimStart('-', ' ', '\n', '\r', '\t').trim()
+    }
+
+    /**
+     * Lê os agentes da subpasta "Agentes" (criando a subpasta se ainda não
+     * existir, para o usuário achar onde criar as notas). Notas vazias são
+     * ignoradas. Bloqueante: chamar fora da thread principal.
+     */
+    fun read(context: Context, folderUri: String): List<AgentType> {
+        if (folderUri.isBlank()) return emptyList()
+        val agents = mutableListOf<AgentType>()
+        try {
+            val treeUri = Uri.parse(folderUri)
+            val subId = ConversationNotes.subfolderDocId(context, treeUri, SUBFOLDER)
+            val childrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, subId)
+            val entries = mutableListOf<Pair<String, String>>() // docId to nome
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE
+                ),
+                null, null, null
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getString(0) ?: continue
+                    val name = cursor.getString(1) ?: continue
+                    val mime = cursor.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                    val lower = name.lowercase()
+                    if (lower.endsWith(".md") || lower.endsWith(".markdown")) {
+                        entries.add(id to name)
+                    }
+                }
+            }
+            for ((docId, fileName) in entries) {
+                val agentName = fileName
+                    .removeSuffix(".md").removeSuffix(".markdown")
+                    .removeSuffix(".MD").removeSuffix(".MARKDOWN")
+                    .trim()
+                if (agentName.isBlank()) continue
+                val content = try {
+                    val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                    context.contentResolver.openInputStream(docUri)?.use {
+                        String(it.readBytes(), Charsets.UTF_8)
+                    }.orEmpty()
+                } catch (_: Exception) {
+                    ""
+                }
+                val prompt = stripFrontmatter(content).take(MAX_PROMPT_CHARS)
+                if (prompt.isBlank()) continue
+                agents.add(
+                    AgentType(
+                        id = "nota:" + agentName.lowercase(),
+                        name = agentName,
+                        description = "Agente da nota \"$agentName\" na pasta Agentes.",
+                        systemPrompt = prompt
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            // Pasta inacessível/sem permissão: seletor mostra só os embutidos.
+            return emptyList()
+        }
+        return agents.distinctBy { it.id }.sortedBy { it.name.lowercase() }
     }
 }

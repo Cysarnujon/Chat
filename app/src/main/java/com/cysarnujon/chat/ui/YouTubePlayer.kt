@@ -9,7 +9,12 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.view.View
 import android.view.ViewGroup
+import android.graphics.Bitmap as AndroidBitmap
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -38,6 +43,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -158,6 +165,8 @@ private fun Context.findActivity(): Activity? {
 fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var playing by remember(video.id) { mutableStateOf(false) }
+    var playerError by remember(video.id) { mutableStateOf<String?>(null) }
+    var playerLoading by remember(video.id) { mutableStateOf(false) }
     var menuExpanded by remember(video.id) { mutableStateOf(false) }
     var thumbnail by remember(video.id) { mutableStateOf(thumbnailCache[video.id]) }
     var title by remember(video.id) { mutableStateOf(titleCache[video.id]) }
@@ -172,14 +181,54 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(if (video.isShort) 9f / 16f else 16f / 9f)
-                .clip(RoundedCornerShape(14.dp))
+                .then(if (playing) Modifier else Modifier.clip(RoundedCornerShape(14.dp)))
                 .background(Color.Black)
         ) {
             if (playing) {
                 YouTubeWebPlayer(
                     videoId = video.id,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize(),
+                    onLoadingChange = { playerLoading = it },
+                    onError = { playerError = it }
                 )
+                if (playerLoading && playerError == null) {
+                    CircularProgressIndicator(
+                        color = Color.White,
+                        modifier = Modifier.align(Alignment.Center).size(36.dp)
+                    )
+                }
+                if (playerError != null) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.85f))
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            playerError!!,
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Button(onClick = {
+                                playerError = null
+                                playing = false
+                            }) { Text("Tentar de novo") }
+                            Button(onClick = {
+                                try {
+                                    context.startActivity(
+                                        Intent(Intent.ACTION_VIEW, Uri.parse(video.url))
+                                    )
+                                } catch (_: Exception) {
+                                }
+                            }) { Text("Abrir no YouTube") }
+                        }
+                    }
+                }
                 // Fechar volta para a miniatura e para o vídeo.
                 Box(
                     contentAlignment = Alignment.Center,
@@ -189,7 +238,7 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
                         .size(30.dp)
                         .clip(CircleShape)
                         .background(Color.Black.copy(alpha = 0.55f))
-                        .clickable { playing = false }
+                        .clickable { playing = false; playerError = null; playerLoading = false }
                 ) {
                     Icon(
                         Icons.Filled.Close,
@@ -214,7 +263,7 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = if (bmp != null) 0.18f else 0f))
                         .combinedClickable(
-                            onClick = { playing = true },
+                            onClick = { playerError = null; playing = true },
                             onLongClick = { menuExpanded = true }
                         )
                 ) {
@@ -304,9 +353,27 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
     }
 }
 
-/** WebView com o embed oficial do YouTube, com tela cheia dentro do app. */
+/**
+ * WebView com o embed oficial do YouTube, com tela cheia dentro do app.
+ *
+ * Correções contra a "tela preta" ao dar play (v1.7):
+ * - carrega a URL do embed DIRETO (loadUrl com Referer), em vez de um
+ *   iframe dentro de HTML local: o YouTube passou a exigir Referer/origem
+ *   válidos no embed e, sem isso, o player abre preto (erro 153);
+ * - aceita cookies de terceiros (o player precisa deles);
+ * - User-Agent de Chrome Android sem o marcador "wv" do WebView, que o
+ *   YouTube trata mal em alguns aparelhos;
+ * - layer de hardware explícita e poster de vídeo transparente;
+ * - erro de rede/HTTP no frame principal vira aviso com fallback
+ *   ("Abrir no YouTube"), nunca tela preta calada.
+ */
 @Composable
-private fun YouTubeWebPlayer(videoId: String, modifier: Modifier = Modifier) {
+private fun YouTubeWebPlayer(
+    videoId: String,
+    modifier: Modifier = Modifier,
+    onLoadingChange: (Boolean) -> Unit = {},
+    onError: (String) -> Unit = {}
+) {
     val context = LocalContext.current
     var fullscreenView by remember { mutableStateOf<View?>(null) }
     var fullscreenCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
@@ -327,11 +394,25 @@ private fun YouTubeWebPlayer(videoId: String, modifier: Modifier = Modifier) {
         factory = { ctx ->
             WebView(ctx).apply {
                 setBackgroundColor(android.graphics.Color.BLACK)
+                setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                // Cookies: o player do YouTube precisa de cookies de terceiros.
+                CookieManager.getInstance().setAcceptCookie(true)
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.databaseEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
+                settings.javaScriptCanOpenWindowsAutomatically = true
+                settings.setSupportMultipleWindows(false)
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                // UA de Chrome Android comum, sem o "; wv" que marca WebView.
+                val defaultUa = WebSettings.getDefaultUserAgent(ctx)
+                settings.userAgentString = defaultUa
+                    .replace("; wv", "")
+                    .replace("Version/4.0 ", "")
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(
                         view: WebView,
@@ -355,8 +436,49 @@ private fun YouTubeWebPlayer(videoId: String, modifier: Modifier = Modifier) {
                         }
                         return false
                     }
+
+                    override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                        onLoadingChange(true)
+                    }
+
+                    override fun onPageFinished(view: WebView, url: String) {
+                        onLoadingChange(false)
+                    }
+
+                    override fun onReceivedError(
+                        view: WebView,
+                        request: WebResourceRequest,
+                        error: WebResourceError
+                    ) {
+                        if (request.isForMainFrame) {
+                            onLoadingChange(false)
+                            onError(
+                                "Não consegui carregar o vídeo aqui dentro. " +
+                                    "Confira sua internet ou abra no YouTube."
+                            )
+                        }
+                    }
+
+                    override fun onReceivedHttpError(
+                        view: WebView,
+                        request: WebResourceRequest,
+                        errorResponse: WebResourceResponse
+                    ) {
+                        if (request.isForMainFrame && errorResponse.statusCode >= 400) {
+                            onLoadingChange(false)
+                            onError(
+                                "O YouTube recusou tocar este vídeo aqui dentro " +
+                                    "(erro ${errorResponse.statusCode}). " +
+                                    "Ele pode ter a incorporação desativada pelo dono."
+                            )
+                        }
+                    }
                 }
                 webChromeClient = object : WebChromeClient() {
+                    // Poster padrão transparente (o padrão do Android é preto).
+                    override fun getDefaultVideoPoster(): AndroidBitmap =
+                        AndroidBitmap.createBitmap(1, 1, AndroidBitmap.Config.ARGB_8888)
+
                     override fun onShowCustomView(
                         view: View,
                         callback: CustomViewCallback
@@ -384,26 +506,11 @@ private fun YouTubeWebPlayer(videoId: String, modifier: Modifier = Modifier) {
                     }
                 }
                 val embedUrl =
-                    "https://www.youtube-nocookie.com/embed/$videoId" +
-                        "?autoplay=1&playsinline=1&rel=0&fs=1"
-                val html = """
-                    <!DOCTYPE html><html><head>
-                    <meta name="viewport" content="width=device-width, initial-scale=1">
-                    <style>html,body{margin:0;padding:0;background:#000;height:100%}
-                    iframe{border:0;width:100%;height:100%;display:block}</style>
-                    </head><body>
-                    <iframe src="$embedUrl"
-                      allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-                      allowfullscreen></iframe>
-                    </body></html>
-                """.trimIndent()
-                loadDataWithBaseURL(
-                    "https://www.youtube-nocookie.com",
-                    html,
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
+                    "https://www.youtube.com/embed/$videoId" +
+                        "?autoplay=1&playsinline=1&rel=0&fs=1&enablejsapi=1"
+                // Embed direto, com Referer válido: sem isso o YouTube abre
+                // o player preto em WebView (erro 153).
+                loadUrl(embedUrl, mapOf("Referer" to "https://www.youtube.com/"))
             }
         },
         onRelease = { webView ->

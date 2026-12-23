@@ -161,3 +161,241 @@ object Folders {
         return safeName
     }
 }
+
+/**
+ * Notas das conversas numa pasta escolhida (ex.: cofre do Obsidian):
+ * subpasta "Conversas IA", uma nota .md por conversa, atualizada a cada
+ * mensagem e apagada junto quando a conversa é apagada no app.
+ */
+object ConversationNotes {
+
+    const val SUBFOLDER = "Conversas IA"
+
+    private fun sanitize(name: String): String =
+        name.replace(Regex("[/\\\\:*?\"<>|#^\\[\\]]"), " ")
+            .replace(Regex("\\s+"), " ").trim().take(60).ifBlank { "Conversa" }
+
+    /** Nome do arquivo da nota: data da primeira mensagem + título. */
+    fun fileNameFor(conv: Conversation): String {
+        val firstAt = conv.messages.firstOrNull()?.createdAt ?: conv.updatedAt
+        val date = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+            .format(java.util.Date(firstAt))
+        return "$date - ${sanitize(conv.title)}.md"
+    }
+
+    /** Resumo local simples (sem gastar cota): assunto + última resposta. */
+    fun localSummary(conv: Conversation): String {
+        val firstUser = conv.messages.firstOrNull { it.role == "user" }?.text
+            ?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+        val lastAssistant = conv.messages.lastOrNull { it.role == "assistant" }?.text
+            ?.replace(Regex("[#>*`\\s]+"), " ")?.trim().orEmpty()
+        val parts = mutableListOf<String>()
+        if (firstUser.isNotBlank()) parts.add("Conversa sobre: ${firstUser.take(160)}")
+        if (lastAssistant.isNotBlank()) {
+            val sentence = lastAssistant.substringBefore(". ").take(200)
+            parts.add("Última resposta: $sentence")
+        }
+        return parts.joinToString("\n")
+    }
+
+    /**
+     * Títulos das notas .md já existentes no cofre (fora da subpasta
+     * "Conversas IA"), para sugerir links [[...]]. Bloqueante.
+     */
+    fun vaultNoteTitles(context: Context, folderUri: String): List<String> {
+        val titles = mutableListOf<String>()
+        try {
+            val treeUri = Uri.parse(folderUri)
+            fun walk(docId: String, depth: Int) {
+                if (depth > 3 || titles.size > 500) return
+                val childrenUri =
+                    DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    ),
+                    null, null, null
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: continue
+                        val mime = cursor.getString(2) ?: ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            if (name != SUBFOLDER && !name.startsWith(".")) walk(id, depth + 1)
+                        } else if (name.lowercase().endsWith(".md")) {
+                            titles.add(name.dropLast(3))
+                        }
+                    }
+                }
+            }
+            walk(DocumentsContract.getTreeDocumentId(treeUri), 0)
+        } catch (_: Exception) {
+        }
+        return titles.distinct()
+    }
+
+    /** Notas do cofre cujo título aparece no assunto/texto da conversa. */
+    fun relatedTitles(conv: Conversation, vaultTitles: List<String>): List<String> {
+        val haystack = (conv.title + "\n" + conv.messages.joinToString("\n") { it.text })
+            .lowercase()
+        return vaultTitles
+            .filter { it.length >= 4 && haystack.contains(it.lowercase()) }
+            .sortedByDescending { it.length }
+            .take(10)
+    }
+
+    /** Conteúdo markdown da nota (frontmatter, resumo, Você/IA, ==destaque==, links). */
+    fun markdown(
+        conv: Conversation,
+        providerName: String,
+        model: String,
+        agentName: String = "",
+        related: List<String> = emptyList()
+    ): String {
+        val fmt = java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", java.util.Locale("pt", "BR"))
+        val firstAt = conv.messages.firstOrNull()?.createdAt ?: conv.updatedAt
+        val sb = StringBuilder()
+        sb.append("---\n")
+        sb.append("title: \"").append(conv.title.replace("\"", "'")).append("\"\n")
+        sb.append("date: ").append(
+            java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                .format(java.util.Date(firstAt))
+        ).append("\n")
+        if (providerName.isNotBlank()) sb.append("provedor: ").append(providerName).append("\n")
+        if (model.isNotBlank()) sb.append("modelo: ").append(model).append("\n")
+        if (agentName.isNotBlank()) sb.append("agente: ").append(agentName).append("\n")
+        sb.append("tags: [conversa-ia]\n---\n\n")
+        sb.append("# ").append(conv.title).append("\n\n#conversa-ia\n")
+        val summary = conv.summary?.takeIf { it.isNotBlank() } ?: localSummary(conv)
+        if (summary.isNotBlank()) {
+            sb.append("\n> [!resumo] Resumo\n")
+            for (line in summary.lines()) sb.append("> ").append(line).append("\n")
+        }
+        if (related.isNotEmpty()) {
+            sb.append("\n**Notas relacionadas:** ")
+                .append(related.joinToString(" · ") { "[[$it]]" }).append("\n")
+        }
+        for (msg in conv.messages) {
+            val who = when (msg.role) {
+                "user" -> "Você"
+                "assistant" -> "IA"
+                else -> "Erro"
+            }
+            sb.append("\n**").append(who).append("** · ")
+                .append(fmt.format(java.util.Date(msg.createdAt))).append("\n\n")
+            if (!msg.quotedText.isNullOrBlank()) {
+                sb.append("> ").append(msg.quotedText.replace("\n", "\n> ")).append("\n\n")
+            }
+            var text = msg.text
+            for (h in msg.highlights) {
+                if (h.text.isNotBlank() && text.contains(h.text) &&
+                    !text.contains("==${h.text}==")
+                ) {
+                    text = text.replaceFirst(h.text, "==${h.text}==")
+                }
+            }
+            if (text.isNotBlank()) sb.append(text).append("\n")
+            for (att in msg.attachments) {
+                sb.append("\n📎 ").append(att.name).append("\n")
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun findChildIn(
+        context: Context, treeUri: Uri, parentDocId: String, name: String
+    ): Pair<String, String>? { // docId to mime
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
+        context.contentResolver.query(
+            childrenUri,
+            arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            ),
+            null, null, null
+        )?.use { cursor ->
+            while (cursor.moveToNext()) {
+                if (cursor.getString(1) == name) {
+                    return (cursor.getString(0) ?: return null) to (cursor.getString(2) ?: "")
+                }
+            }
+        }
+        return null
+    }
+
+    /** DocId da subpasta "Conversas IA", criando se não existir. */
+    private fun subfolderDocId(context: Context, treeUri: Uri): String {
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        findChildIn(context, treeUri, rootDocId, SUBFOLDER)?.let { (id, mime) ->
+            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) return id
+        }
+        val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+        val created = DocumentsContract.createDocument(
+            context.contentResolver, parentUri,
+            DocumentsContract.Document.MIME_TYPE_DIR, SUBFOLDER
+        ) ?: throw IllegalStateException("Não consegui criar a subpasta $SUBFOLDER.")
+        return DocumentsContract.getDocumentId(created)
+    }
+
+    /** Cria ou sobrescreve a nota na subpasta. Bloqueante: fora da thread principal. */
+    fun writeNote(context: Context, folderUri: String, fileName: String, content: String) {
+        val treeUri = Uri.parse(folderUri)
+        val subId = subfolderDocId(context, treeUri)
+        val existing = findChildIn(context, treeUri, subId, fileName)
+        val target = if (existing != null) {
+            DocumentsContract.buildDocumentUriUsingTree(treeUri, existing.first)
+        } else {
+            val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, subId)
+            DocumentsContract.createDocument(
+                context.contentResolver, parentUri, "text/markdown", fileName
+            ) ?: throw IllegalStateException("Não consegui criar a nota na pasta.")
+        }
+        // "wt" trunca o arquivo antes de gravar (atualiza a nota inteira).
+        context.contentResolver.openOutputStream(target, "wt")?.use { out ->
+            out.write(content.toByteArray(Charsets.UTF_8))
+        } ?: throw IllegalStateException("Não consegui gravar a nota na pasta.")
+        // Remove cópia antiga na raiz (versões anteriores à subpasta), se houver.
+        try {
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            findChildIn(context, treeUri, rootDocId, fileName)?.let { (id, mime) ->
+                if (mime != DocumentsContract.Document.MIME_TYPE_DIR) {
+                    DocumentsContract.deleteDocument(
+                        context.contentResolver,
+                        DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                    )
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** Apaga a nota (subpasta e eventual cópia na raiz). Bloqueante. */
+    fun deleteNote(context: Context, folderUri: String, fileName: String) {
+        val treeUri = Uri.parse(folderUri)
+        val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+        var failed = false
+        val sub = findChildIn(context, treeUri, rootDocId, SUBFOLDER)
+        if (sub != null && sub.second == DocumentsContract.Document.MIME_TYPE_DIR) {
+            findChildIn(context, treeUri, sub.first, fileName)?.let { (id, _) ->
+                if (!DocumentsContract.deleteDocument(
+                        context.contentResolver,
+                        DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                    )
+                ) failed = true
+            }
+        }
+        findChildIn(context, treeUri, rootDocId, fileName)?.let { (id, mime) ->
+            if (mime != DocumentsContract.Document.MIME_TYPE_DIR &&
+                !DocumentsContract.deleteDocument(
+                    context.contentResolver,
+                    DocumentsContract.buildDocumentUriUsingTree(treeUri, id)
+                )
+            ) failed = true
+        }
+        if (failed) throw IllegalStateException("Não consegui apagar a nota na pasta.")
+    }
+}

@@ -138,7 +138,7 @@ object ChatApi {
         // Qualquer outro provedor: o app pesquisa antes (DuckDuckGo/Bing,
         // sem chave) e entrega os resultados ao modelo como contexto.
         var webContext = ""
-        var sourcesSuffix = ""
+        var sourcesSuffix = "" // só aviso de falha da busca
         if (webSearch) {
             if (provider.id == "gemini") {
                 val grounded = try {
@@ -146,9 +146,9 @@ object ChatApi {
                 } catch (_: Exception) {
                     null
                 }
-                if (grounded != null && grounded.contains("**Fontes:**")) {
-                    trySend(StreamEvent.Delta(grounded))
-                    trySend(StreamEvent.Done(grounded))
+                if (grounded != null && grounded.second) {
+                    trySend(StreamEvent.Delta(grounded.first))
+                    trySend(StreamEvent.Done(grounded.first))
                     close()
                     return@callbackFlow
                 }
@@ -158,7 +158,8 @@ object ChatApi {
             try {
                 val results = WebSearch.search(query)
                 webContext = webResultsContext(query, results)
-                sourcesSuffix = sourcesSuffix(results)
+                // Sem lista automática de "Fontes:" no fim (pedido do usuário):
+                // a IA só lista fontes se ele pedir explicitamente.
             } catch (e: Exception) {
                 // Nunca ignorar em silêncio: avisa o modelo e o usuário.
                 val aviso = e.message ?: "Não consegui pesquisar na internet agora."
@@ -289,7 +290,10 @@ object ChatApi {
             .append("Use os resultados atuais abaixo para responder. ")
             .append("NÃO diga que você não tem acesso à internet nem que seu ")
             .append("conhecimento vai só até certa data: os resultados abaixo são ")
-            .append("a sua fonte atual. Cite as fontes pelo número, ex. [1], [2]. ")
+            .append("a sua fonte atual. Você pode mencionar uma fonte no meio do ")
+            .append("texto se for relevante, mas NÃO crie lista nem bloco de ")
+            .append("\"Fontes:\" no fim da resposta, a não ser que o usuário ")
+            .append("peça as fontes explicitamente. ")
             .append("Se os resultados não responderem à pergunta, diga isso com base neles.\n\n")
             .append("Resultados da busca:\n")
         results.forEachIndexed { i, r ->
@@ -299,17 +303,6 @@ object ChatApi {
             sb.append("\n")
         }
         return sb.toString().trim()
-    }
-
-    /** Lista de fontes com links, anexada sempre ao fim da resposta. */
-    private fun sourcesSuffix(results: List<WebResult>): String {
-        val sb = StringBuilder("\n\n**Fontes:**")
-        results.forEachIndexed { i, r ->
-            val title = r.title.replace("[", "(").replace("]", ")").ifBlank { r.url }
-            sb.append("\n").append(i + 1).append(". [").append(title)
-                .append("](").append(r.url).append(")")
-        }
-        return sb.toString()
     }
 
     private fun parseDelta(data: String): String {
@@ -331,8 +324,9 @@ object ChatApi {
 
     /**
      * Chat do Gemini com busca no Google (grounding) pelo endpoint nativo
-     * generateContent + tools:[{googleSearch:{}}]. Devolve o texto com a
-     * lista de fontes (groundingChunks) no fim. Sem streaming.
+     * generateContent + tools:[{googleSearch:{}}]. Devolve o texto e se
+     * houve grounding (groundingChunks), SEM anexar lista de fontes no fim
+     * (pedido do usuário: só se ele pedir). Sem streaming.
      */
     private fun geminiSearchChat(
         apiKey: String,
@@ -340,7 +334,7 @@ object ChatApi {
         agent: AgentType?,
         history: List<ChatMessage>,
         folderContext: String
-    ): String {
+    ): Pair<String, Boolean> {
         val contents = JSONArray()
         for (msg in history) {
             if (msg.role == "error") continue
@@ -382,7 +376,9 @@ object ChatApi {
             .put("systemInstruction", JSONObject().put(
                 "parts", JSONArray().put(JSONObject().put(
                     "text", systemInstruction(provider, model, agent, folderContext) +
-                        "\nPesquise na internet quando a pergunta envolver fatos atuais ou recentes."
+                        "\nPesquise na internet quando a pergunta envolver fatos atuais ou recentes. " +
+                        "Não crie lista nem bloco de \"Fontes:\" no fim da resposta, " +
+                        "a não ser que o usuário peça as fontes explicitamente."
                 ))
             ))
             .put("contents", contents)
@@ -410,26 +406,11 @@ object ChatApi {
                 }
             }
             if (sb.isBlank()) throw IOException("O Gemini não devolveu texto na busca. Tente outro modelo.")
-            // Fontes da busca (groundingChunks[].web)
+            // Houve grounding? (sem anexar a lista de fontes à resposta)
             val chunks = candidate.optJSONObject("groundingMetadata")
                 ?.optJSONArray("groundingChunks")
-            val fontes = mutableListOf<Pair<String, String>>()
-            if (chunks != null) {
-                for (i in 0 until chunks.length()) {
-                    val web = chunks.getJSONObject(i).optJSONObject("web") ?: continue
-                    val uri = web.optString("uri")
-                    val title = web.optString("title").ifBlank { uri }
-                    if (uri.isNotBlank() && fontes.none { it.second == uri }) fontes.add(title to uri)
-                }
-            }
-            if (fontes.isNotEmpty()) {
-                sb.append("\n\n**Fontes:**")
-                fontes.forEachIndexed { idx, (title, uri) ->
-                    sb.append("\n").append(idx + 1).append(". [").append(title)
-                        .append("](").append(uri).append(")")
-                }
-            }
-            return sb.toString()
+            val grounded = chunks != null && chunks.length() > 0
+            return sb.toString() to grounded
         }
     }
 

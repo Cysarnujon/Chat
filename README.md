@@ -1,1 +1,80 @@
-# Chat
+# Chat — aplicativo Android com suas chaves de API
+
+Aplicativo Android (Kotlin + Jetpack Compose) para conversar com provedores de IA
+usando **suas próprias chaves de API gratuitas**. Visual inspirado no Muse:
+fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no topo,
+caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
+microfone para ditar e botão de enviar que aparece quando você começa a escrever.
+
+## Como baixar e instalar o APK
+
+O APK é compilado automaticamente pelo GitHub Actions a cada push:
+
+1. Abra a aba **Actions** deste repositório no GitHub.
+2. Clique na execução mais recente de **Build APK** (com o ✓ verde).
+3. Role até **Artifacts** e baixe **chat-apk** (é um `.zip` com o `app-debug.apk` dentro).
+4. No celular, abra o `app-debug.apk` e instale. O Android vai pedir permissão
+   para "instalar aplicativos de fontes desconhecidas" — permita para o navegador/
+   gerenciador de arquivos que você usou. É um APK *debug* (para uso pessoal),
+   por isso esse aviso é normal.
+
+> Requer Android 8.0 (API 26) ou mais novo.
+
+## Como usar
+
+1. Abra a barra lateral (botão de **dois traços**, no canto superior esquerdo).
+2. Entre em **Provedores**. Cada provedor já vem arrumado com o link para pegar a
+   chave gratuita. Toque no link, crie a chave no site do provedor, volte e **cole**
+   no campo. Toque em **Salvar** e em **Usar este**.
+3. Na caixa de digitar, escolha o **tipo de agente** (Conversa, Código, Escrita,
+   Análise, Estudos) e o **tipo de modelo** do provedor. Também dá para digitar um
+   modelo personalizado.
+4. Escreva e envie, dite pelo **microfone**, anexe arquivos pelo **+** ou toque no
+   **telefone** para uma chamada de voz (ele ouve, responde falando e ouve de novo).
+
+### Provedores incluídos (chave gratuita)
+
+| Provedor | Onde pegar a chave |
+|---|---|
+| Google Gemini | https://aistudio.google.com/apikey |
+| Groq | https://console.groq.com/keys |
+| OpenRouter | https://openrouter.ai/keys |
+| Cerebras | https://cloud.cerebras.ai/platform/ |
+| Mistral AI | https://console.mistral.ai/api-keys/ |
+| GitHub Models | https://github.com/settings/tokens |
+| Hugging Face | https://huggingface.co/settings/tokens |
+| SambaNova | https://cloud.sambanova.ai/apis |
+| Cloudflare Workers AI | https://dash.cloudflare.com/profile/api-tokens (precisa também do ID da conta) |
+
+Os limites gratuitos mudam com o tempo — confira no site de cada provedor.
+Se um modelo sair do ar, escolha outro ou digite um modelo personalizado.
+
+## Personalização
+
+Na barra lateral, aba **Personalização**:
+
+- **Fontes**: Bricolage Grotesque, Inter, Sora, Space Grotesk, Lora,
+  JetBrains Mono ou a fonte do sistema (downloadable fonts do Google Fonts).
+- **Temas**: preto (padrão) e branco.
+
+As preferências e o histórico de conversas ficam salvos no aparelho.
+
+## Segurança das chaves
+
+- As chaves ficam **criptografadas só neste aparelho**
+  (`EncryptedSharedPreferences`), nunca no código do aplicativo nem neste repositório.
+- Elas só são enviadas, via HTTPS, para o próprio provedor que você escolheu.
+- **Nunca** cole suas chaves em arquivos do repositório, issues ou commits.
+- Se desconfiar que uma chave vazou, revogue-a no site do provedor e crie outra.
+
+## Desenvolvimento
+
+Projeto Android padrão (Gradle Wrapper incluído):
+
+```bash
+./gradlew assembleDebug
+# APK em app/build/outputs/apk/debug/app-debug.apk
+```
+
+Requer JDK 17 e Android SDK 35. O workflow em `.github/workflows/build.yml`
+faz o mesmo no GitHub Actions e publica o APK como artifact **chat-apk**.

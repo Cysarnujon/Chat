@@ -35,14 +35,27 @@ object ChatApi {
 
     private fun buildMessagesJson(
         provider: Provider,
-        agent: AgentType,
+        agent: AgentType?,
         history: List<ChatMessage>
     ): JSONArray {
         val messages = JSONArray()
-        messages.put(JSONObject().put("role", "system").put("content", agent.systemPrompt))
+        // Sem agente selecionado: nenhum prompt de sistema de agente.
+        if (agent != null) {
+            messages.put(JSONObject().put("role", "system").put("content", agent.systemPrompt))
+        }
         for (msg in history) {
             if (msg.role == "error") continue
-            val textParts = StringBuilder(msg.text)
+            val textParts = StringBuilder()
+            if (!msg.quotedText.isNullOrBlank()) {
+                textParts.append("Respondendo a este trecho citado")
+                if (!msg.quotedAuthor.isNullOrBlank()) {
+                    textParts.append(" (de ").append(msg.quotedAuthor).append(")")
+                }
+                textParts.append(":\n> ")
+                    .append(msg.quotedText.replace("\n", "\n> "))
+                    .append("\n\n")
+            }
+            textParts.append(msg.text)
             for (att in msg.attachments) {
                 if (att.textContent != null) {
                     textParts.append("\n\n[Arquivo anexado: ").append(att.name).append("]\n")
@@ -85,7 +98,7 @@ object ChatApi {
         apiKey: String,
         accountId: String?,
         model: String,
-        agent: AgentType,
+        agent: AgentType?,
         history: List<ChatMessage>
     ): Flow<StreamEvent> = callbackFlow {
         val body = JSONObject()

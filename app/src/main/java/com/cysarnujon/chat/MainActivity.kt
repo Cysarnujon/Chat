@@ -157,6 +157,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.cysarnujon.chat.data.AGENTS
+import com.cysarnujon.chat.data.AgentType
+import com.cysarnujon.chat.data.NoteAgents
 import com.cysarnujon.chat.data.Attachment
 import com.cysarnujon.chat.data.ChatMessage
 import com.cysarnujon.chat.data.Conversation
@@ -241,6 +243,9 @@ fun ChatApp() {
     var saveFolderUri by remember { mutableStateOf("") }
     var saveFolderName by remember { mutableStateOf("") }
     var lastNoteSyncErrorAt by remember { mutableStateOf(0L) }
+    // Agentes criados pelo usuário como notas .md na subpasta "Agentes"
+    // da pasta escolhida (convivem com os agentes embutidos).
+    var noteAgents by remember { mutableStateOf<List<AgentType>>(emptyList()) }
     var liveModel by remember { mutableStateOf("gemini-live-1") }
     var liveCall by remember { mutableStateOf<GeminiLiveCall?>(null) }
     var callUsesLive by remember { mutableStateOf(false) }
@@ -263,6 +268,29 @@ fun ChatApp() {
     DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+
+    /** Relê os agentes das notas da pasta (ao abrir o seletor, ligar a pasta etc.). */
+    fun refreshNoteAgents() {
+        if (!saveFolderEnabled || saveFolderUri.isBlank()) {
+            noteAgents = emptyList()
+            return
+        }
+        val uri = saveFolderUri
+        scope.launch {
+            noteAgents = withContext(Dispatchers.IO) { NoteAgents.read(context, uri) }
+        }
+    }
+
+    /** Embutidos + agentes de nota (nome repetido ganha "(nota)" para distinguir). */
+    fun allAgents(): List<AgentType> {
+        val builtinNames = AGENTS.map { it.name.lowercase() }.toSet()
+        val fromNotes = noteAgents.map { agent ->
+            if (agent.name.lowercase() in builtinNames) {
+                agent.copy(name = agent.name + " (nota)")
+            } else agent
+        }
+        return AGENTS + fromNotes
+    }
 
     fun activeConversation(): Conversation? =
         conversations.firstOrNull { it.id == activeConversationId }
@@ -296,7 +324,7 @@ fun ChatApp() {
         val currentModel = modelByProvider[currentProvider.id].orEmpty().let {
             if (it == CUSTOM_MODEL) customModelByProvider[currentProvider.id].orEmpty().trim() else it
         }
-        val currentAgent = AGENTS.firstOrNull { it.id == agentId }?.name.orEmpty()
+        val currentAgent = allAgents().firstOrNull { it.id == agentId }?.name.orEmpty()
         val snapshot = conversations
             .filter { it.messages.isNotEmpty() && !it.noteFileName.isNullOrBlank() }
             .map { conv -> conv.copy(messages = conv.messages.toMutableList()) }
@@ -350,7 +378,7 @@ fun ChatApp() {
     }
 
     val provider: Provider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
-    val agent = AGENTS.firstOrNull { it.id == agentId } // null = sem agente
+    val agent = allAgents().firstOrNull { it.id == agentId } // null = sem agente
     val selectedModel = modelByProvider[provider.id].orEmpty() // vazio = nenhum modelo selecionado
     val effectiveModel = if (selectedModel == CUSTOM_MODEL)
         customModelByProvider[provider.id].orEmpty().trim() else selectedModel
@@ -373,6 +401,7 @@ fun ChatApp() {
         conversations.addAll(conversationsFromJson(prefs.conversationsJson))
         activeConversationId = conversations.firstOrNull()?.id
         loaded = true
+        refreshNoteAgents()
     }
 
     fun addErrorMessage(text: String) {
@@ -885,23 +914,28 @@ fun ChatApp() {
                                 modifier = Modifier.size(29.dp)
                             )
                         }
+                        // Provedor/modelo só aparecem depois que ele selecionar
+                        // um modelo; sem seleção (ex.: logo após instalar),
+                        // não aparece nada no topo.
                         Column(
                             modifier = Modifier.weight(1f),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Text(
-                                text = provider.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = effectiveModel.ifBlank { "escolha um modelo" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (effectiveModel.isNotBlank()) {
+                                Text(
+                                    text = provider.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = effectiveModel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                         IconButton(onClick = {
                             withMicPermission { startCall() }
@@ -1061,6 +1095,8 @@ fun ChatApp() {
                     Composer(
                         input = input,
                         onInputChange = { input = it },
+                        agents = allAgents(),
+                        onAgentSelectorOpen = { refreshNoteAgents() },
                         agentId = agentId,
                         onAgentChange = { id ->
                             agentId = id
@@ -1213,6 +1249,7 @@ fun ChatApp() {
                         scope.launch {
                             store.setSaveFolder(enabled, saveFolderUri, saveFolderName)
                         }
+                        refreshNoteAgents()
                         if (enabled) syncConversationNotes()
                     },
                     onSaveFolderChosen = { uri, name ->
@@ -1221,6 +1258,7 @@ fun ChatApp() {
                         saveFolderEnabled = true
                         scope.launch { store.setSaveFolder(true, uri, name) }
                         toast("Conversas serão salvas em: $name")
+                        refreshNoteAgents()
                         syncConversationNotes()
                     },
                     showSettingsButton = false,
@@ -1971,6 +2009,8 @@ private fun AttachmentChip(att: Attachment, onRemove: () -> Unit) {
 private fun Composer(
     input: String,
     onInputChange: (String) -> Unit,
+    agents: List<AgentType> = AGENTS,
+    onAgentSelectorOpen: () -> Unit = {},
     agentId: String,
     onAgentChange: (String) -> Unit,
     provider: Provider,
@@ -2067,11 +2107,12 @@ private fun Composer(
                 ) {
                     SelectorChip(
                         icon = null,
-                        label = AGENTS.firstOrNull { it.id == agentId }?.name ?: "Agente",
-                        marked = AGENTS.any { it.id == agentId },
-                        options = AGENTS.map { it.id to it.name },
+                        label = agents.firstOrNull { it.id == agentId }?.name ?: "Agente",
+                        marked = agents.any { it.id == agentId },
+                        options = agents.map { it.id to it.name },
                         selectedId = agentId,
                         onSelect = onAgentChange,
+                        onExpand = onAgentSelectorOpen,
                         modifier = Modifier.widthIn(min = 80.dp, max = 104.dp)
                     )
                     SelectorChip(
@@ -2141,7 +2182,8 @@ private fun SelectorChip(
     options: List<Pair<String, String>>,
     selectedId: String,
     onSelect: (String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onExpand: () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -2160,7 +2202,7 @@ private fun SelectorChip(
                     else MaterialTheme.colorScheme.outline,
                     RoundedCornerShape(999.dp)
                 )
-                .clickable { expanded = true }
+                .clickable { onExpand(); expanded = true }
                 .padding(start = 11.dp, end = 7.dp, top = 8.dp, bottom = 8.dp)
         ) {
             if (icon != null) {
@@ -2380,6 +2422,8 @@ private fun SidebarContent(
                         "personalizacao" -> "Personalização"
                         "busca" -> "Busca no histórico"
                         "gemini" -> "Modelos gratuitos do Gemini"
+                        "pasta" -> "Salvar conversas numa pasta"
+                        "atualizacao" -> "Atualização"
                         else -> "Configurações"
                     },
                     style = MaterialTheme.typography.titleMedium
@@ -2470,14 +2514,28 @@ private fun SidebarContent(
                         label = "Modelos gratuitos do Gemini", icon = Icons.Filled.AutoAwesome,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("gemini") }
-                    Spacer(Modifier.height(14.dp))
+                    Spacer(Modifier.height(8.dp))
+                    SidebarTab(
+                        label = "Salvar conversas numa pasta", icon = Icons.Filled.Folder,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("pasta") }
+                    Spacer(Modifier.height(8.dp))
+                    SidebarTab(
+                        label = "Atualização", icon = Icons.Filled.SystemUpdate,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("atualizacao") }
+                }
+
+                "pasta" -> {
                     SaveFolderSection(
                         enabled = saveFolderEnabled,
                         folderName = saveFolderName,
                         onToggle = onSaveFolderToggle,
                         onChosen = onSaveFolderChosen
                     )
-                    Spacer(Modifier.height(14.dp))
+                }
+
+                "atualizacao" -> {
                     UpdateSection()
                 }
 
@@ -2721,7 +2779,10 @@ private fun SaveFolderSection(
                 "(uma por conversa, com resumo, propriedades e tag #conversa-ia), " +
                 "atualizada a cada mensagem — funciona com o cofre do Obsidian ou " +
                 "qualquer pasta, e a IA lê a pasta como contexto. Apagar a conversa " +
-                "no app apaga a nota junto. Desligar só para de salvar; as notas ficam.",
+                "no app apaga a nota junto. Desligar só para de salvar; as notas ficam.\n\n" +
+                "Agentes seus: crie notas .md na subpasta \"Agentes\" dessa pasta — " +
+                "cada nota vira um agente no seletor (o nome do arquivo é o nome " +
+                "do agente e o conteúdo é a instrução que ele segue).",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -2742,10 +2803,40 @@ private fun UpdateSection() {
     val installed = remember { Updater.installedVersion(context) }
     var checking by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
+    var installing by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf(-1f) }
     var available by remember { mutableStateOf<Updater.ReleaseInfo?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     var downloadedApk by remember { mutableStateOf<java.io.File?>(null) }
+
+    // Confere o APK e instala via PackageInstaller; qualquer falha vira
+    // mensagem clara na tela (nunca falha calado).
+    fun inspectAndInstall(apk: java.io.File) {
+        when (val check = Updater.inspectApk(context, apk)) {
+            is Updater.ApkCheck.Problem -> {
+                status = check.message
+                if (check.redownload) downloadedApk = null
+            }
+            Updater.ApkCheck.Ok -> {
+                installing = true
+                status = "Abrindo o instalador do Android..."
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        Updater.install(context, apk) { ok, message ->
+                            scope.launch {
+                                installing = false
+                                status = message
+                                if (!ok) {
+                                    // Mantém o arquivo baixado para tentar de novo
+                                    // sem baixar outra vez (se ele continuar válido).
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -2802,11 +2893,17 @@ private fun UpdateSection() {
                     if (!Updater.canInstall(context)) {
                         status = "Permita instalar aplicativos por este app na tela que vai abrir, " +
                             "depois volte aqui e toque em Baixar e instalar de novo."
-                        Updater.openInstallPermissionSettings(context)
+                        try {
+                            Updater.openInstallPermissionSettings(context)
+                        } catch (e: Exception) {
+                            status = "Não consegui abrir a tela de permissão. Vá em " +
+                                "Configurações do Android > Aplicativos > Chat > " +
+                                "Instalar aplicativos desconhecidos e permita."
+                        }
                     } else {
                         val existing = downloadedApk
                         if (existing != null && existing.exists()) {
-                            Updater.install(context, existing)
+                            inspectAndInstall(existing)
                         } else {
                             downloading = true
                             progress = -1f
@@ -2820,10 +2917,11 @@ private fun UpdateSection() {
                                     }
                                     downloadedApk = apk
                                     downloading = false
-                                    status = "Download concluído. Abrindo o instalador..."
-                                    Updater.install(context, apk)
+                                    status = "Download concluído. Conferindo o arquivo..."
+                                    inspectAndInstall(apk)
                                 } catch (e: Exception) {
                                     downloading = false
+                                    downloadedApk = null
                                     status = e.message
                                         ?: "Não consegui baixar a atualização. Confira sua internet e tente de novo."
                                 }
@@ -2831,9 +2929,14 @@ private fun UpdateSection() {
                         }
                     }
                 },
+                enabled = !installing,
                 modifier = Modifier.fillMaxWidth().height(46.dp)
             ) {
-                Text("Baixar e instalar a versão ${release.version}")
+                Text(
+                    if (installing) "Instalando..."
+                    else if (downloadedApk != null) "Instalar a versão ${release.version}"
+                    else "Baixar e instalar a versão ${release.version}"
+                )
             }
             Spacer(Modifier.height(8.dp))
         }
@@ -2859,7 +2962,7 @@ private fun UpdateSection() {
                     }
                 }
             },
-            enabled = !checking && !downloading,
+            enabled = !checking && !downloading && !installing,
             modifier = Modifier.fillMaxWidth().height(46.dp)
         ) {
             if (checking) {

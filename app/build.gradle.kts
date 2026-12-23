@@ -1,8 +1,33 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+
+// Assinatura consistente (para atualizar por cima sem desinstalar):
+// lê de ~/workspace/tools/chat-signing.properties (fora do repo) ou das
+// variáveis de ambiente usadas no GitHub Actions. Sem nenhum dos dois,
+// o build usa a assinatura padrão e não quebra.
+val signingPropsFile = listOf(
+    System.getenv("HOME")?.let { file("$it/workspace/tools/chat-signing.properties") },
+    file("${System.getProperty("user.home")}/workspace/tools/chat-signing.properties"),
+    file("${rootDir}/../tools/chat-signing.properties")
+).firstOrNull { it != null && it.exists() } ?: file("chat-signing.properties")
+val signingProps = Properties().apply {
+    if (signingPropsFile.exists()) signingPropsFile.inputStream().use { load(it) }
+}
+fun signingValue(envName: String, propName: String): String? =
+    System.getenv(envName)?.takeIf { it.isNotBlank() }
+        ?: signingProps.getProperty(propName)?.takeIf { it.isNotBlank() }
+val chatStoreFile = signingValue("CHAT_KEYSTORE_PATH", "storeFile")
+val chatStorePassword = signingValue("CHAT_KEYSTORE_PASSWORD", "storePassword")
+val chatKeyAlias = signingValue("CHAT_KEY_ALIAS", "keyAlias")
+val chatKeyPassword = signingValue("CHAT_KEY_PASSWORD", "keyPassword")
+val hasChatSigning = chatStoreFile != null && file(chatStoreFile).exists() &&
+    chatStorePassword != null && chatKeyAlias != null && chatKeyPassword != null
+
 
 android {
     namespace = "com.cysarnujon.chat"
@@ -13,12 +38,27 @@ android {
         applicationId = "com.cysarnujon.chat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    signingConfigs {
+        if (hasChatSigning) {
+            create("chat") {
+                storeFile = file(chatStoreFile!!)
+                storePassword = chatStorePassword
+                keyAlias = chatKeyAlias
+                keyPassword = chatKeyPassword
+            }
+        }
     }
 
     buildTypes {
+        debug {
+            if (hasChatSigning) signingConfig = signingConfigs.getByName("chat")
+        }
         release {
+            if (hasChatSigning) signingConfig = signingConfigs.getByName("chat")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

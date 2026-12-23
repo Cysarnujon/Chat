@@ -923,9 +923,7 @@ fun ChatApp() {
                             webSearch = on
                             scope.launch { store.setWebSearch(on) }
                             toast(
-                                if (on && provider.id != "gemini")
-                                    "Busca na internet ligada — por enquanto ela funciona com o Google Gemini."
-                                else if (on) "Busca na internet ligada."
+                                if (on) "Busca na internet ligada — vale para qualquer provedor e modelo."
                                 else "Busca na internet desligada."
                             )
                         },
@@ -1744,7 +1742,7 @@ private fun Composer(
                         options = AGENTS.map { it.id to it.name },
                         selectedId = agentId,
                         onSelect = onAgentChange,
-                        modifier = Modifier.widthIn(min = 74.dp, max = 112.dp)
+                        modifier = Modifier.widthIn(min = 74.dp, max = 96.dp)
                     )
                     // Seletor de modelo (do lado do agente). Ocupa o espaço
                     // que sobra para o escrito "Modelo" nunca sumir.
@@ -1761,8 +1759,17 @@ private fun Composer(
                             (CUSTOM_MODEL to "Modelo personalizado..."),
                         selectedId = selectedModel,
                         onSelect = onModelChange,
-                        modifier = Modifier.weight(1f).widthIn(min = 104.dp)
+                        modifier = Modifier.weight(1f).widthIn(min = 130.dp)
                     )
+                }
+                // Segunda linha de controles: Web à esquerda, microfone e
+                // enviar à direita. Numa linha só, em celular estreito
+                // (~360dp), o seletor de modelo colapsava sem texto.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp)
+                ) {
                     // Busca na internet (liga/desliga)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1800,6 +1807,7 @@ private fun Composer(
                             softWrap = false
                         )
                     }
+                    Spacer(Modifier.weight(1f))
                     IconButton(
                         onClick = onMic,
                         modifier = if (dictating)
@@ -1872,6 +1880,7 @@ private fun SelectorChip(
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
+                .fillMaxWidth()
                 .clip(RoundedCornerShape(999.dp))
                 .background(
                     if (marked) MaterialTheme.colorScheme.primary

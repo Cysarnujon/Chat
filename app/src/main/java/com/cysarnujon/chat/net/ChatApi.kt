@@ -40,7 +40,8 @@ object ChatApi {
         agent: AgentType?,
         folderContext: String = "",
         webContext: String = "",
-        memoryText: String = ""
+        memoryText: String = "",
+        brainText: String = ""
     ): String {
         val hoje = java.text.SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", java.util.Locale("pt", "BR"))
             .format(java.util.Date())
@@ -55,6 +56,7 @@ object ChatApi {
             sb.append("\n\nMemória que o usuário pediu para você sempre lembrar:\n")
                 .append(memoryText.trim())
         }
+        if (brainText.isNotBlank()) sb.append("\n\n").append(brainText.trim())
         if (agent != null) sb.append("\n\n").append(agent.systemPrompt)
         if (folderContext.isNotBlank()) {
             sb.append("\n\nPastas de trabalho anexadas pelo usuário (material lido das pastas; ")
@@ -71,12 +73,13 @@ object ChatApi {
         history: List<ChatMessage>,
         folderContext: String = "",
         webContext: String = "",
-        memoryText: String = ""
+        memoryText: String = "",
+        brainText: String = ""
     ): JSONArray {
         val messages = JSONArray()
         messages.put(
             JSONObject().put("role", "system")
-                .put("content", systemInstruction(provider, model, agent, folderContext, webContext, memoryText))
+                .put("content", systemInstruction(provider, model, agent, folderContext, webContext, memoryText, brainText))
         )
         for (msg in history) {
             if (msg.role == "error") continue
@@ -138,7 +141,8 @@ object ChatApi {
         webSearch: Boolean = false,
         folderContext: String = "",
         temperature: Float = 0.7f,
-        memoryText: String = ""
+        memoryText: String = "",
+        brainText: String = ""
     ): Flow<StreamEvent> = callbackFlow {
         // Busca na internet vale para TODOS os provedores/modelos.
         // Gemini: primeiro tenta o grounding nativo (googleSearch); se ele
@@ -150,7 +154,7 @@ object ChatApi {
         if (webSearch) {
             if (provider.id == "gemini") {
                 val grounded = try {
-                    geminiSearchChat(apiKey, model, agent, history, folderContext, temperature, memoryText)
+                    geminiSearchChat(apiKey, model, agent, history, folderContext, temperature, memoryText, brainText)
                 } catch (_: Exception) {
                     null
                 }
@@ -181,7 +185,7 @@ object ChatApi {
         }
         val body = JSONObject()
             .put("model", model)
-            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext, memoryText))
+            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext, memoryText, brainText))
             .put("temperature", temperature.toDouble().coerceIn(0.0, 2.0))
             .put("stream", true)
             .toString()
@@ -344,7 +348,8 @@ object ChatApi {
         history: List<ChatMessage>,
         folderContext: String,
         temperature: Float = 0.7f,
-        memoryText: String = ""
+        memoryText: String = "",
+        brainText: String = ""
     ): Pair<String, Boolean> {
         val contents = JSONArray()
         for (msg in history) {
@@ -386,7 +391,7 @@ object ChatApi {
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put(
                 "parts", JSONArray().put(JSONObject().put(
-                    "text", systemInstruction(provider, model, agent, folderContext, memoryText = memoryText) +
+                    "text", systemInstruction(provider, model, agent, folderContext, memoryText = memoryText, brainText = brainText) +
                         "\nPesquise na internet quando a pergunta envolver fatos atuais ou recentes. " +
                         "Não crie lista nem bloco de \"Fontes:\" no fim da resposta, " +
                         "a não ser que o usuário peça as fontes explicitamente."

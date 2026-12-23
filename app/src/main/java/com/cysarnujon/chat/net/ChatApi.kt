@@ -34,7 +34,13 @@ object ChatApi {
         .build()
 
     /** Instrução de sistema sempre enviada: data atual + modelo/provedor em uso (+ agente). */
-    fun systemInstruction(provider: Provider, model: String, agent: AgentType?, folderContext: String = ""): String {
+    fun systemInstruction(
+        provider: Provider,
+        model: String,
+        agent: AgentType?,
+        folderContext: String = "",
+        webContext: String = ""
+    ): String {
         val hoje = java.text.SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", java.util.Locale("pt", "BR"))
             .format(java.util.Date())
         val sb = StringBuilder()
@@ -43,6 +49,7 @@ object ChatApi {
             .append(", modelo ").append(model).append(". ")
         sb.append("Seu conhecimento de treinamento pode estar desatualizado em relação a esta data; ")
         sb.append("não trate informações antigas como atuais e, se não tiver certeza de algo recente, diga isso.")
+        if (webContext.isNotBlank()) sb.append("\n\n").append(webContext)
         if (agent != null) sb.append("\n\n").append(agent.systemPrompt)
         if (folderContext.isNotBlank()) {
             sb.append("\n\nPastas de trabalho anexadas pelo usuário (material lido das pastas; ")
@@ -57,12 +64,13 @@ object ChatApi {
         model: String,
         agent: AgentType?,
         history: List<ChatMessage>,
-        folderContext: String = ""
+        folderContext: String = "",
+        webContext: String = ""
     ): JSONArray {
         val messages = JSONArray()
         messages.put(
             JSONObject().put("role", "system")
-                .put("content", systemInstruction(provider, model, agent, folderContext))
+                .put("content", systemInstruction(provider, model, agent, folderContext, webContext))
         )
         for (msg in history) {
             if (msg.role == "error") continue
@@ -124,22 +132,47 @@ object ChatApi {
         webSearch: Boolean = false,
         folderContext: String = ""
     ): Flow<StreamEvent> = callbackFlow {
-        // Busca na internet: Gemini usa o endpoint nativo generateContent
-        // com a ferramenta googleSearch (grounding), que devolve as fontes.
-        if (webSearch && provider.id == "gemini") {
-            try {
-                val text = geminiSearchChat(apiKey, model, agent, history, folderContext)
-                trySend(StreamEvent.Delta(text))
-                trySend(StreamEvent.Done(text))
-            } catch (e: Exception) {
-                trySend(StreamEvent.Error(e.message ?: "Não consegui pesquisar na internet com o Gemini."))
+        // Busca na internet vale para TODOS os provedores/modelos.
+        // Gemini: primeiro tenta o grounding nativo (googleSearch); se ele
+        // falhar ou voltar sem fontes, cai para a busca do próprio app.
+        // Qualquer outro provedor: o app pesquisa antes (DuckDuckGo/Bing,
+        // sem chave) e entrega os resultados ao modelo como contexto.
+        var webContext = ""
+        var sourcesSuffix = ""
+        if (webSearch) {
+            if (provider.id == "gemini") {
+                val grounded = try {
+                    geminiSearchChat(apiKey, model, agent, history, folderContext)
+                } catch (_: Exception) {
+                    null
+                }
+                if (grounded != null && grounded.contains("**Fontes:**")) {
+                    trySend(StreamEvent.Delta(grounded))
+                    trySend(StreamEvent.Done(grounded))
+                    close()
+                    return@callbackFlow
+                }
+                // Sem fontes/falhou: segue para a busca do app abaixo.
             }
-            close()
-            return@callbackFlow
+            val query = buildSearchQuery(history)
+            try {
+                val results = WebSearch.search(query)
+                webContext = webResultsContext(query, results)
+                sourcesSuffix = sourcesSuffix(results)
+            } catch (e: Exception) {
+                // Nunca ignorar em silêncio: avisa o modelo e o usuário.
+                val aviso = e.message ?: "Não consegui pesquisar na internet agora."
+                webContext = "O usuário ligou a busca na internet, mas a pesquisa " +
+                    "falhou agora ($aviso). Responda com o que você sabe, deixando " +
+                    "claro logo no começo que a busca falhou e que a informação " +
+                    "pode estar desatualizada."
+                sourcesSuffix = "\n\n⚠️ Busca na internet ligada, mas a pesquisa " +
+                    "falhou agora: $aviso A resposta acima pode estar desatualizada."
+            }
         }
         val body = JSONObject()
             .put("model", model)
-            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext))
+            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext))
             .put("stream", true)
             .toString()
 
@@ -203,11 +236,15 @@ object ChatApi {
                                 )
                             )
                         } else {
-                            trySend(StreamEvent.Done(full.toString()))
+                            if (sourcesSuffix.isNotEmpty()) trySend(StreamEvent.Delta(sourcesSuffix))
+                            trySend(StreamEvent.Done(full.toString() + sourcesSuffix))
                         }
                     } catch (e: Exception) {
                         if (!call.isCanceled()) {
-                            if (full.isNotEmpty()) trySend(StreamEvent.Done(full.toString()))
+                            if (full.isNotEmpty()) {
+                                if (sourcesSuffix.isNotEmpty()) trySend(StreamEvent.Delta(sourcesSuffix))
+                                trySend(StreamEvent.Done(full.toString() + sourcesSuffix))
+                            }
                             else trySend(
                                 StreamEvent.Error(
                                     "A resposta do ${provider.name} foi interrompida. Tente de novo."
@@ -222,6 +259,58 @@ object ChatApi {
 
         awaitClose { call.cancel() }
     }.flowOn(Dispatchers.IO)
+
+    /** Consulta de busca a partir da última mensagem do usuário. */
+    private fun buildSearchQuery(history: List<ChatMessage>): String {
+        val userMsgs = history.filter { it.role == "user" && it.text.isNotBlank() }
+        var query = userMsgs.lastOrNull()?.text?.trim().orEmpty()
+        // Pergunta curta/genérica ("e ele?", "quais são?"): junta contexto mínimo.
+        if (query.length < 20 && userMsgs.size >= 2) {
+            val prev = userMsgs[userMsgs.size - 2].text.trim().take(120)
+            if (prev.isNotBlank()) query = "$prev $query"
+        }
+        query = query.replace(Regex("\\s+"), " ").take(200)
+        // Pedido de coisa recente sem ano: ancora no ano atual.
+        val recent = Regex(
+            "(?i)últim|ultim|recente|hoje|atual|agora|novo|nova|lançamento|lancamento"
+        ).containsMatchIn(query)
+        val hasYear = Regex("(19|20)\\d{2}").containsMatchIn(query)
+        if (recent && !hasYear) {
+            query += " " + java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+        }
+        return query.ifBlank { "notícias de hoje" }
+    }
+
+    /** Resultados da busca como contexto + instrução explícita para o modelo. */
+    private fun webResultsContext(query: String, results: List<WebResult>): String {
+        val sb = StringBuilder()
+        sb.append("O usuário ligou a busca na internet e o aplicativo acabou de ")
+            .append("pesquisar na web por \"").append(query).append("\". ")
+            .append("Use os resultados atuais abaixo para responder. ")
+            .append("NÃO diga que você não tem acesso à internet nem que seu ")
+            .append("conhecimento vai só até certa data: os resultados abaixo são ")
+            .append("a sua fonte atual. Cite as fontes pelo número, ex. [1], [2]. ")
+            .append("Se os resultados não responderem à pergunta, diga isso com base neles.\n\n")
+            .append("Resultados da busca:\n")
+        results.forEachIndexed { i, r ->
+            sb.append("[").append(i + 1).append("] ").append(r.title).append("\n")
+                .append(r.url).append("\n")
+            if (r.snippet.isNotBlank()) sb.append(r.snippet.take(400)).append("\n")
+            sb.append("\n")
+        }
+        return sb.toString().trim()
+    }
+
+    /** Lista de fontes com links, anexada sempre ao fim da resposta. */
+    private fun sourcesSuffix(results: List<WebResult>): String {
+        val sb = StringBuilder("\n\n**Fontes:**")
+        results.forEachIndexed { i, r ->
+            val title = r.title.replace("[", "(").replace("]", ")").ifBlank { r.url }
+            sb.append("\n").append(i + 1).append(". [").append(title)
+                .append("](").append(r.url).append(")")
+        }
+        return sb.toString()
+    }
 
     private fun parseDelta(data: String): String {
         return try {

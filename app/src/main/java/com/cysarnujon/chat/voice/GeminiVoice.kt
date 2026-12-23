@@ -7,11 +7,13 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.util.Base64
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -138,6 +140,20 @@ class WavRecorder {
  * BidiGenerateContent). Envia PCM 16 kHz do microfone e toca o PCM
  * 24 kHz que o modelo devolve. Transcrições de entrada/saída vêm em
  * serverContent.inputTranscription / outputTranscription.
+ *
+ * Correções da v2.1 (tela presa em "Conectando..." em todos os modelos):
+ * - O servidor manda as mensagens JSON também em frames BINÁRIOS do
+ *   WebSocket (no navegador chegam como Blob). Antes só o onMessage de
+ *   texto era tratado, então o setupComplete era ignorado e a tela nunca
+ *   saía do "Conectando".
+ * - Quando o servidor recusa o setup (modelo pago com chave gratuita,
+ *   voz/modelo inválido etc.) ele manda um frame de fechamento. Sem
+ *   tratar onClosing, o OkHttp nunca chamava onClosed/onFailure e a
+ *   tela ficava "conectando" para sempre, sem mostrar o motivo.
+ * - Timeout de conexão/setup: se o Gemini não confirmar em 20 s, a
+ *   chamada falha com diagnóstico visível em vez de travar.
+ * - Erros mostram código/motivo do servidor (sem a chave) para o
+ *   próximo teste dizer exatamente o que houve.
  */
 class GeminiLiveCall(
     private val apiKey: String,
@@ -156,65 +172,172 @@ class GeminiLiveCall(
     private var webSocket: WebSocket? = null
     private val player = PcmPlayer(24000)
     private val running = AtomicBoolean(false)
+    private val failed = AtomicBoolean(false)
     @Volatile private var setupDone = false
     private var recordThread: Thread? = null
+    private var timeoutThread: Thread? = null
+
+    private val cleanModel = model.trim().ifBlank { "gemini-4-live" }
+    private val cleanVoice = voiceName.trim().ifBlank { "Kore" }
+
+    /** Tira a chave de qualquer texto de erro e limita o tamanho. */
+    private fun sanitize(text: String?): String =
+        (text ?: "").replace(apiKey.trim(), "***").trim().take(400)
+
+    /** Falha uma única vez, fecha o socket e avisa com diagnóstico. */
+    private fun fail(message: String) {
+        if (!running.get() || !failed.compareAndSet(false, true)) return
+        running.set(false)
+        setupDone = false
+        try { webSocket?.close(1000, "erro na chamada") } catch (_: Exception) {}
+        player.stop()
+        onError(message)
+    }
 
     fun start() {
         running.set(true)
-        onStatus("Conectando na voz ao vivo do Gemini ($model)...")
-        val request = Request.Builder()
-            .url(
-                "wss://generativelanguage.googleapis.com/ws/" +
-                    "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent" +
-                    "?key=$apiKey"
+        failed.set(false)
+        setupDone = false
+        onStatus("Conectando na voz ao vivo do Gemini ($cleanModel)...")
+        val url = HttpUrl.Builder()
+            .scheme("https")
+            .host("generativelanguage.googleapis.com")
+            .addPathSegments(
+                "ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
             )
+            .addQueryParameter("key", apiKey.trim())
             .build()
+        val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                onStatus("Conectado. Aguardando o Gemini aceitar a chamada ($cleanModel, voz $cleanVoice)...")
+                val generationConfig = JSONObject()
+                    .put("responseModalities", JSONArray().put("AUDIO"))
+                    .put("speechConfig", JSONObject()
+                        .put("voiceConfig", JSONObject().put(
+                            "prebuiltVoiceConfig", JSONObject().put("voiceName", cleanVoice)
+                        ))
+                        .put("languageCode", "pt-BR"))
+                if (cleanModel.contains("translate")) {
+                    // O modelo de tradução exige o idioma de destino no setup.
+                    generationConfig.put("translationConfig", JSONObject()
+                        .put("targetLanguageCode", "pt-BR")
+                        .put("echoTargetLanguage", true))
+                }
                 val setup = JSONObject().put("setup", JSONObject()
-                    .put("model", "models/$model")
-                    .put("generationConfig", JSONObject()
-                        .put("responseModalities", JSONArray().put("AUDIO"))
-                        .put("speechConfig", JSONObject()
-                            .put("voiceConfig", JSONObject().put(
-                                "prebuiltVoiceConfig", JSONObject().put("voiceName", voiceName)
-                            ))
-                            .put("languageCode", "pt-BR")))
+                    .put("model", "models/$cleanModel")
+                    .put("generationConfig", generationConfig)
                     .put("systemInstruction", JSONObject().put(
                         "parts", JSONArray().put(JSONObject().put("text", systemInstruction))
                     ))
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
                 )
-                ws.send(setup.toString())
+                if (!ws.send(setup.toString())) {
+                    fail(
+                        "Não consegui enviar a configuração da chamada ao Gemini " +
+                            "(modelo $cleanModel, voz $cleanVoice). Toque em Tentar de novo."
+                    )
+                }
             }
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                try { handleMessage(JSONObject(text)) } catch (_: Exception) {}
-            }
+            override fun onMessage(ws: WebSocket, text: String) = parseMessage(text)
+
+            // O Gemini também manda o JSON em frames binários; sem isto o
+            // setupComplete era ignorado e a tela ficava em "Conectando".
+            override fun onMessage(ws: WebSocket, bytes: ByteString) =
+                parseMessage(bytes.utf8())
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (running.get()) {
-                    onError(
-                        "A voz ao vivo do Gemini falhou (${t.message ?: "erro de conexão"}). " +
-                            "Vou continuar na chamada comum."
+                val http = response?.let { "HTTP ${it.code}" }
+                val body = try {
+                    response?.body?.string()?.let { sanitize(it) }?.takeIf { it.isNotBlank() }
+                } catch (_: Exception) { null }
+                val detail = listOfNotNull(http, body, sanitize(t.message).takeIf { it.isNotBlank() })
+                    .joinToString(" — ")
+                fail(
+                    "A voz ao vivo do Gemini falhou ao conectar (modelo $cleanModel)." +
+                        if (detail.isNotBlank()) "\nDetalhe: $detail" else ""
+                )
+            }
+
+            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                // Recusa do servidor (setup/modelo/voz/chave) chega aqui.
+                // Sem responder ao fechamento, nada mais era chamado.
+                try { ws.close(1000, null) } catch (_: Exception) {}
+                if (code != 1000) {
+                    val etapa = if (setupDone) "durante a chamada" else "antes de conectar"
+                    val motivo = sanitize(reason).takeIf { it.isNotBlank() }
+                    fail(
+                        "O Gemini encerrou a voz ao vivo $etapa (modelo $cleanModel, voz $cleanVoice)." +
+                            "\nDetalhe: código $code" + (motivo?.let { " — $it" } ?: "") +
+                            "\nSe a chave for gratuita, tente o modelo gemini-4-live."
                     )
                 }
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (running.get() && code != 1000) {
-                    onError("A voz ao vivo do Gemini encerrou (código $code). Vou continuar na chamada comum.")
+                if (code != 1000) {
+                    val etapa = if (setupDone) "durante a chamada" else "antes de conectar"
+                    val motivo = sanitize(reason).takeIf { it.isNotBlank() }
+                    fail(
+                        "O Gemini encerrou a voz ao vivo $etapa (modelo $cleanModel, voz $cleanVoice)." +
+                            "\nDetalhe: código $code" + (motivo?.let { " — $it" } ?: "") +
+                            "\nSe a chave for gratuita, tente o modelo gemini-4-live."
+                    )
                 }
             }
         })
+        // Nunca ficar "conectando" para sempre: sem setupComplete em 20 s, falha.
+        timeoutThread = Thread {
+            try { Thread.sleep(20_000) } catch (_: InterruptedException) { return@Thread }
+            if (running.get() && !setupDone) {
+                fail(
+                    "O Gemini não confirmou a chamada em 20 segundos " +
+                        "(modelo $cleanModel, voz $cleanVoice).\n" +
+                        "Confira a chave do Gemini e a internet, ou troque o modelo " +
+                        "aqui embaixo e toque em Tentar de novo."
+                )
+            }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun parseMessage(text: String) {
+        try {
+            handleMessage(JSONObject(text))
+        } catch (e: Exception) {
+            if (!setupDone) {
+                fail(
+                    "O Gemini respondeu algo inesperado ao conectar (modelo $cleanModel)." +
+                        "\nDetalhe: ${sanitize(e.message)} — ${sanitize(text).take(200)}"
+                )
+            }
+        }
     }
 
     private fun handleMessage(obj: JSONObject) {
+        obj.optJSONObject("error")?.let { error ->
+            val code = error.opt("code")?.toString().orEmpty()
+            val status = error.optString("status")
+            val message = sanitize(error.optString("message"))
+            fail(
+                "O Gemini recusou a voz ao vivo (modelo $cleanModel, voz $cleanVoice)." +
+                    "\nDetalhe: " + listOf(code, status, message)
+                        .filter { it.isNotBlank() }.joinToString(" — ")
+            )
+            return
+        }
         if (obj.has("setupComplete")) {
             setupDone = true
             onStatus("Ouvindo... pode falar (voz ao vivo do Gemini)")
             startMicrophone()
+            return
+        }
+        obj.optJSONObject("goAway")?.let {
+            fail(
+                "O Gemini pediu para encerrar esta sessão de voz ao vivo " +
+                    "(modelo $cleanModel). Toque em Tentar de novo para reconectar."
+            )
             return
         }
         val server = obj.optJSONObject("serverContent") ?: return
@@ -263,11 +386,20 @@ class GeminiLiveCall(
                                 .put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
                                 .put("mimeType", "audio/pcm;rate=16000")
                         ))
-                        webSocket?.send(msg.toString())
+                        if (webSocket?.send(msg.toString()) != true) {
+                            fail(
+                                "A conexão com o Gemini caiu durante a chamada " +
+                                    "(modelo $cleanModel). Toque em Tentar de novo."
+                            )
+                            break
+                        }
                     }
                 }
             } catch (e: Exception) {
-                if (running.get()) onError("Não consegui usar o microfone na voz ao vivo. Vou continuar na chamada comum.")
+                fail(
+                    "Não consegui usar o microfone na voz ao vivo." +
+                        "\nDetalhe: ${sanitize(e.message)}"
+                )
             } finally {
                 try { record.stop() } catch (_: Exception) {}
                 record.release()
@@ -278,6 +410,8 @@ class GeminiLiveCall(
     fun stop() {
         running.set(false)
         setupDone = false
+        try { timeoutThread?.interrupt() } catch (_: Exception) {}
+        timeoutThread = null
         try { webSocket?.close(1000, "fim da chamada") } catch (_: Exception) {}
         webSocket = null
         player.stop()

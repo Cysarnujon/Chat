@@ -135,8 +135,11 @@ val FONTS: List<FontOption> = listOf(
 )
 
 /** Modelos gratuitos do Gemini além do chat de texto (v1.2). */
+// Só modelos que funcionam no endpoint BidiGenerateContent usado pelo app.
+// gemini-live-duplex-1 ficou de fora: ele só existe na Live Interactions API.
+// gemini-4-live primeiro: é o que aceita chave gratuita; gemini-live-1 é pago.
 val GEMINI_LIVE_MODELS = listOf(
-    "gemini-live-1", "gemini-live-duplex-1", "gemini-4-live",
+    "gemini-4-live", "gemini-live-1",
     "gemini-3.8-live", "gemini-4-live-translate"
 )
 val GEMINI_TTS_MODELS = listOf("gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts")

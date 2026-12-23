@@ -371,7 +371,7 @@ fun ChatApp() {
     // Agentes criados pelo usuário como notas .md na subpasta "Agentes"
     // da pasta escolhida (convivem com os agentes embutidos).
     var noteAgents by remember { mutableStateOf<List<AgentType>>(emptyList()) }
-    var liveModel by remember { mutableStateOf("gemini-live-1") }
+    var liveModel by remember { mutableStateOf("gemini-4-live") }
     var liveCall by remember { mutableStateOf<GeminiLiveCall?>(null) }
     var callUsesLive by remember { mutableStateOf(false) }
     var saveToFolderMsg by remember { mutableStateOf<ChatMessage?>(null) }
@@ -435,6 +435,8 @@ fun ChatApp() {
     var callStatus by remember { mutableStateOf("") }
     var callTranscript by remember { mutableStateOf("") }
     var callListening by remember { mutableStateOf(false) }
+    // Erro da voz ao vivo mostrado na própria tela da chamada (com diagnóstico).
+    var liveError by remember { mutableStateOf<String?>(null) }
     val speaker = remember { VoiceSpeaker(context) }
     DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
 
@@ -1268,6 +1270,7 @@ fun ChatApp() {
     fun startCall() {
         callActive = true
         callTranscript = ""
+        liveError = null
         val geminiKey = store.getKey("gemini")
         if (!geminiKey.isNullOrBlank()) {
             // Voz ao vivo do Gemini (Live API).
@@ -1286,11 +1289,12 @@ fun ChatApp() {
                 onError = { msg ->
                     scope.launch {
                         if (!callActive) return@launch
-                        // Cai para a chamada comum (ouvir -> responder -> falar).
-                        liveCall?.stop(); liveCall = null; callUsesLive = false
-                        callStatus = msg
-                        kotlinx.coroutines.delay(1200)
-                        if (callActive) startListeningInCall(force = true)
+                        // Fica na tela da chamada mostrando o erro/diagnóstico,
+                        // com Tentar de novo e Usar chamada comum (v2.1).
+                        liveCall?.stop(); liveCall = null
+                        callListening = false
+                        callStatus = "Não consegui conectar na voz ao vivo."
+                        liveError = msg
                     }
                 }
             )
@@ -1305,6 +1309,7 @@ fun ChatApp() {
 
     fun endCall() {
         callActive = false
+        liveError = null
         liveCall?.stop()
         liveCall = null
         callUsesLive = false
@@ -1456,7 +1461,7 @@ fun ChatApp() {
             fontId = prefs.optString("fontId", fontId)
             themeName = prefs.optString("theme", themeName)
             webSearch = prefs.optBoolean("webSearch", webSearch)
-            liveModel = prefs.optString("liveModel", liveModel)
+            liveModel = prefs.optString("liveModel", liveModel).takeIf { it.isNotBlank() && it != "gemini-live-duplex-1" } ?: "gemini-4-live"
             fontScale = prefs.optDouble("fontScale", fontScale.toDouble()).toFloat()
             memoryText = prefs.optString("memoryText", memoryText)
             quickPrompts = promptsFromJson(prefs.optString("promptsJson", ""))
@@ -2618,8 +2623,23 @@ fun ChatApp() {
                     scope.launch { store.setLiveModel(model) }
                     // Reinicia a chamada já com o modelo escolhido.
                     liveCall?.stop(); liveCall = null
+                    liveError = null
                     callActive = false
                     startCall()
+                },
+                liveError = liveError,
+                onRetryLive = {
+                    liveCall?.stop(); liveCall = null
+                    liveError = null
+                    callActive = false
+                    startCall()
+                },
+                onUseCommonCall = {
+                    liveCall?.stop(); liveCall = null
+                    liveError = null
+                    callUsesLive = false
+                    callStatus = "Ouvindo... pode falar"
+                    startListeningInCall(force = true)
                 },
                 onEnd = { endCall() }
             )
@@ -4187,6 +4207,9 @@ private fun CallOverlay(
     listening: Boolean,
     liveModel: String? = null,
     onLiveModelChange: ((String) -> Unit)? = null,
+    liveError: String? = null,
+    onRetryLive: (() -> Unit)? = null,
+    onUseCommonCall: (() -> Unit)? = null,
     onEnd: () -> Unit
 ) {
     Surface(
@@ -4232,6 +4255,23 @@ private fun CallOverlay(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.heightIn(min = 52.dp)
             )
+            if (liveError != null) {
+                Text(
+                    liveError,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center
+                )
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (onRetryLive != null) {
+                        Button(onClick = onRetryLive) { Text("Tentar de novo") }
+                    }
+                    if (onUseCommonCall != null) {
+                        OutlinedButton(onClick = onUseCommonCall) { Text("Usar chamada comum") }
+                    }
+                }
+            }
             if (liveModel != null && onLiveModelChange != null) {
                 Spacer(Modifier.height(18.dp))
                 Text(

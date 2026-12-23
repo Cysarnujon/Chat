@@ -33,16 +33,37 @@ object ChatApi {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /** Instrução de sistema sempre enviada: data atual + modelo/provedor em uso (+ agente). */
+    fun systemInstruction(provider: Provider, model: String, agent: AgentType?, folderContext: String = ""): String {
+        val hoje = java.text.SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", java.util.Locale("pt", "BR"))
+            .format(java.util.Date())
+        val sb = StringBuilder()
+        sb.append("Data atual: ").append(hoje).append(". ")
+        sb.append("Você está respondendo pelo provedor ").append(provider.name)
+            .append(", modelo ").append(model).append(". ")
+        sb.append("Seu conhecimento de treinamento pode estar desatualizado em relação a esta data; ")
+        sb.append("não trate informações antigas como atuais e, se não tiver certeza de algo recente, diga isso.")
+        if (agent != null) sb.append("\n\n").append(agent.systemPrompt)
+        if (folderContext.isNotBlank()) {
+            sb.append("\n\nPastas de trabalho anexadas pelo usuário (material lido das pastas; ")
+                .append("use como referência e cite o nome do arquivo quando usar):\n")
+                .append(folderContext)
+        }
+        return sb.toString()
+    }
+
     private fun buildMessagesJson(
         provider: Provider,
+        model: String,
         agent: AgentType?,
-        history: List<ChatMessage>
+        history: List<ChatMessage>,
+        folderContext: String = ""
     ): JSONArray {
         val messages = JSONArray()
-        // Sem agente selecionado: nenhum prompt de sistema de agente.
-        if (agent != null) {
-            messages.put(JSONObject().put("role", "system").put("content", agent.systemPrompt))
-        }
+        messages.put(
+            JSONObject().put("role", "system")
+                .put("content", systemInstruction(provider, model, agent, folderContext))
+        )
         for (msg in history) {
             if (msg.role == "error") continue
             val textParts = StringBuilder()
@@ -99,11 +120,26 @@ object ChatApi {
         accountId: String?,
         model: String,
         agent: AgentType?,
-        history: List<ChatMessage>
+        history: List<ChatMessage>,
+        webSearch: Boolean = false,
+        folderContext: String = ""
     ): Flow<StreamEvent> = callbackFlow {
+        // Busca na internet: Gemini usa o endpoint nativo generateContent
+        // com a ferramenta googleSearch (grounding), que devolve as fontes.
+        if (webSearch && provider.id == "gemini") {
+            try {
+                val text = geminiSearchChat(apiKey, model, agent, history, folderContext)
+                trySend(StreamEvent.Delta(text))
+                trySend(StreamEvent.Done(text))
+            } catch (e: Exception) {
+                trySend(StreamEvent.Error(e.message ?: "Não consegui pesquisar na internet com o Gemini."))
+            }
+            close()
+            return@callbackFlow
+        }
         val body = JSONObject()
             .put("model", model)
-            .put("messages", buildMessagesJson(provider, agent, history))
+            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext))
             .put("stream", true)
             .toString()
 
@@ -201,6 +237,110 @@ object ChatApi {
             message?.optString("content").orEmpty()
         } catch (_: Exception) {
             ""
+        }
+    }
+
+    /**
+     * Chat do Gemini com busca no Google (grounding) pelo endpoint nativo
+     * generateContent + tools:[{googleSearch:{}}]. Devolve o texto com a
+     * lista de fontes (groundingChunks) no fim. Sem streaming.
+     */
+    private fun geminiSearchChat(
+        apiKey: String,
+        model: String,
+        agent: AgentType?,
+        history: List<ChatMessage>,
+        folderContext: String
+    ): String {
+        val contents = JSONArray()
+        for (msg in history) {
+            if (msg.role == "error") continue
+            val parts = JSONArray()
+            val text = StringBuilder()
+            if (!msg.quotedText.isNullOrBlank()) {
+                text.append("Respondendo a este trecho citado")
+                if (!msg.quotedAuthor.isNullOrBlank()) text.append(" (de ").append(msg.quotedAuthor).append(")")
+                text.append(":\n> ").append(msg.quotedText.replace("\n", "\n> ")).append("\n\n")
+            }
+            text.append(msg.text)
+            for (att in msg.attachments) {
+                if (att.textContent != null) {
+                    text.append("\n\n[Arquivo anexado: ").append(att.name).append("]\n")
+                        .append(att.textContent.take(30_000))
+                }
+            }
+            if (text.isNotBlank()) parts.put(JSONObject().put("text", text.toString()))
+            for (img in msg.attachments.filter { it.isImage }) {
+                val b64 = img.dataUrl!!.substringAfter("base64,", "")
+                if (b64.isNotBlank()) {
+                    parts.put(
+                        JSONObject().put(
+                            "inlineData",
+                            JSONObject().put("mimeType", img.mimeType).put("data", b64)
+                        )
+                    )
+                }
+            }
+            if (parts.length() == 0) continue
+            contents.put(
+                JSONObject()
+                    .put("role", if (msg.role == "assistant") "model" else "user")
+                    .put("parts", parts)
+            )
+        }
+        val provider = com.cysarnujon.chat.data.PROVIDERS.first { it.id == "gemini" }
+        val body = JSONObject()
+            .put("systemInstruction", JSONObject().put(
+                "parts", JSONArray().put(JSONObject().put(
+                    "text", systemInstruction(provider, model, agent, folderContext) +
+                        "\nPesquise na internet quando a pergunta envolver fatos atuais ou recentes."
+                ))
+            ))
+            .put("contents", contents)
+            .put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
+            .toString()
+        val request = Request.Builder()
+            .url("https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent")
+            .header("x-goog-api-key", apiKey)
+            .header("Content-Type", "application/json")
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(request).execute().use { resp ->
+            val respBody = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw IOException(friendlyError(provider, resp.code, respBody))
+            }
+            val obj = JSONObject(respBody)
+            val candidate = obj.optJSONArray("candidates")?.optJSONObject(0)
+                ?: throw IOException("O Gemini não devolveu resposta na busca. Tente de novo.")
+            val parts = candidate.optJSONObject("content")?.optJSONArray("parts")
+            val sb = StringBuilder()
+            if (parts != null) {
+                for (i in 0 until parts.length()) {
+                    sb.append(parts.getJSONObject(i).optString("text"))
+                }
+            }
+            if (sb.isBlank()) throw IOException("O Gemini não devolveu texto na busca. Tente outro modelo.")
+            // Fontes da busca (groundingChunks[].web)
+            val chunks = candidate.optJSONObject("groundingMetadata")
+                ?.optJSONArray("groundingChunks")
+            val fontes = mutableListOf<Pair<String, String>>()
+            if (chunks != null) {
+                for (i in 0 until chunks.length()) {
+                    val web = chunks.getJSONObject(i).optJSONObject("web") ?: continue
+                    val uri = web.optString("uri")
+                    val title = web.optString("title").ifBlank { uri }
+                    if (uri.isNotBlank() && fontes.none { it.second == uri }) fontes.add(title to uri)
+                }
+            }
+            if (fontes.isNotEmpty()) {
+                sb.append("\n\n**Fontes:**")
+                fontes.forEachIndexed { idx, (title, uri) ->
+                    sb.append("\n").append(idx + 1).append(". [").append(title)
+                        .append("](").append(uri).append(")")
+                }
+            }
+            return sb.toString()
         }
     }
 

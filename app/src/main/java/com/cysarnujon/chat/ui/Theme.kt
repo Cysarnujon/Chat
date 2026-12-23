@@ -43,6 +43,32 @@ val BrancoColors = lightColorScheme(
     error = Color(0xFFD92D20)
 )
 
+private fun darkVariant(
+    background: Color, surface: Color, surfaceVariant: Color, outline: Color
+) = darkColorScheme(
+    primary = Color.White, onPrimary = Color.Black,
+    background = background, onBackground = Color(0xFFF5F5F7),
+    surface = surface, onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = surfaceVariant, onSurfaceVariant = Color(0xFFA8B0BC),
+    outline = outline, error = Color(0xFFFF6B6B)
+)
+
+val AzulColors = darkVariant(Color(0xFF0A1220), Color(0xFF14213A), Color(0xFF1B2C4D), Color(0xFF2A3F66))
+val VerdeColors = darkVariant(Color(0xFF0A1710), Color(0xFF14261B), Color(0xFF1B3324), Color(0xFF2A4A36))
+val RoxoColors = darkVariant(Color(0xFF150E24), Color(0xFF221740), Color(0xFF2D2054), Color(0xFF40306E))
+
+/** Cor de destaque escolhida (hex "#RRGGBB"); vazio = padrão do tema. */
+fun parseAccent(hex: String): Color? = try {
+    if (hex.isBlank()) null else Color(android.graphics.Color.parseColor(hex))
+} catch (_: Exception) {
+    null
+}
+
+private fun onColorFor(bg: Color): Color {
+    val luminance = 0.299 * bg.red + 0.587 * bg.green + 0.114 * bg.blue
+    return if (luminance > 0.6) Color.Black else Color.White
+}
+
 /** Fonte escolhida via downloadable fonts do Google Fonts (com fallback do sistema). */
 @OptIn(ExperimentalTextApi::class)
 @Composable
@@ -74,8 +100,23 @@ fun rememberFontFamily(fontId: String): FontFamily {
 }
 
 @Composable
-fun ChatTheme(themeName: String, fontFamily: FontFamily, content: @Composable () -> Unit) {
-    val colors = if (themeName == "branco") BrancoColors else PretoColors
+fun ChatTheme(
+    themeName: String,
+    fontFamily: FontFamily,
+    accentHex: String = "",
+    content: @Composable () -> Unit
+) {
+    val base = when (themeName) {
+        "branco" -> BrancoColors
+        "azul" -> AzulColors
+        "verde" -> VerdeColors
+        "roxo" -> RoxoColors
+        else -> PretoColors
+    }
+    val accent = parseAccent(accentHex)
+    val colors = if (accent != null) {
+        base.copy(primary = accent, onPrimary = onColorFor(accent))
+    } else base
     val typography = Typography(
         bodyLarge = TextStyle(fontFamily = fontFamily, fontSize = 16.sp, lineHeight = 24.sp),
         bodyMedium = TextStyle(fontFamily = fontFamily, fontSize = 14.5.sp, lineHeight = 21.sp),

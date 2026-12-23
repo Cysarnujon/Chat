@@ -14,6 +14,16 @@ data class Attachment(
     val isImage: Boolean get() = mimeType.startsWith("image/") && dataUrl != null
 }
 
+/** Trecho marcado com cor de marca-texto numa mensagem. Fica até desmarcar. */
+data class TextHighlight(
+    /** Texto marcado, como aparece renderizado (sem a sintaxe do markdown). */
+    val text: String,
+    /** Chave da cor: amarelo, verde, rosa, azul, laranja ou roxo. */
+    val color: String,
+    /** Qual ocorrência do texto na mensagem (0 = primeira). */
+    val occurrence: Int = 0
+)
+
 data class ChatMessage(
     val id: String = UUID.randomUUID().toString(),
     val role: String, // "user" | "assistant" | "error"
@@ -23,6 +33,8 @@ data class ChatMessage(
     val quotedText: String? = null,
     /** Quem escreveu o trecho citado: "Você" ou "IA". */
     val quotedAuthor: String? = null,
+    /** Trechos marcados com marca-texto nesta mensagem. */
+    val highlights: List<TextHighlight> = emptyList(),
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -34,7 +46,11 @@ data class Conversation(
     var title: String = "Nova conversa",
     val messages: MutableList<ChatMessage> = mutableListOf(),
     var updatedAt: Long = System.currentTimeMillis(),
-    val folders: MutableList<FolderRef> = mutableListOf()
+    val folders: MutableList<FolderRef> = mutableListOf(),
+    /** Nome do arquivo .md desta conversa na pasta de notas, se já criado. */
+    var noteFileName: String? = null,
+    /** Resumo curto da conversa para o topo da nota (gerado de vez em quando). */
+    var summary: String? = null
 )
 
 fun conversationsToJson(list: List<Conversation>): String {
@@ -53,6 +69,18 @@ fun conversationsToJson(list: List<Conversation>): String {
             mo.put("createdAt", m.createdAt)
             if (!m.quotedText.isNullOrBlank()) mo.put("quotedText", m.quotedText)
             if (!m.quotedAuthor.isNullOrBlank()) mo.put("quotedAuthor", m.quotedAuthor)
+            if (m.highlights.isNotEmpty()) {
+                val hs = JSONArray()
+                for (h in m.highlights) {
+                    hs.put(
+                        JSONObject()
+                            .put("text", h.text)
+                            .put("color", h.color)
+                            .put("occurrence", h.occurrence)
+                    )
+                }
+                mo.put("highlights", hs)
+            }
             val atts = JSONArray()
             for (a in m.attachments) {
                 val ao = JSONObject()
@@ -69,6 +97,8 @@ fun conversationsToJson(list: List<Conversation>): String {
         val foldersArr = JSONArray()
         for (f in c.folders) foldersArr.put(JSONObject().put("uri", f.uri).put("name", f.name))
         obj.put("folders", foldersArr)
+        if (!c.noteFileName.isNullOrBlank()) obj.put("noteFileName", c.noteFileName)
+        if (!c.summary.isNullOrBlank()) obj.put("summary", c.summary)
         obj.put("messages", msgs)
         arr.put(obj)
     }
@@ -111,6 +141,24 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                         attachments = atts,
                         quotedText = mo.optString("quotedText").ifBlank { null },
                         quotedAuthor = mo.optString("quotedAuthor").ifBlank { null },
+                        highlights = run {
+                            val hs = mutableListOf<TextHighlight>()
+                            val hArr = mo.optJSONArray("highlights") ?: JSONArray()
+                            for (k in 0 until hArr.length()) {
+                                val ho = hArr.getJSONObject(k)
+                                val hText = ho.optString("text")
+                                if (hText.isNotBlank()) {
+                                    hs.add(
+                                        TextHighlight(
+                                            text = hText,
+                                            color = ho.optString("color", "amarelo"),
+                                            occurrence = ho.optInt("occurrence", 0)
+                                        )
+                                    )
+                                }
+                            }
+                            hs
+                        },
                         createdAt = mo.optLong("createdAt", System.currentTimeMillis())
                     )
                 )
@@ -121,6 +169,8 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                 val uri = fo.optString("uri")
                 if (uri.isNotBlank()) conv.folders.add(FolderRef(uri, fo.optString("name", "Pasta")))
             }
+            conv.noteFileName = obj.optString("noteFileName").ifBlank { null }
+            conv.summary = obj.optString("summary").ifBlank { null }
             result.add(conv)
         }
         result

@@ -23,7 +23,7 @@ import java.util.concurrent.TimeUnit
 sealed class StreamEvent {
     data class Delta(val text: String) : StreamEvent()
     data class Done(val fullText: String) : StreamEvent()
-    data class Error(val messagePt: String) : StreamEvent()
+    data class Error(val messagePt: String, val code: Int = 0) : StreamEvent()
 }
 
 object ChatApi {
@@ -39,7 +39,8 @@ object ChatApi {
         model: String,
         agent: AgentType?,
         folderContext: String = "",
-        webContext: String = ""
+        webContext: String = "",
+        memoryText: String = ""
     ): String {
         val hoje = java.text.SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", java.util.Locale("pt", "BR"))
             .format(java.util.Date())
@@ -50,6 +51,10 @@ object ChatApi {
         sb.append("Seu conhecimento de treinamento pode estar desatualizado em relação a esta data; ")
         sb.append("não trate informações antigas como atuais e, se não tiver certeza de algo recente, diga isso.")
         if (webContext.isNotBlank()) sb.append("\n\n").append(webContext)
+        if (memoryText.isNotBlank()) {
+            sb.append("\n\nMemória que o usuário pediu para você sempre lembrar:\n")
+                .append(memoryText.trim())
+        }
         if (agent != null) sb.append("\n\n").append(agent.systemPrompt)
         if (folderContext.isNotBlank()) {
             sb.append("\n\nPastas de trabalho anexadas pelo usuário (material lido das pastas; ")
@@ -65,12 +70,13 @@ object ChatApi {
         agent: AgentType?,
         history: List<ChatMessage>,
         folderContext: String = "",
-        webContext: String = ""
+        webContext: String = "",
+        memoryText: String = ""
     ): JSONArray {
         val messages = JSONArray()
         messages.put(
             JSONObject().put("role", "system")
-                .put("content", systemInstruction(provider, model, agent, folderContext, webContext))
+                .put("content", systemInstruction(provider, model, agent, folderContext, webContext, memoryText))
         )
         for (msg in history) {
             if (msg.role == "error") continue
@@ -130,7 +136,9 @@ object ChatApi {
         agent: AgentType?,
         history: List<ChatMessage>,
         webSearch: Boolean = false,
-        folderContext: String = ""
+        folderContext: String = "",
+        temperature: Float = 0.7f,
+        memoryText: String = ""
     ): Flow<StreamEvent> = callbackFlow {
         // Busca na internet vale para TODOS os provedores/modelos.
         // Gemini: primeiro tenta o grounding nativo (googleSearch); se ele
@@ -142,7 +150,7 @@ object ChatApi {
         if (webSearch) {
             if (provider.id == "gemini") {
                 val grounded = try {
-                    geminiSearchChat(apiKey, model, agent, history, folderContext)
+                    geminiSearchChat(apiKey, model, agent, history, folderContext, temperature, memoryText)
                 } catch (_: Exception) {
                     null
                 }
@@ -173,7 +181,8 @@ object ChatApi {
         }
         val body = JSONObject()
             .put("model", model)
-            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext))
+            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext, memoryText))
+            .put("temperature", temperature.toDouble().coerceIn(0.0, 2.0))
             .put("stream", true)
             .toString()
 
@@ -207,7 +216,7 @@ object ChatApi {
                 response.use { resp ->
                     if (!resp.isSuccessful) {
                         val errBody = try { resp.body?.string().orEmpty() } catch (_: Exception) { "" }
-                        trySend(StreamEvent.Error(friendlyError(provider, resp.code, errBody)))
+                        trySend(StreamEvent.Error(friendlyError(provider, resp.code, errBody), resp.code))
                         close()
                         return
                     }
@@ -333,7 +342,9 @@ object ChatApi {
         model: String,
         agent: AgentType?,
         history: List<ChatMessage>,
-        folderContext: String
+        folderContext: String,
+        temperature: Float = 0.7f,
+        memoryText: String = ""
     ): Pair<String, Boolean> {
         val contents = JSONArray()
         for (msg in history) {
@@ -375,13 +386,16 @@ object ChatApi {
         val body = JSONObject()
             .put("systemInstruction", JSONObject().put(
                 "parts", JSONArray().put(JSONObject().put(
-                    "text", systemInstruction(provider, model, agent, folderContext) +
+                    "text", systemInstruction(provider, model, agent, folderContext, memoryText = memoryText) +
                         "\nPesquise na internet quando a pergunta envolver fatos atuais ou recentes. " +
                         "Não crie lista nem bloco de \"Fontes:\" no fim da resposta, " +
                         "a não ser que o usuário peça as fontes explicitamente."
                 ))
             ))
             .put("contents", contents)
+            .put("generationConfig", JSONObject().put(
+                "temperature", temperature.toDouble().coerceIn(0.0, 2.0)
+            ))
             .put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
             .toString()
         val request = Request.Builder()

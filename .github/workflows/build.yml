@@ -58,7 +58,10 @@ jobs:
           CHAT_KEY_PASSWORD: ${{ secrets.CHAT_KEY_PASSWORD }}
         run: gradle assembleDebug --stacktrace
 
-      - name: Publicar APK como artifact
+      # Sem artifact: APK com assinatura padrão já causou conflito de
+      # assinatura no aparelho. Só sai APK assinado com a chave oficial.
+      - name: Publicar APK como artifact (só com assinatura oficial)
+        if: env.CHAT_KEYSTORE_PATH != ''
         uses: actions/upload-artifact@v4
         with:
           name: chat-apk
@@ -67,9 +70,12 @@ jobs:
 
       # Publica uma Release com o APK, para o botão "Verificar atualização"
       # dentro do aplicativo encontrar a versão nova. Só na main/master,
-      # nunca em pull request.
+      # nunca em pull request, e SÓ com a assinatura oficial (segredos
+      # configurados). Sem os segredos, nenhuma Release/asset é publicado
+      # pelo Actions — a Release é criada manualmente com o APK assinado
+      # localmente, para nunca existir APK com assinatura diferente.
       - name: Publicar Release com o APK
-        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
+        if: env.CHAT_KEYSTORE_PATH != '' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

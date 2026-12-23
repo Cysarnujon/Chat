@@ -20,118 +20,75 @@ data class Provider(
 /** Provedores com chave de API gratuita (ou plano gratuito) e endpoint compatível com OpenAI. */
 val PROVIDERS: List<Provider> = listOf(
     Provider(
-        id = "gemini",
-        name = "Google Gemini",
-        description = "Modelos Gemini com cota gratuita generosa no Google AI Studio.",
-        keyUrl = "https://aistudio.google.com/apikey",
-        keyLabel = "Pegar chave gratuita no AI Studio",
-        baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
-        supportsVision = true,
-        models = listOf(
-            "gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash",
-            "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite",
-            "gemma-4-31b-it", "gemma-4-26b-a4b-it"
-        )
+        id = "gemini", name = "Google Gemini",
+        description = "Cota gratuita no AI Studio (limite por modelo; Flash-Lite rende mais). Sem cartão.",
+        keyUrl = "https://aistudio.google.com/apikey", keyLabel = "Pegar chave gratuita no AI Studio",
+        baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai", supportsVision = true,
+        models = listOf("gemini-helium","gemini-4-hydrogen","gemini-3.8-flash","gemini-3.6-flash","gemini-3.5-flash-lite","gemini-3.1-flash-lite","gemma-4-31b-it","gemma-4-26b-a4b-it")
     ),
     Provider(
-        id = "groq",
-        name = "Groq",
-        description = "Inferência ultrarrápida de modelos abertos (Llama, Qwen e outros).",
-        keyUrl = "https://console.groq.com/keys",
-        keyLabel = "Pegar chave gratuita na Groq",
-        baseUrl = "https://api.groq.com/openai/v1",
-        supportsVision = true,
-        models = listOf(
-            "llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen/qwen3-32b",
-            "meta-llama/llama-4-scout-17b-16e-instruct"
-        )
+        id = "nvidia", name = "NVIDIA",
+        description = "Modelos gratuitos no build.nvidia.com, cerca de 40 pedidos/minuto. Sem cartão.",
+        keyUrl = "https://build.nvidia.com", keyLabel = "Pegar chave gratuita na NVIDIA",
+        baseUrl = "https://integrate.api.nvidia.com/v1", supportsVision = true,
+        models = listOf("nvidia/nemotron-3-ultra-550b-a55b","nvidia/nemotron-3.5-lightning-30b-a3b","nvidia/nemotron-3.5-super-vl-120b-a12b","z-ai/glm-5.3-flash","moonshotai/kimi-k3.1-pro","minimaxai/minimax-m3.1-flash","stepfun-ai/step-5-preview","poolside/laguna-xs-2.1")
     ),
     Provider(
-        id = "openrouter",
-        name = "OpenRouter",
-        description = "Um só cadastro para vários modelos, incluindo opções gratuitas (sufixo :free).",
-        keyUrl = "https://openrouter.ai/keys",
-        keyLabel = "Pegar chave no OpenRouter",
-        baseUrl = "https://openrouter.ai/api/v1",
-        supportsVision = true,
-        models = listOf(
-            "deepseek/deepseek-chat-v3-0324:free",
-            "meta-llama/llama-3.3-70b-instruct:free",
-            "google/gemini-2.0-flash-exp:free",
-            "qwen/qwen3-235b-a22b:free"
-        )
+        id = "opencode", name = "OpenCode",
+        description = "Modelos free do OpenCode. Aviso: oficialmente só funcionam dentro do OpenCode; aqui é pra testar e pode recusar.",
+        keyUrl = "https://opencode.ai", keyLabel = "Pegar chave no OpenCode",
+        baseUrl = "https://opencode.ai/inference/openai/v1", supportsVision = true,
+        models = listOf("big-pickle","deepseek-v4.1-flash-free","hy4-flash-free","mimo-v2.6-flash-free","nemotron-3.5-lightning-free","nemotron-3.5-super-vl-free","muse-ember-1.1-free","subq-savant-1.4-free","iceman-free","flint-v1.1-free")
     ),
     Provider(
-        id = "cerebras",
-        name = "Cerebras",
-        description = "Modelos abertos rodando muito rápido, com plano gratuito.",
-        keyUrl = "https://cloud.cerebras.ai/platform/",
-        keyLabel = "Pegar chave gratuita na Cerebras",
-        baseUrl = "https://api.cerebras.ai/v1",
-        supportsVision = false,
-        models = listOf("llama-3.3-70b", "llama3.1-8b", "qwen-3-32b")
+        id = "cloudflare", name = "Cloudflare Workers AI",
+        description = "10.000 neurônios grátis por dia. Precisa do token e do ID da conta. Sem cartão.",
+        keyUrl = "https://dash.cloudflare.com/profile/api-tokens", keyLabel = "Criar token na Cloudflare",
+        baseUrl = "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1", supportsVision = true,
+        models = listOf("@cf/openai/gpt-oss-120b","@cf/openai/gpt-oss-20b","@cf/qwen/qwen3.8-27b","@cf/meta/llama-3.3-70b-instruct-fp8-fast","@cf/meta/llama-4-scout-17b-16e-instruct","@cf/google/gemma-4-26b-a4b-it","@cf/qwen/qwen2.5-coder-32b-instruct"),
+        extraFieldLabel = "ID da conta Cloudflare", extraFieldPlaceholder = "Cole o ID da conta"
     ),
     Provider(
-        id = "mistral",
-        name = "Mistral AI",
-        description = "Modelos Mistral com plano gratuito (La Plateforme).",
-        keyUrl = "https://console.mistral.ai/api-keys/",
-        keyLabel = "Pegar chave na Mistral",
-        baseUrl = "https://api.mistral.ai/v1",
-        supportsVision = true,
-        models = listOf("mistral-small-latest", "mistral-medium-latest", "codestral-latest", "open-mistral-nemo")
+        id = "groq", name = "Groq",
+        description = "Ultrarrápido. Grátis: cerca de 100 pedidos/dia por modelo. Sem cartão.",
+        keyUrl = "https://console.groq.com/keys", keyLabel = "Pegar chave gratuita na Groq",
+        baseUrl = "https://api.groq.com/openai/v1", supportsVision = true,
+        models = listOf("openai/gpt-oss-120b","openai/gpt-oss-20b","qwen/qwen3.8-27b")
     ),
     Provider(
-        id = "github-models",
-        name = "GitHub Models",
-        description = "Modelos da OpenAI, Meta e outros usando um token do GitHub (PAT).",
-        keyUrl = "https://github.com/settings/tokens",
-        keyLabel = "Criar token no GitHub",
-        baseUrl = "https://models.github.ai/inference",
-        supportsVision = true,
-        models = listOf(
-            "openai/gpt-4o-mini", "openai/gpt-4o",
-            "meta/Llama-3.3-70B-Instruct", "deepseek/DeepSeek-V3-0324"
-        )
+        id = "openrouter", name = "OpenRouter",
+        description = "Modelos :free grátis: 50 pedidos/dia (1.000/dia após comprar US$10 uma vez). Sem cartão.",
+        keyUrl = "https://openrouter.ai/keys", keyLabel = "Pegar chave no OpenRouter",
+        baseUrl = "https://openrouter.ai/api/v1", supportsVision = true,
+        models = listOf("openrouter/free","nvidia/nemotron-3-ultra-550b-a55b:free","nvidia/nemotron-3.5-super-vl:free","nvidia/nemotron-3.5-lightning:free","z-ai/glm-5.3:free","google/gemma-4-31b-it:free","google/gemma-4-26b-a4b-it:free","recursive/flint-v1.1:free")
     ),
     Provider(
-        id = "huggingface",
-        name = "Hugging Face",
-        description = "Roteador de inferência com créditos gratuitos mensais.",
-        keyUrl = "https://huggingface.co/settings/tokens",
-        keyLabel = "Pegar token no Hugging Face",
-        baseUrl = "https://router.huggingface.co/v1",
-        supportsVision = false,
-        models = listOf(
-            "meta-llama/Llama-3.3-70B-Instruct", "Qwen/Qwen3-32B",
-            "deepseek-ai/DeepSeek-V3-0324"
-        )
+        id = "cohere", name = "Cohere",
+        description = "Chave trial gratuita: 1.000 chamadas/mês, uso pessoal/teste. Sem cartão.",
+        keyUrl = "https://dashboard.cohere.com/api-keys", keyLabel = "Pegar chave trial na Cohere",
+        baseUrl = "https://api.cohere.ai/compatibility/v1", supportsVision = true,
+        models = listOf("command-a-plus-05-2026","command-a-03-2025","command-a-reasoning-08-2025","command-a-vision-07-2025","north-mini-code-1-0","command-r-plus-08-2024","command-r7b-12-2024")
     ),
     Provider(
-        id = "sambanova",
-        name = "SambaNova",
-        description = "Modelos abertos rápidos com camada gratuita.",
-        keyUrl = "https://cloud.sambanova.ai/apis",
-        keyLabel = "Pegar chave gratuita na SambaNova",
-        baseUrl = "https://api.sambanova.ai/v1",
-        supportsVision = true,
-        models = listOf("Meta-Llama-3.3-70B-Instruct", "Meta-Llama-3.1-8B-Instruct", "Qwen3-32B")
+        id = "modelscope", name = "ModelScope",
+        description = "Até 2.000 pedidos grátis/dia. Aviso: cadastro pode pedir verificação de telefone/conta Alibaba.",
+        keyUrl = "https://modelscope.cn/my/myaccesstoken", keyLabel = "Pegar token no ModelScope",
+        baseUrl = "https://api-inference.modelscope.cn/v1", supportsVision = false,
+        models = listOf("Qwen/Qwen3.8-27B","deepseek-ai/DeepSeek-V4.1-Flash","ZhipuAI/GLM-5.2","MiniMax/MiniMax-M3","Qwen/Qwen3.5-35B-A3B")
     ),
     Provider(
-        id = "cloudflare",
-        name = "Cloudflare Workers AI",
-        description = "Cota gratuita diária. Precisa do token e do ID da conta Cloudflare.",
-        keyUrl = "https://dash.cloudflare.com/profile/api-tokens",
-        keyLabel = "Criar token na Cloudflare",
-        baseUrl = "https://api.cloudflare.com/client/v4/accounts/{accountId}/ai/v1",
-        supportsVision = false,
-        models = listOf(
-            "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
-            "@cf/meta/llama-3.1-8b-instruct",
-            "@cf/qwen/qwen2.5-coder-32b-instruct"
-        ),
-        extraFieldLabel = "ID da conta Cloudflare",
-        extraFieldPlaceholder = "Cole o ID da conta"
+        id = "llm7", name = "LLM7.io",
+        description = "Gateway gratuito com token grátis (limite por hora). Sem cartão. Catálogo muda com frequência.",
+        keyUrl = "https://token.llm7.io", keyLabel = "Pegar token gratuito no LLM7",
+        baseUrl = "https://api.llm7.io/v1", supportsVision = false,
+        models = listOf("gpt-oss:20b","codestral-latest","mistral-Nemo-Instruct-2407","DeepSeek-V4-Flash-0731","glm-5.3-flash")
+    ),
+    Provider(
+        id = "sambanova", name = "SambaNova",
+        description = "Grátis sem cartão: 20 pedidos/dia por modelo.",
+        keyUrl = "https://cloud.sambanova.ai/apis", keyLabel = "Pegar chave gratuita na SambaNova",
+        baseUrl = "https://api.sambanova.ai/v1", supportsVision = false,
+        models = listOf("gpt-oss-120b","gemma-4-31B-it")
     )
 )
 

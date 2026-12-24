@@ -254,6 +254,7 @@ object PhoneControl {
         lastScreenLabels = emptyList()
         lastUndo = null
         setUnderstanding("")
+        ScreenMarkers.hide()
         stopAutoScroll()
         steps.set(0)
         stopped.set(false)
@@ -267,6 +268,7 @@ object PhoneControl {
     /** Usuário disse para parar: nenhuma ação nova executa. */
     fun stop() {
         // Parada pedida por ele não é falha: não registra.
+        ScreenMarkers.hide()
         pendingFailures.clear()
         stopAutoScroll()
         stopped.set(true)
@@ -318,6 +320,113 @@ object PhoneControl {
             "^(espere|espera|perai|pera ai|aguarda|aguardar)" +
                 "( ai| um pouco| por favor)?$"
         ).containsMatchIn(text)
+    }
+
+    /**
+     * Comando negado (v3.3 — exemplo dele: "não pesquise isso"
+     * e ela pesquisava "isso"). O "não" antes da palavra de
+     * comando cancela AQUELA ação: ela entende a frase inteira,
+     * não dispara pela palavra isolada. Devolve o verbo negado
+     * normalizado, ou null. "Não, o outro"/"não foi esse" é
+     * correção (isCorrectionCommand), não negação de comando.
+     */
+    fun negatedCommandVerb(spoken: String): String? {
+        if (isCorrectionCommand(spoken)) return null
+        val text = cleanWords(spoken)
+        val verbs = "pesquise|pesquisar|pesquisa|procure|procurar|" +
+            "busque|buscar|abra|abrir|abre|salve|salvar|salva|" +
+            "toque|tocar|clique|clicar|apague|apagar|exclua|" +
+            "excluir|envie|enviar|mande|mandar|ligue|ligar|" +
+            "desligue|desligar|role|rolar|escreva|escrever|" +
+            "digite|digitar|pause|pausar|continue|continuar|" +
+            "feche|fechar|entre|entrar|volte|voltar|comente|" +
+            "comentar|curta|gostei|inscreva|inscrever"
+        val match = Regex(
+            "\\bnao (quero que (voce )?|precisa |vai |pode )?" +
+                "($verbs)\\b"
+        ).find(text) ?: Regex(
+            "\\bsem (pesquisar|procurar|buscar|abrir|salvar|" +
+                "tocar|apagar|enviar|rolar|escrever)\\b"
+        ).find(text) ?: return null
+        // "não pesquise isso, pesquisa aquilo": o pedido positivo
+        // depois da vírgula/mas vale — não é negação do todo.
+        val after = text.substring(match.range.last + 1)
+        if (Regex("\\b(mas|agora|entao)\\b.*\\b($verbs)\\b")
+                .containsMatchIn(after)
+        ) return null
+        return match.groupValues.lastOrNull { it.isNotBlank() }
+    }
+
+    /** A fala nega este tipo de ação? (v3.3) */
+    fun isNegated(spoken: String): Boolean =
+        negatedCommandVerb(spoken) != null
+
+    /**
+     * A ferramenta pedida é justamente a ação que ele negou
+     * na última fala? (v3.3) O aplicativo recusa executar —
+     * não depende só de o modelo obedecer à instrução.
+     */
+    private fun negatedToolBlock(
+        name: String,
+        args: JSONObject
+    ): String? {
+        val verb = negatedCommandVerb(lastRequest) ?: return null
+        val label = normalize(args.optString("texto"))
+        val destino = normalize(args.optString("destino"))
+        val blocked = when {
+            verb.startsWith("pesquis") || verb.startsWith("procur") ||
+                verb.startsWith("busc") ->
+                name == "abrir_link"
+            verb.startsWith("abr") || verb.startsWith("entr") ->
+                name in setOf(
+                    "abrir_aplicativo", "abrir_gaveta", "abrir_link",
+                    "navegar_app"
+                )
+            verb.startsWith("toc") || verb.startsWith("clic") ->
+                name in setOf("tocar", "tocar_longo")
+            verb.startsWith("apag") || verb.startsWith("exclu") ->
+                (name in setOf("tocar", "tocar_longo") &&
+                    ("apagar" in label || "excluir" in label ||
+                        "remover" in label)) ||
+                    destino.startsWith("apagar_conversa")
+            verb.startsWith("salv") ->
+                name in setOf("tocar", "tocar_longo") &&
+                    ("salvar" in label ||
+                        "assistir mais tarde" in label)
+            verb.startsWith("envi") || verb.startsWith("mand") ->
+                name == "mandar_email_trevor" ||
+                    (name == "escrever" &&
+                        args.optBoolean("enviar", false))
+            verb.startsWith("rol") ->
+                name in setOf(
+                    "deslizar", "autorrolagem", "rolar_ate_texto",
+                    "topo_fim"
+                )
+            verb.startsWith("escrev") || verb.startsWith("digit") ->
+                name in setOf("escrever", "escrever_nota")
+            verb.startsWith("paus") ->
+                name == "controlar_midia" &&
+                    normalize(args.optString("acao")) == "pausar"
+            verb.startsWith("continu") ->
+                name == "controlar_midia" &&
+                    normalize(args.optString("acao")) == "continuar"
+            verb.startsWith("fech") ->
+                name == "fechar_aplicativo"
+            verb.startsWith("volt") ->
+                name == "acao_global" &&
+                    normalize(args.optString("acao")) == "voltar"
+            verb.startsWith("coment") ->
+                name in setOf("tocar", "escrever") &&
+                    "coment" in label
+            verb.startsWith("inscrev") || verb == "gostei" ||
+                verb.startsWith("curt") ->
+                name in setOf("tocar", "tocar_longo") &&
+                    ("inscrev" in label || "gostei" in label)
+            verb.startsWith("lig") || verb.startsWith("deslig") ->
+                name == "atalho"
+            else -> false
+        }
+        return if (blocked) verb else null
     }
 
     /**
@@ -426,6 +535,9 @@ object PhoneControl {
 
     /** A fala parece um pedido de controlar o celular? */
     fun isControlRequest(spoken: String): Boolean {
+        // Comando negado não executa (v3.3): "não abra o
+        // YouTube" não é pedido de controle.
+        if (isNegated(spoken)) return false
         val text = normalize(spoken)
         if (Regex("^(como|qual|quais|onde|quando|por ?que|o que)\\b")
                 .containsMatchIn(text.trim())
@@ -1102,9 +1214,32 @@ object PhoneControl {
             "caminho não der certo tenta OUTRO caminho em vez de " +
             "desistir; só pare para perguntar se travar de " +
             "verdade, contando o que já fez e onde travou. A tela " +
-            "da chamada mostra uma linha com o que você entendeu/" +
-            "vai fazer para ele corrigir falando: se ele corrigir " +
-            "no meio, o comando novo vence e você ajusta na hora."
+            "da chamada mostra uma linha com o que você está " +
+            "fazendo AGORA, atualizada a cada passo, para ele " +
+            "corrigir falando: se ele corrigir no meio, o " +
+            "comando novo vence e você ajusta na hora. " +
+            "NEGAÇÃO: \"não\" antes do comando cancela aquela " +
+            "ação — \"não pesquise isso\" NÃO é pesquisar " +
+            "\"isso\", \"não abra\"/\"não salve\"/\"não toque\" " +
+            "também não executam; entenda a frase inteira e " +
+            "nunca dispare pela palavra de comando isolada. " +
+            "SEQUÊNCIA DITADA: quando ele ditar os passos " +
+            "(\"toca na barra lateral, depois nos três " +
+            "pontinhos, depois apagar\"), execute a sequência " +
+            "NA ORDEM, SEM narrar cada passo falando (a linha " +
+            "do agora mostra), e SÓ o que ele pediu — nenhum " +
+            "passo extra. Fale só se travar, se precisar de " +
+            "confirmação sensível ou ao concluir. APAGAR " +
+            "CONVERSA do Chat: use navegar_app com destino " +
+            "apagar_conversa:TÍTULO (ou apagar_conversa_atual " +
+            "para a aberta); confirme qual conversa UMA vez " +
+            "só, aceite o sim dele e apague — sem loop de " +
+            "confirmação e sem dizer que o sistema não deixa; " +
+            "em dúvida entre conversas parecidas, pergunte " +
+            "qual lendo os títulos. BALÕEZINHOS: ele vê " +
+            "marcadores numerados na tela com os mesmos " +
+            "números da sua lista; se ele comandar pelo " +
+            "número (\"salva o 3\"), é o item daquele número."
 
     /** Instrução para a IA da chamada usar o controle com segurança. */
     fun systemInstruction(context: Context? = null): String =
@@ -1135,8 +1270,11 @@ object PhoneControl {
             "Antes de tocar, use ver_tela para saber o " +
             "que está na tela e toque pelo texto exato do item. Depois de " +
             "cada ação você recebe o resultado e a tela nova: continue " +
-            "até concluir o pedido, falando de forma breve o que está " +
-            "fazendo. Se o controle ainda não estiver ligado, explique " +
+            "até concluir o pedido SEM narrar cada passo falando — " +
+            "a linha na tela da chamada mostra o que você está " +
+            "fazendo agora; fale só se travar, se precisar de " +
+            "confirmação ou ao concluir. Se o controle ainda não " +
+            "estiver ligado, explique " +
             "que ele precisa ligar em Configurações do aplicativo, em " +
             "\"Controlar o celular\", e ofereça abrir a tela com " +
             "pedir_permissao. NUNCA digite senha ou código. Antes de " +
@@ -1284,12 +1422,20 @@ object PhoneControl {
             "espacamento, modelo:NOME, agente:NOME, " +
             "provedor:NOME, busca_internet_ligar/desligar, " +
             "temporario_ligar/desligar, chamada, " +
+            "apagar_conversa:TITULO ou apagar_conversa_atual " +
+            "(apaga a conversa pedida; confirme qual UMA vez " +
+            "só e, depois do sim dele, repita o mesmo destino " +
+            "para apagar de verdade, sem loop), " +
             "encerrar_chamada (só se ele pedir), voltar (uma " +
             "etapa dentro do app, sem sair dele). PRIORIDADE: " +
             "pedido de ação atual vence tudo e é executado; " +
             "\"para mim\" é preposição, nunca parada; parar é " +
             "só \"para!\" curto. Nunca responda \"entendido, " +
-            "parei\" a um pedido. Não pergunte confirmação só " +
+            "parei\" a um pedido. Sequência ditada: execute " +
+            "na ordem, só o que ele pediu, sem narrar cada " +
+            "passo em \"falar\" (deixe \"falar\" vazio nos " +
+            "passos intermediários; a linha da tela mostra). " +
+            "Não pergunte confirmação só " +
             "em \"falar\": chame a ação e o aplicativo pede a " +
             "confirmação se for sensível. " +
             "Seja direto e breve, sem " +
@@ -1344,19 +1490,26 @@ object PhoneControl {
                 extra = JSONObject().put("comando_desligado", true)
             )
         }
-        // Linha de entendimento (v3.2): o que ela entendeu/vai
-        // fazer, visível na tela da chamada para ele corrigir.
-        if (name != "ver_tela" && name != "esperar") {
-            val requestPart = lastRequest.trim().take(60)
-            setUnderstanding(
-                if (requestPart.isNotBlank()) {
-                    "Entendi: $requestPart → " +
-                        describeAction(name, args).trimEnd('.', '…')
-                } else {
-                    describeAction(name, args)
-                }
+        // Comando negado não executa (v3.3): o aplicativo
+        // recusa a ação que ele acabou de negar falando.
+        val negatedVerb = negatedToolBlock(name, args)
+        if (negatedVerb != null) {
+            setUnderstanding("Entendi: não vou fazer isso")
+            return result(
+                false,
+                "O usuário NEGOU esta ação falando " +
+                    "(\"$lastRequest\"). NÃO execute, não " +
+                    "pesquise nem toque em nada por causa da " +
+                    "palavra de comando isolada. Confirme " +
+                    "curto que entendeu e aguarde o pedido dele.",
+                extra = JSONObject().put("negado", true)
             )
         }
+        // Linha do que ela está fazendo AGORA (v3.3, completando
+        // a linha de entendimento da v3.2): uma linha só na tela
+        // da chamada, atualizada a cada passo, para ele corrigir
+        // na hora sem ela narrar a sequência falando.
+        setUnderstanding("Agora: " + describeAction(name, args))
         val screenBefore = screenSignature()
         val outcome = executeInner(context, name, args)
         // Verificação pós-ação (v3.2): compara a tela antes/depois
@@ -1388,6 +1541,24 @@ object PhoneControl {
             name != "ver_tela" && name != "esperar"
         ) {
             lastActionLabel = describeAction(name, args)
+        }
+        // Linha do agora reflete o passo que acabou (v3.3).
+        if (name != "ver_tela") {
+            setUnderstanding(
+                when {
+                    outcome.optBoolean(
+                        "precisa_confirmacao", false
+                    ) -> "Esperando sua confirmação: " +
+                        describeAction(name, args)
+                            .trimEnd('.', '…')
+                    outcome.optBoolean("ok", false) ->
+                        "Feito: " + describeAction(name, args)
+                            .trimEnd('.', '…')
+                    else -> "Não consegui: " +
+                        describeAction(name, args)
+                            .trimEnd('.', '…')
+                }
+            )
         }
         // Registro de falhas (v3.0): sucesso de ação limpa as
         // falhas intermediárias; falha de verdade fica pendente
@@ -1629,7 +1800,20 @@ object PhoneControl {
         when (name) {
             "abrir_aplicativo" -> "Abrindo ${args.optString("nome")}..."
             "abrir_gaveta" -> "Abrindo a gaveta de aplicativos..."
-            "tocar" -> "Tocando em \"${args.optString("texto")}\"..."
+            "tocar" -> {
+                val numero = args.optInt("numero", 0)
+                val alvo = args.optString("alvo")
+                when {
+                    numero > 0 ->
+                        "Tocando no item $numero " +
+                            "(\"${args.optString("texto")}\")..."
+                    alvo.isNotBlank() ->
+                        "Tocando em \"${args.optString("texto")}\" " +
+                            "de \"${alvo.take(50)}\"..."
+                    else ->
+                        "Tocando em \"${args.optString("texto")}\"..."
+                }
+            }
             "tocar_longo" -> "Segurando \"${args.optString("texto")}\"..."
                         "deslizar" -> "Rolando a tela..."
             "autorrolagem" -> "Autorrolagem lenta..."
@@ -1648,7 +1832,14 @@ object PhoneControl {
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."
-            "navegar_app" -> "Mexendo no aplicativo Chat..."
+            "navegar_app" -> {
+                val destino = args.optString("destino")
+                if (destino.startsWith("apagar_conversa")) {
+                    "Apagando a conversa pedida..."
+                } else {
+                    "Mexendo no aplicativo Chat..."
+                }
+            }
             else -> "Controlando o celular..."
         }
 
@@ -1729,6 +1920,7 @@ object PhoneControl {
         val pkg = root.packageName?.toString().orEmpty()
         lastScreenPackage = pkg
         lastScreenLabels = nodes.map { it.label }
+        updateMarkers(pkg, nodes)
         val sb = StringBuilder()
         sb.append("Aplicativo em foco: ").append(pkg.ifBlank { "?" })
         // Contexto (v3.2): o que ele estava vendo/fazendo, para
@@ -1799,6 +1991,71 @@ object PhoneControl {
             }
         }
         return sb.toString().take(7000)
+    }
+
+
+    /**
+     * Balõezinhos numerados (v3.3): mesmos números da lista
+     * que ela recebe, sobre os itens identificáveis da tela
+     * (tocáveis ou títulos), pequenos e meio transparentes,
+     * sem bloquear o toque dele. Sem permissão/chavinha ou
+     * no próprio Chat, nenhum marcador.
+     */
+    private fun updateMarkers(pkg: String, nodes: List<NodeInfo>) {
+        val ctx = appContext ?: return
+        val items = nodes.take(80)
+        val markers = items.withIndex()
+            .filter { (_, item) ->
+                (item.node.isClickable ||
+                    item.label.length >= 18) &&
+                    item.bounds.width() >= 60 &&
+                    item.bounds.height() >= 48 &&
+                    !item.node.isPassword
+            }
+            .take(14)
+            .map { (index, item) ->
+                ScreenMarkers.Marker(
+                    index + 1, item.label, Rect(item.bounds)
+                )
+            }
+        ScreenMarkers.show(ctx, pkg, markers)
+    }
+
+    /** Relê a tela só para ressincronizar os marcadores. */
+    fun refreshMarkers() {
+        val (pkg, nodes) = screenNodes()
+        if (pkg.isBlank() || nodes.isEmpty()) {
+            ScreenMarkers.hide()
+            return
+        }
+        lastScreenPackage = pkg
+        lastScreenLabels = nodes.map { it.label }
+        updateMarkers(pkg, nodes)
+    }
+
+    private val markerRefreshHandler =
+        android.os.Handler(android.os.Looper.getMainLooper())
+    private var markerRefreshRunnable: Runnable? = null
+
+    /**
+     * A tela mudou (rolou, trocou de app): ressincroniza os
+     * marcadores com atraso curto; se não der, esconde —
+     * marcador velho no item errado é pior que nenhum.
+     */
+    fun noteScreenEvent(pkg: String) {
+        if (!ScreenMarkers.isVisible) return
+        if (pkg.isNotBlank() &&
+            pkg != ScreenMarkers.visiblePackage &&
+            pkg != appContext?.packageName
+        ) {
+            ScreenMarkers.hide()
+        }
+        markerRefreshRunnable?.let {
+            markerRefreshHandler.removeCallbacks(it)
+        }
+        val runnable = Runnable { refreshMarkers() }
+        markerRefreshRunnable = runnable
+        markerRefreshHandler.postDelayed(runnable, 700)
     }
 
     private fun findNode(label: String): NodeInfo? {
@@ -3592,7 +3849,31 @@ object PhoneControl {
      * para a frente e pede para a tela executar o destino. Não
      * depende da acessibilidade.
      */
+
+    /**
+     * Ele já confirmou falando? A trava sensível confere a
+     * confirmação observada pelo aplicativo; aqui só dizemos
+     * que a repetição vem confirmada quando o sim foi ouvido.
+     */
+    private fun lastRequestConfirmedDelete(title: String): Boolean =
+        userConfirmed.get()
+
     private fun navigateApp(context: Context, destino: String): JSONObject {
+        // Apagar conversa é sensível (v3.3): confirmação UMA
+        // vez, conferida pelo aplicativo, com chave estável —
+        // sem loop pedindo confirmação e sem dizer que "o
+        // sistema não deixa" quando dá para fazer.
+        val normalizedDestino = normalize(destino.trim())
+            .replace(" ", "_")
+        if (normalizedDestino.startsWith("apagar_conversa")) {
+            val title = destino.substringAfter(":", "")
+                .trim().ifBlank { "a conversa pedida" }
+            sensitiveGate(
+                key = "apagar conversa:" + normalize(title),
+                description = "apagar a conversa \"$title\"",
+                confirmedArg = lastRequestConfirmedDelete(title)
+            )?.let { return it }
+        }
         val handler = onAppNavigation ?: return result(
             false,
             "Não consegui mexer no aplicativo agora. Peça para ele " +

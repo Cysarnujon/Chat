@@ -4,8 +4,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import android.app.Activity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -124,5 +129,23 @@ fun ChatTheme(
         titleMedium = TextStyle(fontFamily = fontFamily, fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
         labelLarge = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
     )
+    // Barra dos botões do Android acompanha o tema (v3.3 —
+    // captura dele: app no branco e a barra embaixo preta).
+    // Fundo da barra de navegação e da barra de status iguais
+    // ao fundo do tema escolhido, com ícones escuros no tema
+    // claro e claros nos escuros, em todas as telas.
+    val view = LocalView.current
+    val barColor = colors.background
+    val lightBars = themeName == "branco"
+    SideEffect {
+        val window = (view.context as? Activity)?.window
+            ?: return@SideEffect
+        window.navigationBarColor = barColor.toArgb()
+        window.statusBarColor = barColor.toArgb()
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightNavigationBars = lightBars
+            isAppearanceLightStatusBars = lightBars
+        }
+    }
     MaterialTheme(colorScheme = colors, typography = typography, content = content)
 }

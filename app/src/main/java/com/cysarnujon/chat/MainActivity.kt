@@ -1977,6 +1977,7 @@ fun ChatApp() {
      * precisa estar lendo para rolar. Modo leitura é outro pedido.
      */
     fun isAutoScrollNoReadRequest(spoken: String): Boolean {
+        if (PhoneControl.isNegated(spoken)) return false
         val text = CallModes.normalize(spoken)
         if (Regex("\\b(modo leitura|le pra mim|ler em voz alta|leia)\\b")
                 .containsMatchIn(text)
@@ -2192,6 +2193,7 @@ fun ChatApp() {
 
     /** Ele pediu para mandar a LISTA do Não consegui pro Trevor? */
     fun isFailureListSendRequest(spoken: String): Boolean {
+        if (PhoneControl.isNegated(spoken)) return false
         val text = CallModes.normalize(spoken)
         return Regex(
             "\\b(manda|mandar|envia|enviar|toca|tocar|aperta|" +
@@ -2211,6 +2213,7 @@ fun ChatApp() {
 
     /** Ele pediu para copiar os textos da lista do Não consegui? */
     fun isFailureListCopyRequest(spoken: String): Boolean {
+        if (PhoneControl.isNegated(spoken)) return false
         val text = CallModes.normalize(spoken)
         return Regex(
             "\\bcopia(r)?\\b.{0,30}\\b(lista|textos|nao " +
@@ -2225,6 +2228,8 @@ fun ChatApp() {
      * só vira mídia no modo vídeo ou falando do vídeo.
      */
     fun mediaActionFor(spoken: String): String? {
+        // "não pausa o vídeo" não pausa (v3.3).
+        if (PhoneControl.isNegated(spoken)) return null
         val text = CallModes.normalize(spoken)
             .removeSuffix(" por favor").trim()
         return when {
@@ -2311,7 +2316,7 @@ fun ChatApp() {
             val instruction = PhoneControl.noteCorrection(spoken)
             callStatus = "Corrigindo para o item certo..."
             understandingLine =
-                "Entendi a correção: vou desfazer e fazer no item certo"
+                "Agora: desfazendo e fazendo no item certo..."
             if (live) {
                 liveCall?.setVoiceSilenced(false)
                 liveCall?.sendTextContext(instruction)
@@ -2324,6 +2329,40 @@ fun ChatApp() {
                 )
             }
             return true
+        }
+        // Comando negado (v3.3): "não pesquise isso" não
+        // pesquisa "isso" — o "não" cancela aquela ação e
+        // nenhum detector dispara pela palavra isolada. Se a
+        // frase é só a negação, ela confirma curto e aguarda;
+        // com outro pedido junto, o outro pedido segue normal.
+        if (PhoneControl.isNegated(spoken) &&
+            !PhoneControl.isCorrectionCommand(spoken)
+        ) {
+            val words = CallModes.normalize(spoken)
+                .split(" ").filter { it.isNotBlank() }
+            if (words.size <= 6) {
+                callStatus = "Entendi, não vou fazer isso."
+                understandingLine = "Entendi: não vou fazer isso"
+                announceInCall(
+                    "Entendi, não vou fazer isso. " +
+                        "O que você quer que eu faça?",
+                    live
+                )
+                return true
+            }
+            // Frase maior com negação + outro assunto: não
+            // dispara detector nenhum da ação negada; o modelo
+            // recebe a instrução de negação e responde o resto.
+            if (live) {
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: ele NEGOU uma " +
+                        "ação nesta fala. Não execute a ação " +
+                        "negada nem pesquise o objeto dela; " +
+                        "responda só ao restante do pedido.]",
+                    turnComplete = false
+                )
+            }
+            return false
         }
         // Mandar a lista do Não consegui pro Trevor (v3.1):
         // abre a página e o e-mail preenchido para ele confirmar
@@ -3603,6 +3642,73 @@ fun ChatApp() {
                 "continua; voltar desce uma etapa sem sair do app."
         }
         return when {
+            // Apagar conversa por voz até o final (v3.3): a
+            // confirmação sensível já foi conferida pelo
+            // aplicativo (uma vez só); aqui apaga de verdade,
+            // igual ao apagar da barra lateral (nota e áudios
+            // junto). Título ambíguo nunca apaga chutando.
+            lower.startsWith("apagar_conversa") -> {
+                val wanted = destino.substringAfter(":", "")
+                    .trim()
+                val normalizedWanted =
+                    CallModes.normalize(wanted)
+                val target = when {
+                    wanted.isBlank() ||
+                        normalizedWanted in setOf(
+                            "atual", "essa", "esta", "essa conversa",
+                            "esta conversa", "a atual"
+                        ) -> activeConversation()
+                    else -> {
+                        val exact = conversations.filter {
+                            CallModes.normalize(it.title) ==
+                                normalizedWanted
+                        }
+                        val partial = conversations.filter {
+                            CallModes.normalize(it.title)
+                                .contains(normalizedWanted) ||
+                                normalizedWanted.contains(
+                                    CallModes.normalize(it.title)
+                                )
+                        }
+                        val pool = exact.ifEmpty { partial }
+                        when {
+                            pool.size == 1 -> pool.first()
+                            pool.size > 1 -> return "Há " +
+                                "${pool.size} conversas parecidas " +
+                                "com \"$wanted\": " +
+                                pool.take(6).joinToString("; ") {
+                                    "\"${it.title}\""
+                                } + ". Pergunte a ele qual, " +
+                                "lendo os títulos, e não apague " +
+                                "nenhuma ainda."
+                            else -> null
+                        }
+                    }
+                }
+                if (target == null) {
+                    "Não achei a conversa \"$wanted\" para " +
+                        "apagar. Conversas: " +
+                        conversations.take(8)
+                            .joinToString("; ") {
+                                "\"${it.title}\""
+                            } + ". Pergunte qual é, sem apagar " +
+                        "outra no lugar."
+                } else {
+                    val title = target.title
+                    deleteConversationNote(target)
+                    deleteAudioFiles(target.messages)
+                    conversations.removeAll { it.id == target.id }
+                    if (activeConversationId == target.id) {
+                        activeConversationId =
+                            conversations.firstOrNull()?.id
+                    }
+                    messagesVersion++
+                    persistConversations()
+                    "Apaguei a conversa \"$title\". Confirme " +
+                        "falando uma vez só que apagou; não " +
+                        "peça confirmação de novo."
+                }
+            }
             lower.startsWith("modelo:") -> {
                 val name = destino.substringAfter(":").trim()
                 val model = provider.models.firstOrNull {
@@ -3807,6 +3913,8 @@ fun ChatApp() {
                     "copiar_lista_nao_consegui, " +
                     "provedores, personalizacao, cerebro, voz, " +
                     "controle, avisos, atualizacao, chamada, " +
+                    "apagar_conversa:TITULO, " +
+                    "apagar_conversa_atual, " +
                     "voltar, modelo:NOME, agente:NOME, " +
                     "provedor:NOME."
             }
@@ -4016,7 +4124,7 @@ fun ChatApp() {
                         }) {
                             Icon(
                                 Icons.Filled.Phone,
-                                contentDescription = "Chamada de voz",
+                                contentDescription = if (callActive) "Voltar para a chamada" else "Chamada de voz",
                                 modifier = Modifier.size(28.dp)
                             )
                         }
@@ -4793,35 +4901,6 @@ fun ChatApp() {
                 (context as? MainActivity)?.authenticateBiometric { ok ->
                     if (ok) locked = false
                 } ?: run { locked = false }
-            }
-        }
-
-        if (callActive && !callScreenVisible && !locked) {
-            // Chamada minimizada dentro do app: bolinha para voltar
-            // para a tela da chamada (a chamada continua).
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(end = 16.dp, bottom = 118.dp),
-                contentAlignment = Alignment.BottomEnd
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shadowElevation = 6.dp,
-                    modifier = Modifier.size(52.dp).clickable {
-                        callScreenVisible = true
-                    }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Filled.Phone,
-                            contentDescription = "Voltar para a chamada",
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
             }
         }
 
@@ -6614,7 +6693,8 @@ private fun CallOverlay(
                 )
             }
             if (understanding.isNotBlank()) {
-                // Linha de entendimento (v3.2): uma linha só, para
+                // Linha do que ela está fazendo AGORA (v3.3):
+                // uma linha só, atualizada a cada passo, para
                 // ele corrigir falando ("não, o outro").
                 Spacer(Modifier.height(6.dp))
                 Text(
@@ -6622,7 +6702,7 @@ private fun CallOverlay(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,
-                    maxLines = 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -10039,6 +10119,35 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "envia escondido. E o botão \"Copiar todos os " +
             "textos\" copia a lista inteira para colar no corpo " +
             "do e-mail."
+    )
+    Aviso(
+        "Balõezinhos numerados e sequência em silêncio (v3.3)",
+        "Quando ela está controlando outra tela (YouTube e " +
+            "outros aplicativos), aparecem balõezinhos pequenos " +
+            "e meio transparentes com números sobre os itens " +
+            "que ela identificou — os mesmos números da lista " +
+            "dela. Você pode comandar pelo número, tipo " +
+            "\"salva o 3 pra assistir mais tarde\", e os dois " +
+            "falam do mesmo item. Os balõezinhos não bloqueiam " +
+            "seu toque nem o vídeo e somem quando o controle " +
+            "para ou a tela muda sem dar para acompanhar. Para " +
+            "aparecerem, precisa da permissão de exibir sobre " +
+            "outros aplicativos liberada (Configurações → " +
+            "Controlar o celular → Liberar a bolinha " +
+            "flutuante) e das chavinhas Controlar o celular e " +
+            "Bolinha flutuante ligadas em Comandos ativos. Na " +
+            "tela da chamada, uma linha mostra o que ela está " +
+            "fazendo agora, a cada passo. Sequência que você " +
+            "ditar ela executa na ordem, sem narrar cada passo " +
+            "e só o que você pediu. Comando negado não " +
+            "executa: \"não pesquise isso\" não pesquisa " +
+            "\"isso\". Apagar conversa falando ela confirma " +
+            "qual é uma vez só, apaga e para de perguntar. A " +
+            "bolinha laranja de telefone de cima do microfone " +
+            "saiu: voltar para a chamada minimizada é pelo " +
+            "botão de telefone lá em cima. E a barra dos " +
+            "botões do Android acompanha o tema do aplicativo " +
+            "(branca no tema branco)."
     )
     Aviso(
         "Entender e associar comandos (v3.2)",

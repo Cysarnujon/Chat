@@ -30,8 +30,34 @@ object CallSearch {
             "me manda|manda|me passa|passa)( pra mim| para mim)?( a[íi])?[: ]*"
     )
 
-    /** A fala é um pedido de pesquisa? */
-    fun isSearchRequest(spoken: String): Boolean = trigger.containsMatchIn(spoken)
+    /**
+     * Pesquisa negada (v3.3 — exemplo dele: "não pesquise
+     * isso" e ela pesquisava "isso"). O "não" antes do verbo
+     * de pesquisar cancela a pesquisa; a frase inteira manda,
+     * não a palavra isolada.
+     */
+    fun isNegatedSearch(spoken: String): Boolean {
+        val text = java.text.Normalizer.normalize(
+            spoken.lowercase(), java.text.Normalizer.Form.NFD
+        ).replace(Regex("\\p{Mn}+"), "")
+        val negated = Regex(
+            "\\bnao (quero que (voce )?|precisa |vai |pode )?" +
+                "(pesquis\\w*|procur\\w*|busc\\w*|encontr\\w*)\\b"
+        ).find(text) ?: Regex(
+            "\\bsem (pesquisar|procurar|buscar)\\b"
+        ).find(text) ?: return false
+        // "não pesquise isso, pesquisa aquilo": o pedido
+        // positivo depois vale.
+        val after = text.substring(negated.range.last + 1)
+        return !Regex(
+            "\\b(mas|agora|entao)\\b.*\\b(pesquis\\w*|" +
+                "procur\\w*|busc\\w*)\\b"
+        ).containsMatchIn(after)
+    }
+
+    /** A fala é um pedido de pesquisa? Negado não é (v3.3). */
+    fun isSearchRequest(spoken: String): Boolean =
+        !isNegatedSearch(spoken) && trigger.containsMatchIn(spoken)
 
     /** O pedido é de vídeo (YouTube)? */
     fun wantsVideo(spoken: String): Boolean =

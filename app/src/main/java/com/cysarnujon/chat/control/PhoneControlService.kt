@@ -28,7 +28,15 @@ class PhoneControlService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         // Nada é registrado: a tela só é lida na hora de uma ação
         // pedida pelo usuário na chamada (ver PhoneControl).
+        // Exceção (v3.3): com balõezinhos numerados visíveis, a
+        // mudança de tela ressincroniza/esconde os marcadores
+        // para nunca apontarem para o item errado.
         if (instance == null) instance = this
+        if (event != null && ScreenMarkers.isVisible) {
+            PhoneControl.noteScreenEvent(
+                event.packageName?.toString().orEmpty()
+            )
+        }
     }
 
     override fun onInterrupt() {
@@ -41,6 +49,7 @@ class PhoneControlService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        ScreenMarkers.hide()
         if (instance === this) instance = null
         super.onDestroy()
     }

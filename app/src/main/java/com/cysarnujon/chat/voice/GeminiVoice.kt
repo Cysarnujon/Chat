@@ -247,6 +247,13 @@ class GeminiLiveCall(
     // reconecta uma vez sem elas para não quebrar a chamada normal.
     @Volatile private var toolsEnabled = toolDeclarations != null && onToolCall != null
     @Volatile private var retriedWithoutTools = false
+    // VAD paciente (v2.7): esperar o usuário concluir o raciocínio.
+    // Se o modelo recusar a configuração, reconecta sem ela.
+    @Volatile private var vadEnabled = true
+    @Volatile private var retriedWithoutVad = false
+    // Comando "espere" (v2.7): corta o áudio dela na hora e não
+    // retoma sozinha; volta a tocar quando o usuário falar de novo.
+    @Volatile private var modelAudioMuted = false
     private val cancelledToolIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private val cleanModel = model.trim().ifBlank { "gemini-4-live" }
@@ -277,6 +284,16 @@ class GeminiLiveCall(
             startConnection()
             return
         }
+        if (running.get() && !setupDone && vadEnabled && !retriedWithoutVad) {
+            // Modelo recusou a configuração de espera do VAD:
+            // reconecta do jeito padrão, sem quebrar a chamada.
+            retriedWithoutVad = true
+            vadEnabled = false
+            try { webSocket?.cancel() } catch (_: Exception) {}
+            webSocket = null
+            startConnection()
+            return
+        }
         if (!running.get() || !failed.compareAndSet(false, true)) return
         running.set(false)
         setupDone = false
@@ -295,6 +312,9 @@ class GeminiLiveCall(
         running.set(true)
         failed.set(false)
         retriedWithoutTools = false
+        vadEnabled = true
+        retriedWithoutVad = false
+        modelAudioMuted = false
         toolsEnabled = toolDeclarations != null && onToolCall != null
         cancelledToolIds.clear()
         startConnection()
@@ -337,6 +357,31 @@ class GeminiLiveCall(
                     ))
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
+                    .apply {
+                        if (vadEnabled) {
+                            // Esperar concluir o raciocínio (v2.7):
+                            // fim de fala menos sensível e silêncio
+                            // maior antes de ela responder.
+                            put(
+                                "realtimeInputConfig",
+                                JSONObject().put(
+                                    "automaticActivityDetection",
+                                    JSONObject()
+                                        .put("disabled", false)
+                                        .put(
+                                            "startOfSpeechSensitivity",
+                                            "START_SENSITIVITY_LOW"
+                                        )
+                                        .put(
+                                            "endOfSpeechSensitivity",
+                                            "END_SENSITIVITY_LOW"
+                                        )
+                                        .put("prefixPaddingMs", 300)
+                                        .put("silenceDurationMs", 1700)
+                                )
+                            )
+                        }
+                    }
                     .apply {
                         if (toolsEnabled && toolDeclarations != null) {
                             put(
@@ -478,6 +523,16 @@ class GeminiLiveCall(
         if (server.optBoolean("interrupted")) player.flush()
         server.optJSONObject("inputTranscription")?.optString("text")
             ?.takeIf { it.isNotBlank() }?.let { chunk ->
+                // Usuário voltou a falar depois do "espere": libera
+                // o áudio dela para a próxima resposta.
+                val normalizedChunk = chunk.lowercase()
+                if (modelAudioMuted &&
+                    !normalizedChunk.contains("espere") &&
+                    !normalizedChunk.contains("espera") &&
+                    !normalizedChunk.contains("pera")
+                ) {
+                    modelAudioMuted = false
+                }
                 synchronized(userTranscript) { userTranscript.append(chunk) }
                 val full = synchronized(userTranscript) { userTranscript.toString() }
                 onTranscript(full)
@@ -494,7 +549,7 @@ class GeminiLiveCall(
             val part = parts.getJSONObject(i)
             val inline = part.optJSONObject("inlineData")
             val data = inline?.optString("data").orEmpty()
-            if (data.isNotBlank()) {
+            if (data.isNotBlank() && !modelAudioMuted) {
                 onStatus("Falando...")
                 player.write(Base64.decode(data, Base64.DEFAULT))
             }
@@ -623,7 +678,18 @@ class GeminiLiveCall(
      * v2.3): o modelo recebe como turno do usuário e responde falando
      * sobre ele. Devolve false se a sessão não estiver pronta.
      */
-    fun sendTextContext(text: String): Boolean {
+    /**
+     * Comando "espere" (v2.7): corta o áudio dela imediatamente no
+     * aplicativo e segura o resto da resposta; ela não retoma
+     * sozinha — só volta a tocar quando o usuário falar de novo.
+     */
+    fun silenceModelAudio() {
+        modelAudioMuted = true
+        player.flush()
+        onStatus("Aguardando você continuar...")
+    }
+
+    fun sendTextContext(text: String, turnComplete: Boolean = true): Boolean {
         if (!isCurrent() || !setupDone) return false
         val msg = JSONObject().put(
             "clientContent",
@@ -637,7 +703,7 @@ class GeminiLiveCall(
                         )
                     )
                 )
-                .put("turnComplete", true)
+                .put("turnComplete", turnComplete)
         )
         return try {
             webSocket?.send(msg.toString()) == true

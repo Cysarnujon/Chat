@@ -1,0 +1,449 @@
+package com.cysarnujon.chat.voice
+
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.util.Base64
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import com.cysarnujon.chat.MainActivity
+import com.cysarnujon.chat.R
+import com.cysarnujon.chat.control.PhoneControl
+import kotlin.math.abs
+
+/**
+ * Bolinha flutuante da chamada (v2.7 — pedido do usuário: a
+ * janelinha era um quadrado; ele quer uma bolinha pequena com o
+ * ícone do aplicativo).
+ *
+ * Bolinha redonda com o balãozinho do ícone, arrastável para os
+ * cantos, por cima dos outros aplicativos durante a chamada:
+ * - tocar volta para a chamada no Chat;
+ * - arrastar até embaixo (aparece o X vermelho) e soltar encerra;
+ * - segurar mostra um X ao lado para encerrar sem abrir tudo;
+ * - o anel em volta indica ouvindo (verde), falando (azul) ou
+ *   controlando o celular (laranja), sem texto grande.
+ *
+ * Exige a permissão de sobreposição do Android ("exibir sobre
+ * outros aplicativos"), liberada pelo usuário em Configurações →
+ * Controlar o celular. Sem ela, a chamada usa a janelinha PiP de
+ * antes, como reserva.
+ */
+class CallBubbleService : Service() {
+
+    private var windowManager: WindowManager? = null
+    private var bubbleView: FrameLayout? = null
+    private var ringView: View? = null
+    private var closeTarget: TextView? = null
+    private var params: WindowManager.LayoutParams? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        instance = this
+        showBubble()
+    }
+
+    override fun onStartCommand(
+        intent: Intent?,
+        flags: Int,
+        startId: Int
+    ): Int {
+        if (bubbleView == null) showBubble()
+        updateRing()
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        hideBubble()
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
+
+    private fun dp(value: Int): Int =
+        (value * resources.displayMetrics.density).toInt()
+
+    private fun showBubble() {
+        if (!canShow(this)) {
+            stopSelf()
+            return
+        }
+        val wm = getSystemService(WindowManager::class.java) ?: return
+        windowManager = wm
+        val size = dp(BUBBLE_DP)
+
+        val root = FrameLayout(this)
+        val ring = View(this).apply {
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(3), Color.parseColor("#4ADE80"))
+            }
+        }
+        ringView = ring
+        root.addView(
+            ring,
+            FrameLayout.LayoutParams(size, size)
+        )
+        val icon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            val bitmap = loadIconBitmap(this@CallBubbleService)
+            if (bitmap != null) setImageBitmap(bitmap)
+            else setImageResource(R.mipmap.ic_launcher)
+            // Recorta a imagem em círculo (a bolinha).
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(
+                    view: View,
+                    outline: android.graphics.Outline
+                ) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            clipToOutline = true
+        }
+        val inset = dp(3)
+        root.addView(
+            icon,
+            FrameLayout.LayoutParams(size - inset * 2, size - inset * 2)
+                .apply { setMargins(inset, inset, inset, inset) }
+        )
+        root.contentDescription =
+            "Bolinha da chamada. Toque para voltar, arraste para " +
+                "mover, arraste para baixo para encerrar."
+
+        val type = if (Build.VERSION.SDK_INT >= 26) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val layoutParams = WindowManager.LayoutParams(
+            size,
+            size,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = resources.displayMetrics.widthPixels - size - dp(12)
+            y = dp(140)
+        }
+        params = layoutParams
+        root.setOnTouchListener(BubbleTouchListener())
+        try {
+            wm.addView(root, layoutParams)
+            bubbleView = root
+        } catch (_: Exception) {
+            stopSelf()
+            return
+        }
+        updateRing()
+    }
+
+    private fun hideBubble() {
+        val wm = windowManager
+        bubbleView?.let { view ->
+            try {
+                wm?.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        bubbleView = null
+        hideCloseTarget()
+    }
+
+    /** Anel discreto: ouvindo/falando/controlando. */
+    fun updateRing() {
+        val color = when {
+            stateControlling -> "#FB923C"
+            stateSpeaking -> "#38BDF8"
+            stateListening -> "#4ADE80"
+            else -> "#9CA3AF"
+        }
+        try {
+            (ringView?.background as? GradientDrawable)
+                ?.setStroke(dp(3), Color.parseColor(color))
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun showCloseTarget() {
+        if (closeTarget != null) return
+        val wm = windowManager ?: return
+        val size = dp(64)
+        val target = TextView(this).apply {
+            text = "✕"
+            textSize = 26f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#E03131"))
+            }
+            contentDescription = "Encerrar a chamada"
+        }
+        val type = if (Build.VERSION.SDK_INT >= 26) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+        val layoutParams = WindowManager.LayoutParams(
+            size,
+            size,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(48)
+        }
+        try {
+            wm.addView(target, layoutParams)
+            closeTarget = target
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun hideCloseTarget() {
+        closeTarget?.let { view ->
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+        closeTarget = null
+    }
+
+    private fun endCallFromBubble() {
+        hideCloseTarget()
+        try {
+            sendBroadcast(
+                Intent(CallForegroundService.ACTION_END_CALL)
+                    .setPackage(packageName)
+            )
+        } catch (_: Exception) {
+        }
+        VoiceSessions.stopAll(this)
+        stopSelf()
+    }
+
+    private fun openCall() {
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+            )
+        } catch (_: Exception) {
+        }
+        // A tela da chamada esconde a bolinha ao voltar (ON_START);
+        // esconde já aqui também para não ficar por cima do app.
+        stopSelf()
+    }
+
+    private inner class BubbleTouchListener : View.OnTouchListener {
+        private var startX = 0
+        private var startY = 0
+        private var touchX = 0f
+        private var touchY = 0f
+        private var downAt = 0L
+        private var moved = false
+        private var longPressShown = false
+
+        override fun onTouch(view: View, event: MotionEvent): Boolean {
+            val layoutParams = params ?: return false
+            val wm = windowManager ?: return false
+            when (event.actionMasked) {
+                MotionEvent.ACTION_OUTSIDE -> {
+                    // Toque fora da bolinha pausa a autorrolagem.
+                    PhoneControl.noteOutsideTouch()
+                    return true
+                }
+                MotionEvent.ACTION_DOWN -> {
+                    startX = layoutParams.x
+                    startY = layoutParams.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    downAt = System.currentTimeMillis()
+                    moved = false
+                    longPressShown = false
+                    view.postDelayed({
+                        if (!moved && bubbleView != null) {
+                            longPressShown = true
+                            showCloseTarget()
+                        }
+                    }, 550)
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (abs(dx) > dp(8) || abs(dy) > dp(8)) {
+                        moved = true
+                        layoutParams.x = startX + dx
+                        layoutParams.y = startY + dy
+                        try {
+                            wm.updateViewLayout(view, layoutParams)
+                        } catch (_: Exception) {
+                        }
+                        val screenH =
+                            resources.displayMetrics.heightPixels
+                        if (event.rawY > screenH * 0.78f) {
+                            showCloseTarget()
+                        } else if (!longPressShown) {
+                            hideCloseTarget()
+                        }
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val screenH = resources.displayMetrics.heightPixels
+                    val screenW = resources.displayMetrics.widthPixels
+                    val overClose = closeTarget != null &&
+                        event.rawY > screenH * 0.78f
+                    hideCloseTarget()
+                    if (overClose && moved) {
+                        endCallFromBubble()
+                        return true
+                    }
+                    if (!moved &&
+                        System.currentTimeMillis() - downAt < 550
+                    ) {
+                        openCall()
+                        return true
+                    }
+                    if (longPressShown && !moved) {
+                        // Segurar mostrou o X: tocar na bolinha de
+                        // novo volta; o X some sozinho.
+                        return true
+                    }
+                    // Gruda no canto mais perto.
+                    val size = dp(BUBBLE_DP)
+                    layoutParams.x = if (layoutParams.x + size / 2 <
+                        screenW / 2
+                    ) {
+                        dp(10)
+                    } else {
+                        screenW - size - dp(10)
+                    }
+                    layoutParams.y = layoutParams.y.coerceIn(
+                        dp(48),
+                        screenH - size - dp(80)
+                    )
+                    try {
+                        wm.updateViewLayout(view, layoutParams)
+                    } catch (_: Exception) {
+                    }
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    companion object {
+        private const val BUBBLE_DP = 60
+
+        @Volatile
+        private var instance: CallBubbleService? = null
+
+        // Estado discreto do anel, atualizado pela tela da chamada.
+        @Volatile var stateListening = false
+        @Volatile var stateSpeaking = false
+        @Volatile var stateControlling = false
+
+        /** O usuário liberou exibir sobre outros aplicativos? */
+        fun canShow(context: Context): Boolean =
+            Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context)
+
+        /** Abre a tela do Android para liberar a sobreposição. */
+        fun openPermissionSettings(context: Context): Boolean = try {
+            context.startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            )
+            true
+        } catch (_: Exception) {
+            try {
+                context.startActivity(
+                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION)
+                        .apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                )
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        fun show(context: Context) {
+            if (!canShow(context)) return
+            try {
+                context.startService(
+                    Intent(context, CallBubbleService::class.java)
+                )
+            } catch (_: Exception) {
+                // Sem poder subir serviço em segundo plano: a
+                // chamada segue pela notificação/PiP.
+            }
+        }
+
+        fun hide(context: Context) {
+            try {
+                context.stopService(
+                    Intent(context, CallBubbleService::class.java)
+                )
+            } catch (_: Exception) {
+            }
+        }
+
+        /** Atualiza o anel da bolinha (ouvindo/falando/controlando). */
+        fun updateState(
+            listening: Boolean,
+            speaking: Boolean,
+            controlling: Boolean
+        ) {
+            stateListening = listening
+            stateSpeaking = speaking
+            stateControlling = controlling
+            instance?.updateRing()
+        }
+
+        /**
+         * Ícone do aplicativo (balãozinho enviado pelo usuário),
+         * guardado em texto base64 em res/raw para o código poder
+         * ser publicado e o build gerar os PNGs do ícone.
+         */
+        fun loadIconBitmap(context: Context): Bitmap? = try {
+            val text = context.resources
+                .openRawResource(R.raw.app_icon_base64)
+                .bufferedReader().use { it.readText() }
+            val bytes = Base64.decode(text, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}

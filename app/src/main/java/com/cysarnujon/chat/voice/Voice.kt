@@ -90,6 +90,24 @@ class VoiceRecognizer(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-BR")
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            // Esperar concluir o raciocínio (v2.7): silêncio maior
+            // antes de fechar a frase (alguns reconhecedores
+            // ignoram estes extras; a junção de trechos na tela da
+            // chamada cobre o resto).
+            putExtra(
+                RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                1900L
+            )
+            putExtra(
+                RecognizerIntent
+                    .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                1900L
+            )
+            putExtra(
+                RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
+                4000L
+            )
         }
         rec.startListening(intent)
     }

@@ -244,6 +244,7 @@ import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.control.PhoneControl
 import com.cysarnujon.chat.control.PhoneControlService
+import com.cysarnujon.chat.voice.CallBubbleService
 import com.cysarnujon.chat.voice.CallForegroundService
 import com.cysarnujon.chat.voice.GeminiLiveCall
 import com.cysarnujon.chat.voice.PcmPlayer
@@ -354,7 +355,17 @@ class MainActivity : ComponentActivity() {
     /** Liga/desliga a entrada automática na janelinha conforme a chamada. */
     fun setCallPipEnabled(enabled: Boolean) {
         try {
-            if (enabled) setPictureInPictureParams(callPipParams())
+            // Com a bolinha liberada (v2.7), ela substitui o PiP
+            // quadrado: nada de entrada automática na janelinha.
+            if (enabled && CallBubbleService.canShow(this)) {
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    setPictureInPictureParams(
+                        PictureInPictureParams.Builder()
+                            .setAutoEnterEnabled(false)
+                            .build()
+                    )
+                }
+            } else if (enabled) setPictureInPictureParams(callPipParams())
             else if (android.os.Build.VERSION.SDK_INT >= 31) {
                 setPictureInPictureParams(
                     PictureInPictureParams.Builder()
@@ -370,6 +381,12 @@ class MainActivity : ComponentActivity() {
     /** Saiu do app com chamada ativa: vai para a janelinha flutuante. */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (CallState.active && CallBubbleService.canShow(this)) {
+            // Bolinha pequena com o ícone do app (v2.7) em vez do
+            // quadrado do PiP; tocar nela volta para a chamada.
+            CallBubbleService.show(this)
+            return
+        }
         if (CallState.active && !isInPictureInPictureMode) {
             try {
                 enterPictureInPictureMode(callPipParams())
@@ -1300,6 +1317,76 @@ fun ChatApp() {
     }
 
     /** Prévia de uma voz na página Configurações -> Voz. */
+    // Captura/autorrolagem (v2.7): registrados aqui porque usam
+    // ensureConversation/persistConversations/speakReply.
+    LaunchedEffect(Unit) {
+        // Captura de tela pedida falando (v2.7): imagem na conversa.
+        PhoneControl.onScreenshot = { path ->
+            scope.launch {
+                try {
+                    val bitmap = android.graphics.BitmapFactory
+                        .decodeFile(path)
+                    if (bitmap != null) {
+                        val scaled = if (bitmap.width > 720) {
+                            android.graphics.Bitmap.createScaledBitmap(
+                                bitmap,
+                                720,
+                                (bitmap.height * 720f / bitmap.width)
+                                    .toInt().coerceAtLeast(1),
+                                true
+                            )
+                        } else bitmap
+                        val out = java.io.ByteArrayOutputStream()
+                        scaled.compress(
+                            android.graphics.Bitmap.CompressFormat.JPEG,
+                            62,
+                            out
+                        )
+                        val dataUrl = "data:image/jpeg;base64," +
+                            Base64.encodeToString(
+                                out.toByteArray(), Base64.NO_WRAP
+                            )
+                        val conv = ensureConversation()
+                        conv.messages.add(
+                            ChatMessage(
+                                role = "assistant",
+                                text = "Captura da tela:",
+                                attachments = listOf(
+                                    Attachment(
+                                        name = "captura-da-tela.jpg",
+                                        mimeType = "image/jpeg",
+                                        dataUrl = dataUrl
+                                    )
+                                )
+                            )
+                        )
+                        conv.updatedAt = System.currentTimeMillis()
+                        messagesVersion++
+                        persistConversations()
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+        // Leitura da autorrolagem (v2.7): na ao vivo injeta na
+        // sessão para ela ler; na comum, lê em voz alta aqui.
+        PhoneControl.onAutoScrollText = { text ->
+            scope.launch {
+                if (!callActive) return@launch
+                if (callUsesLive) {
+                    liveCall?.sendTextContext(
+                        "[Mensagem do aplicativo: conteúdo novo da " +
+                            "tela durante a autorrolagem. Leia em voz " +
+                            "alta de forma direta, sem repetir o que " +
+                            "já leu e sem explicar demais.]\n" + text
+                    )
+                } else {
+                    speakReply(text) {}
+                }
+            }
+        }
+    }
+
     fun previewVoice(voiceName: String, onFinished: () -> Unit) {
         if (store.getKey("gemini").isNullOrBlank()) {
             toast(
@@ -1698,6 +1785,18 @@ fun ChatApp() {
      */
     fun handleCommonCallSpeech(spoken: String) {
         callTranscript = spoken
+        // Comando "espere" (v2.7): para de falar na hora e aguarda
+        // quieta, sem mandar o comando para o modelo responder.
+        if (PhoneControl.isWaitCommand(spoken)) {
+            PhoneControl.pauseAutoScroll()
+            speakGeneration++
+            speaker.stop()
+            activePcmPlayer?.stop()
+            activePcmPlayer = null
+            callStatus = "Aguardando você continuar..."
+            startListeningInCall()
+            return
+        }
         // Controle do celular (v2.5): parar, confirmar ou novo pedido.
         if (PhoneControl.noteUserSpeech(spoken)) {
             pendingCommonControl = null
@@ -1739,7 +1838,15 @@ fun ChatApp() {
         }
         if (!CallSearch.isSearchRequest(spoken) && !webSearch) {
             callStatus = "Pensando..."
-            sendMessage(spoken, emptyList(), { reply -> onCommonCallReply(reply) })
+            sendMessage(
+                spoken, emptyList(),
+                { reply -> onCommonCallReply(reply) },
+                extraWebContext = "Você está numa chamada de voz: " +
+                    "responda falando, de forma DIRETA e breve, sem " +
+                    "muitas explicações, a não ser que o usuário peça " +
+                    "explicação. Espere ele concluir o raciocínio " +
+                    "antes de responder."
+            )
             return
         }
         val query = CallSearch.extractQuery(spoken)
@@ -1837,11 +1944,54 @@ fun ChatApp() {
         }
     }
 
+    // Esperar concluir o raciocínio (v2.7): frase que termina no
+    // meio (conjunção/preposição) é juntada com o trecho seguinte
+    // em vez de responder interrompendo.
+    var pendingSpeech by remember { mutableStateOf("") }
+    var pendingSpeechJob by remember { mutableStateOf<Job?>(null) }
+    fun handleCallSpeechPatient(spoken: String) {
+        val clean = spoken.trim()
+        if (clean.isBlank()) return
+        val combined = if (pendingSpeech.isBlank()) clean
+            else "$pendingSpeech $clean"
+        pendingSpeechJob?.cancel()
+        pendingSpeechJob = null
+        val lastWord = combined.lowercase()
+            .split(Regex("\\s+")).lastOrNull()
+            ?.trim(',', '.', '!', '?')
+            .orEmpty()
+        val incomplete = lastWord in setOf(
+            "e", "ou", "mas", "que", "para", "pra", "com", "sem",
+            "porque", "entao", "então", "ai", "aí", "de", "do", "da",
+            "no", "na", "em", "um", "uma", "o", "a", "se", "quando"
+        )
+        val isCommand = PhoneControl.isWaitCommand(combined) ||
+            Regex("\\b(para|pare|cancela|sim|nao|não)\\b")
+                .containsMatchIn(combined.lowercase()) &&
+                combined.split(Regex("\\s+")).size <= 3
+        if (incomplete && !isCommand) {
+            pendingSpeech = combined
+            callTranscript = combined
+            callStatus = "Ouvindo... pode concluir"
+            pendingSpeechJob = scope.launch {
+                kotlinx.coroutines.delay(4500)
+                if (currentCallActive && pendingSpeech == combined) {
+                    pendingSpeech = ""
+                    currentCallSpeech(combined)
+                }
+            }
+            startListeningInCall()
+            return
+        }
+        pendingSpeech = ""
+        currentCallSpeech(combined)
+    }
+
     callRecognizer = remember {
         VoiceRecognizer(
             context = context,
             onPartial = { callTranscript = it },
-            onFinal = { spoken -> currentCallSpeech(spoken) },
+            onFinal = { spoken -> handleCallSpeechPatient(spoken) },
             onErrorPt = { msg ->
                 if (currentCallActive) {
                     callStatus = msg
@@ -1896,7 +2046,8 @@ fun ChatApp() {
                     memoryText = memoryText, brainText = brainText()
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
                     "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta." +
-                    PhoneControl.systemInstruction(),
+                    PhoneControl.systemInstruction() +
+                    PhoneControl.callBehaviorInstruction(),
                 onStatus = { status -> scope.launch { if (callActive && gen == callGeneration) callStatus = status } },
                 onTranscript = { text -> scope.launch { if (callActive && gen == callGeneration) callTranscript = text } },
                 onError = { msg ->
@@ -1913,6 +2064,21 @@ fun ChatApp() {
                 onUserTranscript = { text ->
                     scope.launch {
                         if (!callActive || gen != callGeneration) return@launch
+                        // Comando "espere" (v2.7): corta o áudio dela
+                        // na hora no app e ela aguarda quieta.
+                        if (PhoneControl.isWaitCommand(text)) {
+                            PhoneControl.pauseAutoScroll()
+                            liveCall?.silenceModelAudio()
+                            callStatus = "Aguardando você continuar..."
+                            liveCall?.sendTextContext(
+                                "[Mensagem do aplicativo: o usuário " +
+                                    "disse espere. Pare de falar e " +
+                                    "aguarde quieta até ele continuar; " +
+                                    "não responda a esta mensagem.]",
+                                turnComplete = false
+                            )
+                            return@launch
+                        }
                         // Parar/confirmar o controle do celular (v2.5).
                         if (PhoneControl.noteUserSpeech(text)) {
                             liveCall?.sendTextContext(
@@ -1975,6 +2141,9 @@ fun ChatApp() {
         liveSearchJob = null
         commonControlJob?.cancel()
         commonControlJob = null
+        pendingSpeechJob?.cancel()
+        pendingSpeechJob = null
+        pendingSpeech = ""
         liveCall?.stop()
         liveCall = null
         callUsesLive = false
@@ -2210,8 +2379,18 @@ fun ChatApp() {
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> appInBackground = true
-                Lifecycle.Event.ON_START -> appInBackground = false
+                Lifecycle.Event.ON_STOP -> {
+                    appInBackground = true
+                    // Saiu do app na chamada: bolinha flutuante
+                    // (se liberada) por cima dos outros apps.
+                    if (callActive && CallBubbleService.canShow(context)) {
+                        CallBubbleService.show(context)
+                    }
+                }
+                Lifecycle.Event.ON_START -> {
+                    appInBackground = false
+                    CallBubbleService.hide(context)
+                }
                 else -> {}
             }
         }
@@ -2233,6 +2412,16 @@ fun ChatApp() {
                 callStatus.ifBlank { "Chamada de voz em andamento" }
             )
         }
+    }
+    // Anel da bolinha: ouvindo/falando/controlando (v2.7).
+    LaunchedEffect(callActive, callStatus, controllingPhone, callListening) {
+        CallBubbleService.updateState(
+            listening = callActive && callListening,
+            speaking = callActive &&
+                callStatus.contains("Falando", ignoreCase = true),
+            controlling = callActive && controllingPhone
+        )
+        if (!callActive) CallBubbleService.hide(context)
     }
     LaunchedEffect(PendingIntents.endCall) {
         if (PendingIntents.endCall) {
@@ -6292,6 +6481,57 @@ private fun PhoneControlSettingsSection() {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        // Bolinha flutuante da chamada (v2.7).
+        Spacer(Modifier.height(24.dp))
+        Text(
+            "Bolinha flutuante da chamada",
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.height(8.dp))
+        var bubbleAllowed by remember {
+            mutableStateOf(CallBubbleService.canShow(context))
+        }
+        LaunchedEffect(Unit) {
+            while (true) {
+                bubbleAllowed = CallBubbleService.canShow(context)
+                kotlinx.coroutines.delay(1000)
+            }
+        }
+        Text(
+            if (bubbleAllowed) {
+                "Liberada: ao sair do aplicativo durante a chamada, " +
+                    "aparece uma bolinha pequena com o ícone do Chat " +
+                    "por cima dos outros aplicativos. Toque nela para " +
+                    "voltar, arraste para mover e arraste para baixo " +
+                    "até o X para encerrar."
+            } else {
+                "Não liberada: sem esta permissão, a chamada usa a " +
+                    "janelinha quadrada de antes. Para a bolinha " +
+                    "pequena com o ícone do aplicativo aparecer por " +
+                    "cima dos outros aplicativos, libere " +
+                    "\"exibir sobre outros aplicativos\" para o Chat."
+            },
+            style = MaterialTheme.typography.bodyLarge
+        )
+        if (!bubbleAllowed) {
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    CallBubbleService.openPermissionSettings(context)
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text("Liberar a bolinha flutuante")
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Na tela que abrir, ligue a chavinha do Chat e volte " +
+                    "para cá: aqui tem que aparecer \"Liberada\".",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
     }
 }
 
@@ -7541,6 +7781,80 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "dono bloqueou para tocar fora do YouTube (comum no " +
             "YouTube Music) é evitado na pesquisa e, se só houver " +
             "ele, aparece uma vez só com o botão de abrir no YouTube."
+    )
+    Aviso(
+        "Novo ícone do aplicativo (v2.7)",
+        "O ícone do Chat agora é o balãozinho branco de conversa " +
+            "com olhinhos e sorrisinho no fundo preto. Ele aparece " +
+            "na tela inicial, na gaveta de aplicativos e na " +
+            "bolinha flutuante da chamada."
+    )
+    Aviso(
+        "Bolinha flutuante da chamada (v2.7)",
+        "Ao sair do aplicativo durante a chamada, aparece uma " +
+            "bolinha pequena e redonda com o ícone do Chat por cima " +
+            "dos outros aplicativos, no lugar da janelinha " +
+            "quadrada. Toque nela para voltar para a chamada, " +
+            "arraste para mover para o canto que quiser e arraste " +
+            "para baixo até o X vermelho para encerrar sem abrir o " +
+            "aplicativo (segurar a bolinha também mostra o X). O " +
+            "anel em volta mostra, sem texto: verde ouvindo, azul " +
+            "falando e laranja controlando o celular. Para a " +
+            "bolinha aparecer, libere \"exibir sobre outros " +
+            "aplicativos\" em Configurações → Controlar o celular, " +
+            "no botão \"Liberar a bolinha flutuante\". Sem essa " +
+            "permissão, a chamada usa a janelinha quadrada de " +
+            "antes. A notificação da chamada continua com o botão " +
+            "Encerrar."
+    )
+    Aviso(
+        "Navegação completa e autorrolagem (v2.7)",
+        "Na chamada, com o controle ligado, dá para pedir: abrir " +
+            "configurações rápidas, trocar de aplicativo, fechar o " +
+            "aplicativo, rolar para cima, baixo, esquerda e " +
+            "direita com distância, arrastar item, dar zoom com " +
+            "pinça, apagar texto, selecionar tudo, copiar, colar e " +
+            "cortar, abrir links e voltar, e \"volta para a " +
+            "chamada\". Autorrolagem lenta: peça \"rola " +
+            "devagarzinho\", \"mais devagar\", \"mais rápido\", " +
+            "\"para\" ou \"espere\" para pausar, \"rola até " +
+            "aparecer\" tal texto, \"volta ao topo\", \"vai até o " +
+            "fim\" e \"modo leitura\" (rola devagar lendo em voz " +
+            "alta, sem repetir). Tocar na tela também pausa a " +
+            "rolagem. Formulário é preenchido campo por campo, " +
+            "conferindo antes de enviar. Dá para tirar captura da " +
+            "tela falando (a imagem aparece na conversa; se o " +
+            "aplicativo bloquear a captura, ela avisa) e bloquear " +
+            "a tela falando. Se algo não der numa tela, ela diz e " +
+            "oferece outro jeito."
+    )
+    Aviso(
+        "Ela espera você concluir e é mais direta (v2.7)",
+        "Na chamada, ela espera você terminar o raciocínio antes " +
+            "de responder, sem interromper numa pausa curta no " +
+            "meio da frase. Se você disser \"espere\", ela para de " +
+            "falar na hora e aguarda quieta até você continuar, " +
+            "sem retomar sozinha. As respostas ficaram mais curtas " +
+            "e diretas; peça \"explica\" se quiser detalhe. As " +
+            "confirmações de segurança continuam (pagar, apagar, " +
+            "enviar e fechar aplicativo só depois do seu sim)."
+    )
+    Aviso(
+        "Atalhos prontos para pedir falando (v2.7)",
+        "Na chamada, pode pedir direto, que ela pede só o que " +
+            "faltar: mandar mensagem no WhatsApp ditando (confirma " +
+            "antes de enviar); pesquisar e abrir vídeo, música ou " +
+            "notícia e deixar tocando; ler artigo ou página com " +
+            "autorrolagem lenta (\"modo leitura\"); abrir " +
+            "configurações e mudar brilho, Wi-Fi, Bluetooth e modo " +
+            "avião (confirma antes de desligar conexão ou ligar o " +
+            "modo avião); criar alarme, lembrete e anotação; abrir " +
+            "a câmera, tirar foto, abrir a galeria e mostrar foto; " +
+            "pesquisar endereço e abrir no mapa com rota; comparar " +
+            "preço em aplicativo de compra, sem finalizar compra; " +
+            "fechar os aplicativos abertos e limpar as " +
+            "notificações (confirma antes); traduzir o texto da " +
+            "tela e ler em voz alta."
     )
     Aviso(
         "Controlar o celular por voz",

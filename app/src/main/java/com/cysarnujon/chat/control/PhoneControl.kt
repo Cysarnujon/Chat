@@ -4,12 +4,21 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.AlarmClock
+import android.provider.MediaStore
+import android.provider.Settings
+import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.text.Normalizer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -62,6 +71,29 @@ object PhoneControl {
     var controlling: Boolean = false
         private set
 
+    /**
+     * Texto novo lido na autorrolagem (v2.7): a tela da chamada
+     * injeta na sessão ao vivo ou lê em voz alta na comum.
+     */
+    @Volatile
+    var onAutoScrollText: ((String) -> Unit)? = null
+
+    /** Captura de tela salva (v2.7): caminho do PNG p/ a conversa. */
+    @Volatile
+    var onScreenshot: ((String) -> Unit)? = null
+
+    // Autorrolagem lenta (v2.7): roda em segundo plano enquanto a
+    // chamada continua; "para"/"espere"/toque do usuário pausa.
+    @Volatile private var autoScrollThread: Thread? = null
+    @Volatile private var autoScrollPaused = false
+    @Volatile private var autoScrollSpeed = "lenta"
+    @Volatile private var autoScrollReading = false
+    @Volatile private var autoScrollUntil: String? = null
+    @Volatile private var lastGestureAt = 0L
+    private val autoScrollSeen = HashSet<String>()
+
+    val autoScrolling: Boolean get() = autoScrollThread?.isAlive == true
+
     private fun setControlling(active: Boolean, action: String) {
         controlling = active
         try {
@@ -72,6 +104,7 @@ object PhoneControl {
 
     /** Começo de uma chamada: zera contadores e confirmações. */
     fun resetForCall() {
+        stopAutoScroll()
         steps.set(0)
         stopped.set(false)
         pendingSensitiveKey = null
@@ -82,6 +115,7 @@ object PhoneControl {
 
     /** Usuário disse para parar: nenhuma ação nova executa. */
     fun stop() {
+        stopAutoScroll()
         stopped.set(true)
         pendingSensitiveKey = null
         userConfirmed.set(false)
@@ -105,9 +139,43 @@ object PhoneControl {
      * pedido de confirmação libera UMA ação sensível.
      * Devolve true se foi um pedido de parar.
      */
+    private val waitPattern = Regex(
+        "\\b(espere|espera|perai|pera ai|aguarda|aguardar)\\b"
+    )
+
+    /** "espere" é comando: ela para de falar e aguarda (v2.7). */
+    fun isWaitCommand(spoken: String): Boolean =
+        waitPattern.containsMatchIn(normalize(spoken))
+
+    /** Pausa a autorrolagem sem encerrar o controle (v2.7). */
+    fun pauseAutoScroll() {
+        if (autoScrolling) {
+            autoScrollPaused = true
+            setControlling(true, "Autorrolagem pausada")
+        }
+    }
+
+    /**
+     * Toque do usuário fora da bolinha (v2.7): pausa a autorrolagem.
+     * Toques logo depois de um gesto nosso são ignorados (o gesto
+     * injetado também aparece como toque fora da bolinha).
+     */
+    fun noteOutsideTouch() {
+        if (autoScrolling && !autoScrollPaused &&
+            System.currentTimeMillis() - lastGestureAt > 1500
+        ) {
+            pauseAutoScroll()
+        }
+    }
+
     fun noteUserSpeech(spoken: String): Boolean {
         val text = normalize(spoken)
-        if (controlling && stopPattern.containsMatchIn(text)) {
+        if (isWaitCommand(spoken)) {
+            pauseAutoScroll()
+        }
+        if ((controlling || autoScrolling) &&
+            stopPattern.containsMatchIn(text)
+        ) {
             stop()
             return true
         }
@@ -136,7 +204,22 @@ object PhoneControl {
                 "(gaveta|menu de aplicativos|todos os aplicativos)\\b|" +
                 "\\b(abre|abrir|entra|entrar) (o|a|no|na) \\w+|" +
                 "\\btoca (no|na|em) \\w+|\\bclica (no|na|em) \\w+|" +
-                "\\b(volta|vai) (para|pra) (o inicio|a tela inicial)\\b"
+                "\\b(volta|vai) (para|pra) (o inicio|a tela inicial)\\b|" +
+                // Navegação completa, autorrolagem e atalhos (v2.7).
+                "\\b(autorrolagem|rola devagar|rolagem lenta|modo leitura|" +
+                "mais devagar|mais rapido|volta ao topo|vai ate o fim|" +
+                "configuracoes rapidas|troca de aplicativo|fecha o aplicativo|" +
+                "fecha os aplicativos|limpa as notificacoes|captura de tela|" +
+                "tira uma captura|bloqueia a tela|apaga a tela|da zoom|" +
+                "arrasta|seleciona tudo|copia o texto|cola o texto)\\b|" +
+                "\\b(cria|coloca|marca) (um )?(alarme|lembrete)\\b|" +
+                "\\b(anota|cria uma anotacao|abre a camera|tira uma foto|" +
+                "abre a galeria|mostra a foto|abre o mapa|como chego|" +
+                "liga o wifi|desliga o wifi|liga o bluetooth|" +
+                "desliga o bluetooth|modo aviao|aumenta o brilho|" +
+                "diminui o brilho|traduz a tela|traduz o que esta na tela|" +
+                "compara o preco|manda mensagem|manda uma mensagem)\\b|" +
+                "\\brola ate (aparecer|achar)\\b"
         ).containsMatchIn(text)
     }
 
@@ -235,10 +318,15 @@ object PhoneControl {
                     "Rola a tela: baixo = dedo sobe e o conteúdo desce; " +
                         "cima = dedo desce. Para a gaveta de " +
                         "aplicativos use abrir_gaveta, não deslizar.",
-                    JSONObject().put(
-                        "direcao",
-                        strProp("cima, baixo, esquerda ou direita")
-                    ),
+                    JSONObject()
+                        .put(
+                            "direcao",
+                            strProp("cima, baixo, esquerda ou direita")
+                        )
+                        .put(
+                            "distancia",
+                            strProp("pequena, normal ou grande")
+                        ),
                     listOf("direcao")
                 )
             )
@@ -250,6 +338,13 @@ object PhoneControl {
                         "Só marque enviar depois da confirmação do usuário.",
                     JSONObject()
                         .put("texto", strProp("Texto para escrever"))
+                        .put(
+                            "campo",
+                            strProp(
+                                "Nome/dica do campo (formulário campo " +
+                                    "a campo); vazio usa o campo focado"
+                            )
+                        )
                         .put(
                             "substituir",
                             boolProp("true apaga o que já está no campo")
@@ -265,10 +360,14 @@ object PhoneControl {
             .put(
                 tool(
                     "acao_global",
-                    "Ação do sistema: voltar, inicio, recentes ou notificacoes.",
+                    "Ação do sistema: voltar, inicio, recentes, " +
+                        "notificacoes ou configuracoes_rapidas.",
                     JSONObject().put(
                         "acao",
-                        strProp("voltar, inicio, recentes ou notificacoes")
+                        strProp(
+                            "voltar, inicio, recentes, notificacoes " +
+                                "ou configuracoes_rapidas"
+                        )
                     ),
                     listOf("acao")
                 )
@@ -283,6 +382,158 @@ object PhoneControl {
                         numProp("Segundos para esperar, de 1 a 5")
                     ),
                     listOf("segundos")
+                )
+            )
+            .put(
+                tool(
+                    "autorrolagem",
+                    "Rolagem automática LENTA e contínua, devagarzinho, " +
+                        "para acompanhar lendo (feed, artigo, página). " +
+                        "acao: iniciar, pausar, continuar, parar, " +
+                        "mais_devagar ou mais_rapido. velocidade: " +
+                        "bem_lenta, lenta ou media. ler=true lê o " +
+                        "conteúdo novo em voz alta enquanto rola. " +
+                        "ate_texto para quando esse texto aparecer. " +
+                        "Roda em segundo plano; o usuário pode falar " +
+                        "enquanto rola e mandar parar/espere.",
+                    JSONObject()
+                        .put("acao", strProp("iniciar, pausar, continuar, parar, mais_devagar ou mais_rapido"))
+                        .put("velocidade", strProp("bem_lenta, lenta ou media"))
+                        .put("ler", boolProp("true lê em voz alta enquanto rola"))
+                        .put("ate_texto", strProp("Parar quando este texto aparecer")),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
+                    "rolar_ate_texto",
+                    "Rola a tela para baixo até aparecer o texto " +
+                        "pedido, parando quando achar ou no fim da página.",
+                    JSONObject().put("texto", strProp("Texto procurado")),
+                    listOf("texto")
+                )
+            )
+            .put(
+                tool(
+                    "topo_fim",
+                    "Volta ao topo ou vai até o fim da página/lista.",
+                    JSONObject().put("destino", strProp("topo ou fim")),
+                    listOf("destino")
+                )
+            )
+            .put(
+                tool(
+                    "arrastar",
+                    "Arrasta um item de um ponto a outro: pelo texto " +
+                        "do item até o texto de destino, ou por " +
+                        "coordenadas x1/y1 até x2/y2.",
+                    JSONObject()
+                        .put("texto", strProp("Texto do item de origem"))
+                        .put("texto_destino", strProp("Texto do destino"))
+                        .put("x1", numProp("x de origem"))
+                        .put("y1", numProp("y de origem"))
+                        .put("x2", numProp("x de destino"))
+                        .put("y2", numProp("y de destino"))
+                        .put("confirmado", confirmed)
+                )
+            )
+            .put(
+                tool(
+                    "pinca",
+                    "Pinça com dois dedos para zoom: aproximar = " +
+                        "dedos se afastam e a tela dá zoom (amplia); " +
+                        "afastar = dedos se juntam e diminui o zoom.",
+                    JSONObject()
+                        .put("modo", strProp("aproximar ou afastar"))
+                        .put("x", numProp("x do centro (opcional)"))
+                        .put("y", numProp("y do centro (opcional)")),
+                    listOf("modo")
+                )
+            )
+            .put(
+                tool(
+                    "texto_campo",
+                    "No campo de texto focado: apagar, selecionar_tudo, " +
+                        "copiar, colar ou cortar.",
+                    JSONObject().put(
+                        "acao",
+                        strProp("apagar, selecionar_tudo, copiar, colar ou cortar")
+                    ),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
+                    "trocar_aplicativo",
+                    "Volta para o aplicativo anterior (recentes).",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "fechar_aplicativo",
+                    "Fecha um aplicativo pelos recentes (nome vazio = " +
+                        "o da frente). Só depois da confirmação do usuário.",
+                    JSONObject()
+                        .put("nome", strProp("Nome do aplicativo"))
+                        .put("confirmado", confirmed)
+                )
+            )
+            .put(
+                tool(
+                    "limpar_notificacoes",
+                    "Abre as notificações e limpa todas. Só depois da " +
+                        "confirmação do usuário.",
+                    JSONObject().put("confirmado", confirmed)
+                )
+            )
+            .put(
+                tool(
+                    "captura_tela",
+                    "Tira uma captura da tela e mostra na conversa do Chat.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "bloquear_tela",
+                    "Bloqueia/apaga a tela do celular.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "abrir_link",
+                    "Abre um endereço/link no aplicativo certo. Para " +
+                        "voltar depois, use acao_global voltar.",
+                    JSONObject().put("url", strProp("Endereço completo")),
+                    listOf("url")
+                )
+            )
+            .put(
+                tool(
+                    "voltar_chamada",
+                    "Volta para a tela da chamada no aplicativo Chat.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "atalho",
+                    "Atalho pronto: alarme (hora/minuto/texto), " +
+                        "lembrete, anotacao (texto), camera, galeria, " +
+                        "mapa (texto = endereço), wifi, bluetooth, " +
+                        "modo_aviao, brilho, configuracoes. Para " +
+                        "WhatsApp, vídeo/música/notícia, preço e " +
+                        "traduzir a tela, use as outras ferramentas " +
+                        "seguindo as instruções.",
+                    JSONObject()
+                        .put("nome", strProp("Nome do atalho"))
+                        .put("texto", strProp("Texto/endereço do atalho"))
+                        .put("hora", numProp("Hora do alarme (0-23)"))
+                        .put("minuto", numProp("Minuto do alarme (0-59)"))
+                        .put("confirmado", confirmed),
+                    listOf("nome")
                 )
             )
             .put(
@@ -323,6 +574,45 @@ object PhoneControl {
             "que você viu e peça orientação, sem tocar aleatório. Telas " +
             "protegidas (banco, senha) podem bloquear o controle: avise."
 
+
+    /** Comportamento na chamada (v2.7): direto, espera e atalhos. */
+    fun callBehaviorInstruction(): String =
+        "\nComportamento nesta chamada: seja DIRETA e breve, sem " +
+            "muitas explicações; só explique em detalhe se o usuário " +
+            "pedir. ESPERE o usuário concluir o raciocínio: se ele " +
+            "fizer uma pausa curta no meio da frase, não interrompa " +
+            "nem responda antes de ele terminar. Se ele disser " +
+            "\"espere\", \"espera\" ou \"peraí\", PARE de falar na " +
+            "hora e aguarde quieta até ele continuar; não retome " +
+            "sozinha. Navegação completa do Android: além de abrir " +
+            "aplicativo/tocar/rolar/escrever, você tem autorrolagem " +
+            "(lenta, devagarzinho, para ler feed/artigo; velocidades " +
+            "bem_lenta/lenta/media, mais_devagar/mais_rapido, pausar " +
+            "e continuar, ler em voz alta enquanto rola, rolar até " +
+            "um texto), rolar_ate_texto, topo_fim, arrastar, pinca " +
+            "(zoom), texto_campo (apagar/selecionar/copiar/colar), " +
+            "trocar_aplicativo, fechar_aplicativo, " +
+            "limpar_notificacoes, captura_tela, bloquear_tela, " +
+            "abrir_link, voltar_chamada e atalho. \"Modo leitura\" = " +
+            "autorrolagem lenta com ler=true. Atalhos prontos que o " +
+            "usuário pode pedir: mandar mensagem no WhatsApp " +
+            "ditando (abra o WhatsApp, ache a conversa pelo nome, " +
+            "escreva e CONFIRME antes de enviar); pesquisar e abrir " +
+            "vídeo/música/notícia e deixar tocando; ler artigo com " +
+            "autorrolagem lenta; mudar brilho/Wi-Fi/Bluetooth/modo " +
+            "avião pelo atalho (confirme antes de desligar conexão " +
+            "ou ligar modo avião); criar alarme/lembrete/anotação " +
+            "pelo atalho; abrir câmera/tirar foto/galeria/mostrar " +
+            "foto; pesquisar endereço e abrir no mapa com rota " +
+            "pelo atalho mapa; comparar preço em aplicativo de " +
+            "compra SEM finalizar compra; fechar aplicativos e " +
+            "limpar notificações (confirmando antes); traduzir o " +
+            "texto da tela (ver_tela) e ler a tradução em voz alta. " +
+            "Formulário: preencha campo por campo com escrever " +
+            "(argumento campo), confira os valores com o usuário e " +
+            "só envie depois do sim dele. Se algo não for possível " +
+            "numa tela, diga de forma breve e ofereça alternativa."
+
     /** Instrução equivalente para a chamada comum (ações estruturadas). */
     fun commonCallInstruction(): String =
         "O usuário pediu para você controlar o celular dele. Responda " +
@@ -330,7 +620,10 @@ object PhoneControl {
             "formato: {\"falar\":\"frase curta para falar ao usuário\"," +
             "\"acao\":{\"nome\":\"ver_tela|abrir_aplicativo|" +
             "abrir_gaveta|tocar|tocar_longo|deslizar|escrever|" +
-            "acao_global|esperar|" +
+            "acao_global|esperar|autorrolagem|rolar_ate_texto|" +
+            "topo_fim|arrastar|pinca|texto_campo|trocar_aplicativo|" +
+            "fechar_aplicativo|limpar_notificacoes|captura_tela|" +
+            "bloquear_tela|abrir_link|voltar_chamada|atalho|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -340,7 +633,31 @@ object PhoneControl {
             "confirmado}; deslizar {direcao: cima|baixo|esquerda|direita}; " +
             "escrever {texto, substituir, enviar, confirmado}; " +
             "acao_global {acao: voltar|inicio|recentes|notificacoes}; " +
-            "esperar {segundos}. Primeiro use ver_tela. Nunca digite " +
+            "esperar {segundos}; autorrolagem {acao: iniciar|" +
+            "pausar|continuar|parar|mais_devagar|mais_rapido, " +
+            "velocidade: bem_lenta|lenta|media, ler, ate_texto} " +
+            "(rolagem lenta devagarzinho p/ ler; modo leitura = " +
+            "iniciar lenta com ler=true); rolar_ate_texto {texto}; " +
+            "topo_fim {destino: topo|fim}; arrastar {texto, " +
+            "texto_destino} ou {x1,y1,x2,y2}; pinca {modo: " +
+            "aproximar|afastar}; texto_campo {acao: apagar|" +
+            "selecionar_tudo|copiar|colar|cortar}; " +
+            "trocar_aplicativo {}; fechar_aplicativo {nome, " +
+            "confirmado}; limpar_notificacoes {confirmado}; " +
+            "captura_tela {}; bloquear_tela {}; abrir_link {url}; " +
+            "voltar_chamada {}; atalho {nome: alarme|lembrete|" +
+            "anotacao|camera|galeria|mapa|wifi|bluetooth|" +
+            "modo_aviao|brilho|configuracoes, texto, hora, minuto, " +
+            "confirmado}. Atalhos: WhatsApp ditando (confirmar " +
+            "antes de enviar), vídeo/música/notícia tocando, ler " +
+            "artigo com autorrolagem, brilho/Wi-Fi/Bluetooth/modo " +
+            "avião (confirmar desligar conexão), alarme/lembrete/" +
+            "anotação, câmera/foto/galeria, mapa com rota, comparar " +
+            "preço sem comprar, fechar aplicativos/limpar " +
+            "notificações (confirmar), traduzir a tela lendo em voz " +
+            "alta. Formulário campo a campo com escrever {campo}, " +
+            "conferindo antes de enviar. Seja direto e breve, sem " +
+            "muitas explicações, salvo ele pedir. Primeiro use ver_tela. Nunca digite " +
             "senha/código. Antes de pagar, comprar, apagar ou enviar " +
             "mensagem/e-mail, responda com acao null perguntando a " +
             "confirmação em \"falar\" e só execute depois do sim dele, " +
@@ -424,7 +741,24 @@ object PhoneControl {
                 "abrir_gaveta" -> openAppDrawer()
                 "tocar" -> tap(args, longPress = false)
                 "tocar_longo" -> tap(args, longPress = true)
-                "deslizar" -> swipe(args.optString("direcao"))
+                "deslizar" -> swipe(
+                    args.optString("direcao"),
+                    args.optString("distancia")
+                )
+                "autorrolagem" -> autoScrollCommand(args)
+                "rolar_ate_texto" -> scrollUntilText(args.optString("texto"))
+                "topo_fim" -> scrollToEdge(args.optString("destino"))
+                "arrastar" -> drag(args)
+                "pinca" -> pinch(args)
+                "texto_campo" -> fieldTextAction(args.optString("acao"))
+                "trocar_aplicativo" -> switchApp()
+                "fechar_aplicativo" -> closeApp(args)
+                "limpar_notificacoes" -> clearNotifications(args)
+                "captura_tela" -> takeScreenshot(context)
+                "bloquear_tela" -> lockScreen()
+                "abrir_link" -> openLink(context, args.optString("url"))
+                "voltar_chamada" -> backToCall(context)
+                "atalho" -> shortcut(context, args)
                 "escrever" -> typeText(args)
                 "acao_global" -> globalAction(args.optString("acao"))
                 "esperar" -> {
@@ -458,7 +792,12 @@ object PhoneControl {
             "abrir_gaveta" -> "Abrindo a gaveta de aplicativos..."
             "tocar" -> "Tocando em \"${args.optString("texto")}\"..."
             "tocar_longo" -> "Segurando \"${args.optString("texto")}\"..."
-            "deslizar" -> "Rolando a tela..."
+                        "deslizar" -> "Rolando a tela..."
+            "autorrolagem" -> "Autorrolagem lenta..."
+            "captura_tela" -> "Tirando captura da tela..."
+            "atalho" -> "Fazendo o atalho..."
+            "fechar_aplicativo" -> "Fechando aplicativo..."
+            "trocar_aplicativo" -> "Trocando de aplicativo..."
             "escrever" -> "Escrevendo na tela..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."
@@ -564,7 +903,9 @@ object PhoneControl {
     private val sensitivePattern = Regex(
         "\\b(pagar|pagamento|comprar|compra|finalizar compra|pix|" +
             "transferir|transferencia|apagar|excluir|deletar|remover|" +
-            "enviar|mandar|assinar|confirmar pedido|fazer pedido)\\b"
+            "enviar|mandar|assinar|confirmar pedido|fazer pedido|" +
+            "fechar aplicativo|fechar aplicativos|limpar notificacoes|" +
+            "modo aviao|desligar wifi|desligar bluetooth)\\b"
     )
 
     /**
@@ -651,6 +992,7 @@ object PhoneControl {
         durationMs: Long
     ): Boolean {
         val svc = service() ?: return false
+        lastGestureAt = System.currentTimeMillis()
         val latch = CountDownLatch(1)
         var completed = false
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
@@ -940,7 +1282,7 @@ object PhoneControl {
         )
     }
 
-    private fun swipe(direction: String): JSONObject {
+    private fun swipe(direction: String, distance: String = ""): JSONObject {
         val svc = service() ?: return notEnabledResult()
         val dir = normalize(direction.trim())
         val root = try {
@@ -954,23 +1296,28 @@ object PhoneControl {
         val height = if (bounds.height() > 0) bounds.height() else 1920
         val cx = width / 2f
         val cy = height / 2f
+        val frac = when (normalize(distance.trim())) {
+            "pequena", "pouco", "curta" -> 0.14f
+            "grande", "muito", "longa" -> 0.42f
+            else -> 0.28f
+        }
         val path = Path()
         when (dir) {
             "baixo", "para baixo", "descer" -> {
-                path.moveTo(cx, cy + height * 0.28f)
-                path.lineTo(cx, cy - height * 0.28f)
+                path.moveTo(cx, cy + height * frac)
+                path.lineTo(cx, cy - height * frac)
             }
             "cima", "para cima", "subir" -> {
-                path.moveTo(cx, cy - height * 0.28f)
-                path.lineTo(cx, cy + height * 0.28f)
+                path.moveTo(cx, cy - height * frac)
+                path.lineTo(cx, cy + height * frac)
             }
             "esquerda", "para esquerda" -> {
-                path.moveTo(cx + width * 0.32f, cy)
-                path.lineTo(cx - width * 0.32f, cy)
+                path.moveTo(cx + width * (frac + 0.04f), cy)
+                path.lineTo(cx - width * (frac + 0.04f), cy)
             }
             "direita", "para direita" -> {
-                path.moveTo(cx - width * 0.32f, cy)
-                path.lineTo(cx + width * 0.32f, cy)
+                path.moveTo(cx - width * (frac + 0.04f), cy)
+                path.lineTo(cx + width * (frac + 0.04f), cy)
             }
             else -> return result(
                 false,
@@ -1005,7 +1352,18 @@ object PhoneControl {
             screenSummary()
         )
         val nodes = collectNodes(root)
-        val field = nodes.firstOrNull { it.node.isEditable && it.node.isFocused }
+        val wantedField = normalize(args.optString("campo").trim())
+        val field = (if (wantedField.isNotBlank()) {
+            nodes.firstOrNull {
+                it.node.isEditable &&
+                    normalize(it.label).contains(wantedField)
+            } ?: nodes.firstOrNull {
+                it.node.isEditable &&
+                    wantedField.contains(normalize(it.label)) &&
+                    it.label.isNotBlank()
+            }
+        } else null)
+            ?: nodes.firstOrNull { it.node.isEditable && it.node.isFocused }
             ?: nodes.firstOrNull { it.node.isEditable }
             ?: return result(
                 false,
@@ -1133,10 +1491,14 @@ object PhoneControl {
             "notificacoes", "notificacao" ->
                 AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS to
                     "abri as notificações"
+            "configuracoes_rapidas", "configuracoes rapidas",
+            "ajustes rapidos" ->
+                AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS to
+                    "abri as configurações rápidas"
             else -> return result(
                 false,
                 "Ação \"$action\" não entendida. Use voltar, inicio, " +
-                    "recentes ou notificacoes.",
+                    "recentes, notificacoes ou configuracoes_rapidas.",
                 screenSummary()
             )
         }
@@ -1152,4 +1514,972 @@ object PhoneControl {
             screenSummary()
         )
     }
+
+    // ---- Navegação completa + autorrolagem lenta (v2.7) ----
+
+    private fun screenSize(): Pair<Int, Int> {
+        val root = try {
+            service()?.rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        }
+        val bounds = Rect()
+        root?.getBoundsInScreen(bounds)
+        val width = if (bounds.width() > 0) bounds.width() else 1080
+        val height = if (bounds.height() > 0) bounds.height() else 1920
+        return width to height
+    }
+
+    /** Um passo curto e suave de rolagem para baixo (autorrolagem). */
+    private fun gentleScrollStep(fraction: Float, durationMs: Long): Boolean {
+        val (width, height) = screenSize()
+        val cx = width / 2f
+        val cy = height * 0.58f
+        val path = Path().apply {
+            moveTo(cx, cy + height * fraction / 2)
+            lineTo(cx, cy - height * fraction / 2)
+        }
+        return gesture(path, durationMs)
+    }
+
+    private fun speedParams(speed: String): Pair<Float, Long> =
+        when (speed) {
+            // distância (fração da tela) to pausa entre passos (ms)
+            "bem_lenta" -> 0.10f to 2600L
+            "media" -> 0.22f to 1000L
+            else -> 0.15f to 1700L // lenta (padrão, devagarzinho)
+        }
+
+    private fun normalizeSpeed(raw: String): String =
+        when (normalize(raw.trim()).replace(' ', '_')) {
+            "bem_lenta", "muito_lenta", "devagarzinho" -> "bem_lenta"
+            "media", "normal", "rapida" -> "media"
+            else -> "lenta"
+        }
+
+    fun stopAutoScroll() {
+        val thread = autoScrollThread
+        autoScrollThread = null
+        autoScrollPaused = false
+        autoScrollUntil = null
+        try { thread?.interrupt() } catch (_: Exception) {}
+    }
+
+    private fun autoScrollCommand(args: JSONObject): JSONObject {
+        if (service() == null) return notEnabledResult()
+        val action = normalize(args.optString("acao").trim())
+            .replace(' ', '_')
+        when (action) {
+            "parar", "para" -> {
+                stopAutoScroll()
+                setControlling(false, "")
+                return result(true, "Autorrolagem parada.", screenSummary())
+            }
+            "pausar", "pausa" -> {
+                pauseAutoScroll()
+                return result(
+                    true,
+                    "Autorrolagem pausada. Diga continuar para retomar.",
+                    screenSummary()
+                )
+            }
+            "mais_devagar", "mais_lenta" -> {
+                autoScrollSpeed = when (autoScrollSpeed) {
+                    "media" -> "lenta"
+                    else -> "bem_lenta"
+                }
+                setControlling(
+                    true,
+                    "Autorrolagem ${autoScrollSpeed.replace('_', ' ')}..."
+                )
+                return result(
+                    true,
+                    "Autorrolagem mais devagar (${autoScrollSpeed}).",
+                    screenSummary()
+                )
+            }
+            "mais_rapido", "mais_rapida" -> {
+                autoScrollSpeed = when (autoScrollSpeed) {
+                    "bem_lenta" -> "lenta"
+                    else -> "media"
+                }
+                setControlling(
+                    true,
+                    "Autorrolagem ${autoScrollSpeed.replace('_', ' ')}..."
+                )
+                return result(
+                    true,
+                    "Autorrolagem mais rápida (${autoScrollSpeed}).",
+                    screenSummary()
+                )
+            }
+            "continuar", "continua", "retomar" -> {
+                if (autoScrolling) {
+                    autoScrollPaused = false
+                    setControlling(true, "Autorrolagem lenta...")
+                    return result(
+                        true, "Autorrolagem retomada.", screenSummary()
+                    )
+                }
+                // Sem autorrolagem ativa: continuar = iniciar.
+            }
+            "iniciar", "inicia", "comecar", "comeca", "" -> Unit
+            else -> return result(
+                false,
+                "Ação de autorrolagem \"$action\" não entendida. Use " +
+                    "iniciar, pausar, continuar, parar, mais_devagar " +
+                    "ou mais_rapido.",
+                screenSummary()
+            )
+        }
+        // Iniciar (ou reiniciar com novos parâmetros).
+        val speedArg = args.optString("velocidade")
+        if (speedArg.isNotBlank()) autoScrollSpeed = normalizeSpeed(speedArg)
+        if (args.has("ler")) autoScrollReading = args.optBoolean("ler")
+        val until = args.optString("ate_texto").trim()
+        autoScrollUntil = until.ifBlank { null }
+        stopAutoScroll()
+        stopped.set(false)
+        autoScrollPaused = false
+        synchronized(autoScrollSeen) { autoScrollSeen.clear() }
+        setControlling(true, "Autorrolagem lenta...")
+        val thread = Thread {
+            val startedAt = System.currentTimeMillis()
+            var unchangedRounds = 0
+            var lastSignature = ""
+            try {
+                while (!Thread.currentThread().isInterrupted &&
+                    !stopped.get() &&
+                    System.currentTimeMillis() - startedAt < 10 * 60_000L
+                ) {
+                    if (autoScrollPaused) {
+                        Thread.sleep(400)
+                        continue
+                    }
+                    val (_, nodes) = screenNodes()
+                    val labels = nodes.map { it.label.trim() }
+                        .filter { it.length >= 3 }
+                    // Chegou no texto procurado?
+                    val target = autoScrollUntil
+                    if (!target.isNullOrBlank() &&
+                        labels.any {
+                            normalize(it).contains(normalize(target))
+                        }
+                    ) {
+                        setControlling(false, "")
+                        onAutoScrollText?.invoke(
+                            "[Autorrolagem: achei \"$target\" na tela e parei.]"
+                        )
+                        break
+                    }
+                    // Leitura em voz alta: só o conteúdo novo.
+                    if (autoScrollReading) {
+                        val fresh = synchronized(autoScrollSeen) {
+                            labels.filter { autoScrollSeen.add(it) }
+                        }
+                        if (fresh.isNotEmpty()) {
+                            onAutoScrollText?.invoke(
+                                fresh.take(12).joinToString(". ")
+                                    .take(900)
+                            )
+                        }
+                    }
+                    val signature = labels.take(20).joinToString("|")
+                    if (signature == lastSignature && signature.isNotBlank()) {
+                        unchangedRounds++
+                        if (unchangedRounds >= 4) {
+                            setControlling(false, "")
+                            onAutoScrollText?.invoke(
+                                "[Autorrolagem: cheguei ao fim da página e parei.]"
+                            )
+                            break
+                        }
+                    } else {
+                        unchangedRounds = 0
+                        lastSignature = signature
+                    }
+                    val (fraction, pauseMs) = speedParams(autoScrollSpeed)
+                    gentleScrollStep(fraction, 900)
+                    Thread.sleep(pauseMs)
+                }
+            } catch (_: InterruptedException) {
+                // Parada pedida: sai quieto.
+            } catch (_: Exception) {
+            } finally {
+                if (autoScrollThread === Thread.currentThread()) {
+                    autoScrollThread = null
+                }
+            }
+        }
+        thread.isDaemon = true
+        autoScrollThread = thread
+        thread.start()
+        return result(
+            true,
+            "Autorrolagem ${autoScrollSpeed.replace('_', ' ')} " +
+                "iniciada" +
+                (if (autoScrollReading) ", lendo em voz alta" else "") +
+                (if (until.isNotBlank()) ", até aparecer \"$until\"" else "") +
+                ". Ela roda em segundo plano; o usuário pode mandar " +
+                "mais devagar, mais rápido, pausar, espere ou parar. " +
+                "Responda de forma breve e continue ouvindo.",
+            screenSummary()
+        )
+    }
+
+    private fun scrollUntilText(text: String): JSONObject {
+        if (service() == null) return notEnabledResult()
+        if (text.isBlank()) {
+            return result(false, "Faltou o texto procurado.", screenSummary())
+        }
+        val target = normalize(text.trim())
+        repeat(25) { round ->
+            if (stopped.get()) {
+                return result(false, "O usuário mandou parar.", screenSummary())
+            }
+            val (_, nodes) = screenNodes()
+            val found = nodes.firstOrNull {
+                normalize(it.label).contains(target)
+            }
+            if (found != null) {
+                return result(
+                    true,
+                    "Achei \"$text\" na tela: \"${found.label.take(90)}\".",
+                    screenSummary()
+                )
+            }
+            if (round == 24) return@repeat
+            gentleScrollStep(0.34f, 420)
+            Thread.sleep(650)
+        }
+        return result(
+            false,
+            "Rolei a página e não achei \"$text\". Diga ao usuário " +
+                "que não apareceu e ofereça continuar rolando ou " +
+                "procurar outra coisa.",
+            screenSummary()
+        )
+    }
+
+    private fun scrollToEdge(destination: String): JSONObject {
+        if (service() == null) return notEnabledResult()
+        val toTop = normalize(destination.trim()) in
+            listOf("topo", "inicio", "comeco", "cima")
+        var lastSignature = ""
+        var unchanged = 0
+        repeat(18) {
+            if (stopped.get()) {
+                return result(false, "O usuário mandou parar.", screenSummary())
+            }
+            val (_, nodes) = screenNodes()
+            val signature = nodes.take(15).joinToString("|") { it.label }
+            if (signature == lastSignature && signature.isNotBlank()) {
+                unchanged++
+                if (unchanged >= 2) {
+                    return result(
+                        true,
+                        if (toTop) "Voltei ao topo da página."
+                        else "Cheguei ao fim da página.",
+                        screenSummary()
+                    )
+                }
+            } else {
+                unchanged = 0
+                lastSignature = signature
+            }
+            // Topo: dedo desce (conteúdo volta); fim: dedo sobe.
+            val (width, height) = screenSize()
+            val cx = width / 2f
+            val cy = height / 2f
+            val path = Path().apply {
+                if (toTop) {
+                    moveTo(cx, cy - height * 0.34f)
+                    lineTo(cx, cy + height * 0.34f)
+                } else {
+                    moveTo(cx, cy + height * 0.34f)
+                    lineTo(cx, cy - height * 0.34f)
+                }
+            }
+            gesture(path, 360)
+            Thread.sleep(550)
+        }
+        return result(
+            true,
+            if (toTop) "Rolei de volta para o topo (confira a tela)."
+            else "Rolei até perto do fim (confira a tela).",
+            screenSummary()
+        )
+    }
+
+    private fun drag(args: JSONObject): JSONObject {
+        if (service() == null) return notEnabledResult()
+        val label = args.optString("texto").trim()
+        if (label.isNotBlank()) {
+            sensitiveGate(
+                key = "arrastar:$label",
+                description = "arrastar \"$label\"",
+                confirmedArg = args.optBoolean("confirmado", false)
+            )?.let { return it }
+        }
+        val fromNode = if (label.isNotBlank()) findNode(label) else null
+        if (label.isNotBlank() && fromNode == null) {
+            return result(
+                false,
+                "Não achei \"$label\" na tela para arrastar.",
+                screenSummary()
+            )
+        }
+        val destLabel = args.optString("texto_destino").trim()
+        val toNode = if (destLabel.isNotBlank()) findNode(destLabel) else null
+        if (destLabel.isNotBlank() && toNode == null) {
+            return result(
+                false,
+                "Não achei o destino \"$destLabel\" na tela.",
+                screenSummary()
+            )
+        }
+        val x1 = fromNode?.bounds?.centerX()?.toFloat()
+            ?: args.optDouble("x1", -1.0).toFloat()
+        val y1 = fromNode?.bounds?.centerY()?.toFloat()
+            ?: args.optDouble("y1", -1.0).toFloat()
+        val x2 = toNode?.bounds?.centerX()?.toFloat()
+            ?: args.optDouble("x2", -1.0).toFloat()
+        val y2 = toNode?.bounds?.centerY()?.toFloat()
+            ?: args.optDouble("y2", -1.0).toFloat()
+        if (x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0) {
+            return result(
+                false,
+                "Faltou origem/destino do arrastar. Use texto e " +
+                    "texto_destino, ou coordenadas x1/y1/x2/y2.",
+                screenSummary()
+            )
+        }
+        // Segura um instante no item e arrasta devagar (listas e
+        // ícones só aceitam arrastar com essa pausa inicial).
+        val path = Path().apply {
+            moveTo(x1, y1)
+            lineTo(x1, y1)
+            lineTo(x2, y2)
+        }
+        val svc = service() ?: return notEnabledResult()
+        lastGestureAt = System.currentTimeMillis()
+        val latch = CountDownLatch(1)
+        var completed = false
+        val stroke = GestureDescription.StrokeDescription(path, 0, 900)
+        val dispatched = try {
+            svc.dispatchGesture(
+                GestureDescription.Builder().addStroke(stroke).build(),
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(
+                        gestureDescription: GestureDescription?
+                    ) {
+                        completed = true
+                        latch.countDown()
+                    }
+
+                    override fun onCancelled(
+                        gestureDescription: GestureDescription?
+                    ) {
+                        latch.countDown()
+                    }
+                },
+                null
+            )
+        } catch (_: Exception) {
+            false
+        }
+        if (dispatched) latch.await(3, TimeUnit.SECONDS)
+        Thread.sleep(800)
+        return result(
+            completed,
+            if (completed) "Arrastei o item para o destino."
+            else "Não consegui arrastar (o aplicativo pode não aceitar).",
+            screenSummary()
+        )
+    }
+
+    private fun pinch(args: JSONObject): JSONObject {
+        val svc = service() ?: return notEnabledResult()
+        val zoomIn = normalize(args.optString("modo").trim()) in
+            listOf("aproximar", "ampliar", "zoom", "mais")
+        val (width, height) = screenSize()
+        val cx = args.optDouble("x", width / 2.0).toFloat()
+        val cy = args.optDouble("y", height / 2.0).toFloat()
+        val near = width * 0.08f
+        val far = width * 0.30f
+        val startGap = if (zoomIn) near else far
+        val endGap = if (zoomIn) far else near
+        val left = Path().apply {
+            moveTo(cx - startGap, cy)
+            lineTo(cx - endGap, cy)
+        }
+        val right = Path().apply {
+            moveTo(cx + startGap, cy)
+            lineTo(cx + endGap, cy)
+        }
+        lastGestureAt = System.currentTimeMillis()
+        val latch = CountDownLatch(1)
+        var completed = false
+        val dispatched = try {
+            svc.dispatchGesture(
+                GestureDescription.Builder()
+                    .addStroke(
+                        GestureDescription.StrokeDescription(left, 0, 500)
+                    )
+                    .addStroke(
+                        GestureDescription.StrokeDescription(right, 0, 500)
+                    )
+                    .build(),
+                object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(
+                        gestureDescription: GestureDescription?
+                    ) {
+                        completed = true
+                        latch.countDown()
+                    }
+
+                    override fun onCancelled(
+                        gestureDescription: GestureDescription?
+                    ) {
+                        latch.countDown()
+                    }
+                },
+                null
+            )
+        } catch (_: Exception) {
+            false
+        }
+        if (dispatched) latch.await(3, TimeUnit.SECONDS)
+        Thread.sleep(600)
+        return result(
+            completed,
+            if (completed) {
+                if (zoomIn) "Dei zoom (aproximei a tela)."
+                else "Diminuí o zoom da tela."
+            } else {
+                "Não consegui fazer a pinça nesta tela."
+            },
+            screenSummary()
+        )
+    }
+
+    private fun fieldTextAction(actionRaw: String): JSONObject {
+        if (service() == null) return notEnabledResult()
+        val action = normalize(actionRaw.trim()).replace(' ', '_')
+        val root = try {
+            service()?.rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return result(
+            false, "Não consegui ler a tela.", screenSummary()
+        )
+        val nodes = collectNodes(root)
+        val field = nodes.firstOrNull { it.node.isEditable && it.node.isFocused }
+            ?: nodes.firstOrNull { it.node.isEditable }
+            ?: return result(
+                false,
+                "Não achei campo de texto nesta tela. Toque no campo " +
+                    "primeiro.",
+                screenSummary()
+            )
+        if (field.node.isPassword && action in listOf("copiar", "cortar")) {
+            return result(
+                false,
+                "Campo de senha: não copio nem corto o conteúdo.",
+                screenSummary()
+            )
+        }
+        val node = field.node
+        val textLength = node.text?.length ?: 0
+        fun selectAll(): Boolean = try {
+            val bundle = Bundle().apply {
+                putInt(
+                    AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_START_INT,
+                    0
+                )
+                putInt(
+                    AccessibilityNodeInfo
+                        .ACTION_ARGUMENT_SELECTION_END_INT,
+                    textLength
+                )
+            }
+            node.performAction(
+                AccessibilityNodeInfo.ACTION_SET_SELECTION, bundle
+            )
+        } catch (_: Exception) {
+            false
+        }
+        val ok = when (action) {
+            "apagar", "limpar" -> try {
+                val bundle = Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo
+                            .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        ""
+                    )
+                }
+                node.performAction(
+                    AccessibilityNodeInfo.ACTION_SET_TEXT, bundle
+                )
+            } catch (_: Exception) {
+                false
+            }
+            "selecionar_tudo", "selecionar" -> selectAll()
+            "copiar" -> selectAll() && try {
+                node.performAction(AccessibilityNodeInfo.ACTION_COPY)
+            } catch (_: Exception) {
+                false
+            }
+            "cortar" -> selectAll() && try {
+                node.performAction(AccessibilityNodeInfo.ACTION_CUT)
+            } catch (_: Exception) {
+                false
+            }
+            "colar" -> try {
+                node.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            } catch (_: Exception) {
+                false
+            }
+            else -> return result(
+                false,
+                "Ação de campo \"$actionRaw\" não entendida. Use " +
+                    "apagar, selecionar_tudo, copiar, colar ou cortar.",
+                screenSummary()
+            )
+        }
+        Thread.sleep(450)
+        return result(
+            ok,
+            if (ok) "Pronto: $action no campo \"${field.label}\"."
+            else "O aplicativo não aceitou $action neste campo.",
+            screenSummary()
+        )
+    }
+
+    private fun switchApp(): JSONObject {
+        val svc = service() ?: return notEnabledResult()
+        try {
+            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        } catch (_: Exception) {
+        }
+        Thread.sleep(1100)
+        if (stopped.get()) {
+            return result(false, "O usuário mandou parar.", screenSummary())
+        }
+        // Nos recentes, o aplicativo anterior costuma ficar no cartão
+        // parcialmente visível à esquerda; tocar nele alterna.
+        val (width, height) = screenSize()
+        val tapped = tapAt((width * 0.16f).toInt(), height / 2, false)
+        Thread.sleep(1100)
+        val (pkg, _) = screenNodes()
+        val inRecents = "launcher" in pkg.lowercase() &&
+            screenNodes().second.any {
+                normalize(it.label).contains("limpar tudo") ||
+                    normalize(it.label).contains("fechar tudo")
+            }
+        return result(
+            tapped && !inRecents,
+            if (tapped && !inRecents) {
+                "Troquei para o aplicativo anterior."
+            } else {
+                "Abri os recentes, mas não confirmei a troca. Veja " +
+                    "a tela e toque no cartão do aplicativo desejado " +
+                    "pelo nome dele."
+            },
+            screenSummary()
+        )
+    }
+
+    private fun closeApp(args: JSONObject): JSONObject {
+        val svc = service() ?: return notEnabledResult()
+        val name = args.optString("nome").trim()
+        sensitiveGate(
+            key = "fechar_aplicativo:$name",
+            description = "fechar aplicativo" +
+                if (name.isNotBlank()) " $name" else "",
+            confirmedArg = args.optBoolean("confirmado", false)
+        )?.let { return it }
+        try {
+            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+        } catch (_: Exception) {
+        }
+        Thread.sleep(1100)
+        val (width, height) = screenSize()
+        val card = if (name.isNotBlank()) findNode(name) else null
+        if (name.isNotBlank() && card == null) {
+            return result(
+                false,
+                "Abri os recentes, mas não achei o cartão do \"$name\". " +
+                    "Veja os itens e diga o que apareceu.",
+                screenSummary()
+            )
+        }
+        val cx = card?.bounds?.centerX()?.toFloat() ?: width / 2f
+        val cy = card?.bounds?.centerY()?.toFloat() ?: height / 2f
+        val path = Path().apply {
+            moveTo(cx, cy)
+            lineTo(cx, height * 0.08f)
+        }
+        val ok = gesture(path, 420)
+        Thread.sleep(900)
+        return result(
+            ok,
+            if (ok) {
+                "Fechei o aplicativo" +
+                    (if (name.isNotBlank()) " $name" else "") +
+                    " pelos recentes (sem forçar parada)."
+            } else {
+                "Não consegui fechar pelos recentes. O usuário pode " +
+                    "arrastar o cartão para cima ele mesmo."
+            },
+            screenSummary()
+        )
+    }
+
+    private fun clearNotifications(args: JSONObject): JSONObject {
+        val svc = service() ?: return notEnabledResult()
+        sensitiveGate(
+            key = "limpar_notificacoes",
+            description = "limpar notificacoes",
+            confirmedArg = args.optBoolean("confirmado", false)
+        )?.let { return it }
+        try {
+            svc.performGlobalAction(
+                AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS
+            )
+        } catch (_: Exception) {
+        }
+        Thread.sleep(1000)
+        val button = listOf(
+            "Limpar tudo", "Limpar todas", "Limpar", "Apagar tudo"
+        ).firstNotNullOfOrNull { findNode(it) }
+            ?: return result(
+                false,
+                "Abri as notificações, mas não achei botão de limpar " +
+                    "(pode não haver notificação). Veja a tela abaixo.",
+                screenSummary()
+            )
+        var ok = try {
+            button.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } catch (_: Exception) {
+            false
+        }
+        if (!ok) {
+            ok = tapAt(
+                button.bounds.centerX(), button.bounds.centerY(), false
+            )
+        }
+        Thread.sleep(800)
+        return result(
+            ok,
+            if (ok) "Limpei as notificações."
+            else "Achei o botão, mas não consegui tocar nele.",
+            screenSummary()
+        )
+    }
+
+    private fun takeScreenshot(context: Context): JSONObject {
+        val svc = service() ?: return notEnabledResult()
+        if (Build.VERSION.SDK_INT < 30) {
+            return result(
+                false,
+                "Captura de tela pelo controle precisa de Android 11 " +
+                    "ou mais novo neste aparelho.",
+                screenSummary()
+            )
+        }
+        val latch = CountDownLatch(1)
+        var savedPath: String? = null
+        var failure: String? = null
+        try {
+            svc.takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                context.mainExecutor,
+                object : AccessibilityService.TakeScreenshotCallback {
+                    override fun onSuccess(
+                        screenshot: AccessibilityService.ScreenshotResult
+                    ) {
+                        try {
+                            val bitmap = Bitmap.wrapHardwareBuffer(
+                                screenshot.hardwareBuffer,
+                                screenshot.colorSpace
+                            )?.copy(Bitmap.Config.ARGB_8888, false)
+                            screenshot.hardwareBuffer.close()
+                            if (bitmap == null) {
+                                failure = "imagem vazia"
+                            } else {
+                                val dir = File(
+                                    context.filesDir, "screenshots"
+                                ).apply { mkdirs() }
+                                val file = File(
+                                    dir,
+                                    "captura-${System.currentTimeMillis()}.png"
+                                )
+                                FileOutputStream(file).use { out ->
+                                    bitmap.compress(
+                                        Bitmap.CompressFormat.PNG, 100, out
+                                    )
+                                }
+                                savedPath = file.absolutePath
+                            }
+                        } catch (e: Exception) {
+                            failure = e.message ?: "erro ao salvar"
+                        }
+                        latch.countDown()
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        failure = "código $errorCode"
+                        latch.countDown()
+                    }
+                }
+            )
+        } catch (e: Exception) {
+            failure = e.message ?: "erro"
+            latch.countDown()
+        }
+        latch.await(6, TimeUnit.SECONDS)
+        val path = savedPath
+        return if (path != null) {
+            try {
+                onScreenshot?.invoke(path)
+            } catch (_: Exception) {
+            }
+            result(
+                true,
+                "Capturei a tela e coloquei a imagem na conversa do Chat.",
+                screenSummary(),
+                JSONObject().put("captura", path)
+            )
+        } else {
+            result(
+                false,
+                "O Android bloqueou a captura de tela" +
+                    (failure?.let { " ($it)" } ?: "") +
+                    " — comum em tela de banco/senha. Diga ao usuário " +
+                    "de forma breve.",
+                screenSummary()
+            )
+        }
+    }
+
+    private fun lockScreen(): JSONObject {
+        val svc = service() ?: return notEnabledResult()
+        if (Build.VERSION.SDK_INT < 28) {
+            return result(
+                false,
+                "Bloquear a tela pelo controle não é possível neste " +
+                    "Android antigo; o usuário pode apertar o botão " +
+                    "de energia.",
+                screenSummary()
+            )
+        }
+        val ok = try {
+            svc.performGlobalAction(
+                AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN
+            )
+        } catch (_: Exception) {
+            false
+        }
+        return result(
+            ok,
+            if (ok) "Tela bloqueada."
+            else "Não consegui bloquear a tela.",
+            if (ok) null else screenSummary()
+        )
+    }
+
+    private fun openLink(context: Context, url: String): JSONObject {
+        val clean = url.trim()
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            return result(
+                false,
+                "Endereço \"$url\" não parece um link completo.",
+                screenSummary()
+            )
+        }
+        return try {
+            context.startActivity(
+                Intent(Intent.ACTION_VIEW, Uri.parse(clean)).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            Thread.sleep(1500)
+            result(
+                true,
+                "Abri o link. Para voltar, use acao_global voltar " +
+                    "ou voltar_chamada.",
+                screenSummary()
+            )
+        } catch (e: Exception) {
+            result(
+                false,
+                "Não consegui abrir o link: ${e.message ?: "erro"}.",
+                screenSummary()
+            )
+        }
+    }
+
+    private fun backToCall(context: Context): JSONObject {
+        return try {
+            val intent = context.packageManager
+                .getLaunchIntentForPackage(context.packageName)
+                ?: return result(
+                    false, "Não consegui voltar ao Chat.", screenSummary()
+                )
+            intent.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
+            context.startActivity(intent)
+            Thread.sleep(900)
+            result(true, "Voltei para a chamada no Chat.", screenSummary())
+        } catch (e: Exception) {
+            result(
+                false,
+                "Não consegui voltar ao Chat: ${e.message ?: "erro"}.",
+                screenSummary()
+            )
+        }
+    }
+
+    /** Atalhos prontos (v2.7): intenções diretas do Android. */
+    private fun shortcut(context: Context, args: JSONObject): JSONObject {
+        val name = normalize(args.optString("nome").trim())
+            .replace(' ', '_')
+        val text = args.optString("texto").trim()
+        fun launch(intent: Intent, done: String): JSONObject = try {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(intent)
+            Thread.sleep(1300)
+            result(true, done, screenSummary())
+        } catch (e: Exception) {
+            result(
+                false,
+                "Não consegui fazer o atalho $name: " +
+                    (e.message ?: "erro") +
+                    ". Ofereça fazer tocando na tela.",
+                screenSummary()
+            )
+        }
+        return when (name) {
+            "alarme" -> {
+                val hour = args.optInt("hora", -1)
+                val minute = args.optInt("minuto", 0)
+                if (hour !in 0..23) {
+                    result(
+                        false,
+                        "Faltou a hora do alarme. Pergunte que horas.",
+                        screenSummary()
+                    )
+                } else {
+                    launch(
+                        Intent(AlarmClock.ACTION_SET_ALARM)
+                            .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
+                            .putExtra(
+                                AlarmClock.EXTRA_MESSAGE,
+                                text.ifBlank { "Alarme" }
+                            )
+                            .putExtra(AlarmClock.EXTRA_SKIP_UI, false),
+                        "Abri o relógio com o alarme das " +
+                            "%02d:%02d pronto para confirmar na tela."
+                                .format(hour, minute)
+                    )
+                }
+            }
+            "lembrete", "anotacao", "nota" -> launch(
+                Intent(Intent.ACTION_SEND)
+                    .setType("text/plain")
+                    .putExtra(
+                        Intent.EXTRA_SUBJECT,
+                        if (name == "lembrete") "Lembrete" else "Anotação"
+                    )
+                    .putExtra(Intent.EXTRA_TEXT, text),
+                "Abri para salvar " +
+                    (if (name == "lembrete") "o lembrete" else "a anotação") +
+                    ": escolha o aplicativo de notas na tela e confirme."
+            )
+            "camera", "foto" -> launch(
+                Intent(MediaStore.ACTION_IMAGE_CAPTURE),
+                "Abri a câmera. Para tirar a foto, toque no botão de " +
+                    "fotografar pelo nome/descrição dele."
+            )
+            "galeria", "fotos" -> {
+                val opened = openApp(context, "Galeria")
+                if (opened.optBoolean("ok")) opened
+                else launch(
+                    Intent(
+                        Intent.ACTION_VIEW,
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    ),
+                    "Abri a galeria de fotos."
+                )
+            }
+            "mapa", "rota", "endereco" -> {
+                if (text.isBlank()) {
+                    result(
+                        false,
+                        "Faltou o endereço/lugar do mapa. Pergunte qual é.",
+                        screenSummary()
+                    )
+                } else {
+                    launch(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(
+                                "geo:0,0?q=" + Uri.encode(text)
+                            )
+                        ),
+                        "Abri o mapa procurando \"$text\". Para a rota, " +
+                            "toque em Rotas/Direções na tela."
+                    )
+                }
+            }
+            "wifi", "wi-fi" -> launch(
+                Intent(Settings.ACTION_WIFI_SETTINGS),
+                "Abri as configurações de Wi-Fi. Ligar/desligar é " +
+                    "tocando na chavinha da tela; confirme antes de " +
+                    "desligar a conexão."
+            )
+            "bluetooth" -> launch(
+                Intent(Settings.ACTION_BLUETOOTH_SETTINGS),
+                "Abri as configurações de Bluetooth; confirme antes " +
+                    "de desligar."
+            )
+            "modo_aviao", "aviao" -> {
+                sensitiveGate(
+                    key = "modo_aviao",
+                    description = "modo aviao",
+                    confirmedArg = args.optBoolean("confirmado", false)
+                )?.let { return it }
+                launch(
+                    Intent(Settings.ACTION_AIRPLANE_MODE_SETTINGS),
+                    "Abri a tela do modo avião para ligar/desligar " +
+                        "na chavinha."
+                )
+            }
+            "brilho", "tela" -> launch(
+                Intent(Settings.ACTION_DISPLAY_SETTINGS),
+                "Abri as configurações de tela/brilho; ajuste o " +
+                    "controle deslizante arrastando ou peça ao usuário."
+            )
+            "configuracoes", "ajustes" -> launch(
+                Intent(Settings.ACTION_SETTINGS),
+                "Abri as Configurações do Android."
+            )
+            else -> result(
+                false,
+                "Atalho \"$name\" não existe. Atalhos: alarme, " +
+                    "lembrete, anotacao, camera, galeria, mapa, wifi, " +
+                    "bluetooth, modo_aviao, brilho, configuracoes. " +
+                    "WhatsApp/vídeo/preço/traduzir são feitos com as " +
+                    "outras ferramentas.",
+                screenSummary()
+            )
+        }
+    }
+
 }

@@ -131,6 +131,7 @@ object VoiceSessions {
         try { wav?.cancel() } catch (_: Exception) {}
         try { PhoneControl.stop() } catch (_: Exception) {}
         if (context != null) {
+            try { CallBubbleService.hide(context) } catch (_: Exception) {}
             try { CallForegroundService.stop(context) } catch (_: Exception) {}
         }
     }

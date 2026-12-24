@@ -1,4 +1,10 @@
+import java.awt.Color
+import java.awt.RenderingHints
+import java.awt.image.BufferedImage
+import java.io.ByteArrayInputStream
+import java.util.Base64
 import java.util.Properties
+import javax.imageio.ImageIO
 
 plugins {
     id("com.android.application")
@@ -38,8 +44,8 @@ android {
         applicationId = "com.cysarnujon.chat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 17
-        versionName = "2.6"
+        versionCode = 18
+        versionName = "2.7"
     }
 
     signingConfigs {
@@ -76,6 +82,12 @@ android {
     buildFeatures {
         compose = true
     }
+    sourceSets {
+        getByName("main") {
+            // PNGs do ícone gerados no build (v2.7).
+            res.srcDirs("src/main/res", "build/generated/appIcon/res")
+        }
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -100,3 +112,69 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }
+
+
+// ---- Ícone do aplicativo (v2.7) ----
+// O balãozinho enviado pelo usuário fica guardado em texto
+// (res/raw/app_icon_base64.txt) para o código poder ser publicado;
+// esta tarefa gera os PNGs do ícone adaptativo e dos mipmaps
+// legados durante o build, sem deformar a imagem.
+val generateAppIcon by tasks.registering {
+    val source = layout.projectDirectory.file(
+        "src/main/res/raw/app_icon_base64.txt"
+    )
+    val outDir = layout.projectDirectory.dir("build/generated/appIcon/res")
+    inputs.file(source)
+    outputs.dir(outDir)
+    doLast {
+        val bytes = Base64.getMimeDecoder().decode(
+            source.asFile.readText().trim()
+        )
+        val original = ImageIO.read(
+            ByteArrayInputStream(bytes)
+        )
+        fun writePng(relative: String, size: Int, insetFraction: Double) {
+            val image = BufferedImage(
+                size, size, BufferedImage.TYPE_INT_ARGB
+            )
+            val g = image.createGraphics()
+            g.setRenderingHint(
+                RenderingHints.KEY_INTERPOLATION,
+                RenderingHints.VALUE_INTERPOLATION_BILINEAR
+            )
+            g.setRenderingHint(
+                RenderingHints.KEY_ANTIALIASING,
+                RenderingHints.VALUE_ANTIALIAS_ON
+            )
+            // Fundo preto combinando com a imagem.
+            g.color = Color.BLACK
+            g.fillRect(0, 0, size, size)
+            val inset = (size * insetFraction).toInt()
+            g.drawImage(
+                original, inset, inset, size - inset * 2,
+                size - inset * 2, null
+            )
+            g.dispose()
+            val file = outDir.file(relative).asFile
+            file.parentFile.mkdirs()
+            ImageIO.write(image, "png", file)
+        }
+        // Primeiro plano do ícone adaptativo (108dp; a imagem já
+        // tem respiro, então entra quase inteira).
+        writePng("drawable/ic_launcher_foreground_img.png", 432, 0.04)
+        // Mipmaps legados (aparelhos antigos/sem ícone adaptativo).
+        val densities = mapOf(
+            "mipmap-mdpi" to 48,
+            "mipmap-hdpi" to 72,
+            "mipmap-xhdpi" to 96,
+            "mipmap-xxhdpi" to 144,
+            "mipmap-xxxhdpi" to 192
+        )
+        for ((folder, size) in densities) {
+            writePng("$folder/ic_launcher.png", size, 0.0)
+            writePng("$folder/ic_launcher_round.png", size, 0.0)
+        }
+    }
+}
+
+tasks.named("preBuild") { dependsOn(generateAppIcon) }

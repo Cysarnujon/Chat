@@ -10,6 +10,10 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <!-- Bolinha flutuante da chamada (v2.7): só aparece se o usuário
+         liberar "exibir sobre outros aplicativos"; sem isso, a
+         chamada usa a janelinha PiP como reserva. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-feature android:name="android.hardware.fingerprint" android:required="false" />
 
     <queries>
@@ -81,6 +85,10 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/phone_control_accessibility" />
         </service>
+
+        <service
+            android:name=".voice.CallBubbleService"
+            android:exported="false" />
 
         <service
             android:name=".voice.CallForegroundService"

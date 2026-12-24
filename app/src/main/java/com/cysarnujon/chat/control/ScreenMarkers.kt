@@ -135,11 +135,14 @@ object ScreenMarkers {
         }
     }
 
-    /** Esconde todos (controle parou, chamada acabou, tela mudou). */
+    /** Esconde marcadores/destaque (controle parou, tela mudou).
+     * O cursor sempre ativo (v3.8) fica enquanto a chamada
+     * estiver ativa; ele só some em setPersistentCursor(false)
+     * ou hideCursor() explícito. */
     fun hide() {
         mainHandler.post {
             hideLocked()
-            hideCursorLocked()
+            if (!persistentCursor) hideCursorLocked()
             hideHighlightLocked()
             visiblePackage = ""
         }
@@ -151,6 +154,50 @@ object ScreenMarkers {
     // ver onde ela vai tocar. Toque atravessa, some sozinho e
     // nunca aparece sobre o próprio Chat.
 
+    @Volatile
+    private var persistentCursor = false
+
+    val isPersistentCursor: Boolean get() = persistentCursor
+
+    /** Cursor pode aparecer? Sobreposição + chavinha dele. */
+    fun cursorAllowed(context: Context): Boolean =
+        (Build.VERSION.SDK_INT < 23 ||
+            Settings.canDrawOverlays(context)) &&
+            CommandToggles.isOn(context, "cursor_sempre")
+
+    /**
+     * Cursor sempre ativo (v3.8 — pedido dele: "o cursor
+     * fique sempre ativo na tela e eu veja onde ele está
+     * mexendo"). Ligado no começo da chamada e desligado
+     * quando ela termina: fica visível o tempo todo (sem
+     * sumir sozinho), desliza até onde ela olha/age, toque
+     * atravessa e nunca corta na borda. Sem permissão de
+     * sobreposição ou com a chavinha desligada, não mostra
+     * (e a bolinha continua como sempre).
+     */
+    fun setPersistentCursor(context: Context, on: Boolean) {
+        val appContext = context.applicationContext
+        if (!on) {
+            persistentCursor = false
+            hideCursor()
+            return
+        }
+        if (!cursorAllowed(appContext)) {
+            persistentCursor = false
+            return
+        }
+        persistentCursor = true
+        val metrics = appContext.resources.displayMetrics
+        val x = if (cursorX >= 0) cursorX
+            else (metrics.widthPixels * 3 / 4)
+        val y = if (cursorY >= 0) cursorY
+            else (metrics.heightPixels / 2)
+        showCursor(
+            appContext, "cursor-sempre",
+            Rect(x, y, x + 1, y + 1), allowOwnPackage = true
+        )
+    }
+
     private var cursorView: View? = null
     private var cursorX = -1
     private var cursorY = -1
@@ -161,15 +208,30 @@ object ScreenMarkers {
      * Move o cursor até o centro do alvo (thread qualquer).
      * Devolve true se deu para mostrar (permissão + chavinhas).
      */
-    fun showCursor(context: Context, pkg: String, bounds: Rect): Boolean {
+    fun showCursor(
+        context: Context,
+        pkg: String,
+        bounds: Rect,
+        allowOwnPackage: Boolean = false
+    ): Boolean {
         val appContext = context.applicationContext
-        if (pkg.isBlank() || pkg == appContext.packageName ||
-            !canShow(appContext)
+        if (pkg.isBlank() ||
+            (!allowOwnPackage && pkg == appContext.packageName) ||
+            !cursorAllowed(appContext)
         ) {
             return false
         }
-        val targetX = bounds.centerX()
-        val targetY = bounds.centerY()
+        val metrics = appContext.resources.displayMetrics
+        val density0 = metrics.density
+        val half = (22 * density0).toInt()
+        // Nunca cortado na borda (v3.8): centro limitado para
+        // o anel inteiro caber na tela.
+        val targetX = bounds.centerX().coerceIn(
+            half, (metrics.widthPixels - half).coerceAtLeast(half)
+        )
+        val targetY = bounds.centerY().coerceIn(
+            half, (metrics.heightPixels - half).coerceAtLeast(half)
+        )
         mainHandler.post {
             val wm = appContext.getSystemService(
                 WindowManager::class.java
@@ -241,9 +303,11 @@ object ScreenMarkers {
             cursorHideRunnable?.let {
                 mainHandler.removeCallbacks(it)
             }
-            val hideLater = Runnable { hideCursorLocked() }
-            cursorHideRunnable = hideLater
-            mainHandler.postDelayed(hideLater, 2600)
+            if (!persistentCursor) {
+                val hideLater = Runnable { hideCursorLocked() }
+                cursorHideRunnable = hideLater
+                mainHandler.postDelayed(hideLater, 2600)
+            }
         }
         return true
     }

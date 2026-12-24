@@ -609,6 +609,20 @@ object CallModes {
                 "Fecha os aplicativos" to "Confirma antes",
                 "Traduz a tela" to "Lê a tradução em voz alta",
                 "Preenche esse formulário" to "Campo por campo, confere antes de enviar"
+            ),
+            "Cursor e notebook" to listOf(
+                "Move o cursor para o botão Salvar" to "Ela aponta o cursor sem tocar",
+                "Mostra onde fica tal coisa" to "O cursor desliza até o item",
+                "O cursor fica sempre na tela" to "Durante a chamada, para ver onde ela mexe",
+                "Abre tal programa no notebook" to "Ela mexe no notebook conectado",
+                "Instala tal programa no notebook" to "Pelo terminal do notebook",
+                "O que tem na pasta tal do notebook?" to "Lista arquivos do notebook",
+                "Lê tal arquivo do computador" to "Ela lê e conta o que está escrito",
+                "Escreve tal texto num arquivo do notebook" to "Cria/edita arquivo de texto lá",
+                "Move o mouse do notebook / clica ali" to "Mouse do notebook pela voz",
+                "Digita tal texto no notebook" to "Teclado do notebook pela voz",
+                "Mostra a tela do notebook" to "A captura aparece na conversa",
+                "Apaga tal arquivo do notebook" to "Só depois do seu sim"
             )
         )
 

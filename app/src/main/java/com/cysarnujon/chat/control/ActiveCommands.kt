@@ -148,6 +148,18 @@ object CommandToggles {
             "Capacidades", permission = "sobreposicao"
         ),
         Toggle(
+            "cursor_sempre", "Cursor dela sempre visível",
+            "Cursor na tela durante a chamada/controle, " +
+                "para ver onde ela está mexendo",
+            "Capacidades", permission = "sobreposicao"
+        ),
+        Toggle(
+            "notebook", "Notebook",
+            "Ela mexe no seu notebook conectado " +
+                "(terminal, arquivos, mouse e tela)",
+            "Capacidades"
+        ),
+        Toggle(
             "ei_chat", "\"Ei, Chat\" sempre ouvindo",
             "Chamar ela por voz fora do aplicativo (tela ligada)",
             "Capacidades", defaultOn = false
@@ -213,6 +225,11 @@ object CommandToggles {
         "controlar_midia" -> "controlar_celular"
         "ler_notificacoes", "responder_notificacao",
         "dispensar_notificacao" -> "notificacoes"
+        "mover_cursor" -> "cursor_sempre"
+        "notebook_status", "notebook_executar",
+        "notebook_listar", "notebook_ler",
+        "notebook_escrever", "notebook_mouse",
+        "notebook_teclas", "notebook_tela" -> "notebook"
         "navegar_app" -> "navegar_app"
         "atalho" -> "atalhos"
         "criar_lembrete", "anotar_ideia" -> "lembretes_ideias"

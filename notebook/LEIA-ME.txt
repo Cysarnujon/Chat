@@ -1,0 +1,88 @@
+﻿CHAT NOTEBOOK - companheiro Windows do aplicativo Chat
+=======================================================
+
+O QUE É
+-------
+É um programinha que roda no seu notebook Windows e deixa o
+aplicativo Chat (no celular) conversar com o notebook pela rede
+da sua casa: ver a tela, mexer no mouse e no teclado, ver e
+editar arquivos e executar comandos.
+
+Não instala nada. São dois arquivos que precisam ficar juntos,
+na mesma pasta:
+  - chat-notebook.bat   (o que você abre)
+  - chat-notebook.ps1   (o programa em si)
+
+COMO RODAR
+----------
+1) Conecte o notebook e o celular no MESMO Wi-Fi, o da sua casa.
+2) Dê dois cliques em chat-notebook.bat.
+3) Se o Windows perguntar sobre o firewall, clique em
+   "Permitir acesso" (rede privada/de casa). Sem isso, o celular
+   não consegue conectar.
+4) Vai abrir uma janela preta mostrando:
+   - o endereço do notebook (algo como http://192.168.0.10:8765)
+   - um CÓDIGO DE PAREAMENTO de 6 dígitos
+   Deixe essa janela aberta enquanto usar. Fechar a janela
+   (ou apertar Q nela) para o programa na hora.
+
+COMO CONECTAR PELO APLICATIVO
+-----------------------------
+1) No aplicativo Chat, na parte de conectar no notebook, digite
+   o IP que aparece na janela (ex.: 192.168.0.10), a porta
+   (8765) e o código de 6 dígitos.
+2) No notebook vai aparecer um pedido: "O aplicativo Chat quer
+   conectar neste notebook. Aceitar?" Aperte S para aceitar ou
+   N para recusar. Você tem 60 segundos; sem resposta, recusa.
+3) Pronto: fica pareado. Nas próximas vezes não precisa do
+   código de novo, é só deixar a janela aberta e conectar.
+
+O código vale por 10 minutos. Se expirar, aperte R na janela
+para gerar um código novo. Se errar o código 5 vezes, ele é
+invalidado e é preciso apertar R para gerar outro.
+
+COMO PARAR E COMO REVOGAR
+-------------------------
+- Parar por agora: feche a janela (ou aperte Q nela, ou Ctrl+C).
+  Com a janela fechada, o celular não alcança mais o notebook.
+- Revogar o pareamento: no aplicativo, use a opção de
+  desconectar/revogar o notebook. O acesso antigo para de valer
+  e um pareamento novo será necessário.
+- Revogar de vez, na mão: feche a janela e apague a pasta
+  ChatNotebook que fica dentro de %APPDATA%
+  (aperte Win+R, digite %APPDATA% e Enter; apague a pasta
+  ChatNotebook). É lá que fica guardada a "chave" do pareamento
+  (guardada embaralhada, nunca em texto puro).
+
+SEGURANÇA - LEIA ISTO
+---------------------
+- Use SÓ no Wi-Fi da sua casa. Nunca em Wi-Fi público (shopping,
+  hotel, rua), porque lá tem gente desconhecida na mesma rede.
+- O programa só aceita conexões de dentro da rede local, mas
+  quem parear ganha poder de verdade sobre o notebook: ver a
+  tela, digitar, abrir arquivos e executar comandos. Por isso
+  ele pede o código E o seu "S" na janela.
+- Só aperte S se foi VOCÊ que acabou de pedir a conexão no seu
+  celular. Se aparecer um pedido que você não fez, aperte N.
+- Um pareamento novo substitui o anterior: o aparelho antigo
+  perde o acesso.
+
+SE NÃO CONECTAR
+---------------
+- Confira se celular e notebook estão no mesmo Wi-Fi e se a
+  janela do Chat Notebook continua aberta.
+- Confira o IP: ele pode mudar quando o notebook reconecta no
+  Wi-Fi. Vale o IP que está na janela agora.
+- Firewall: se você clicou em "Cancelar" no aviso do Windows,
+  feche a janela, abra de novo e clique em "Permitir acesso".
+  Também ajuda deixar a rede de casa marcada como "privada"
+  nas configurações de Wi-Fi do Windows.
+- Se a janela disser que o Windows não deixou escutar na rede
+  (e que o celular não vai conectar assim), ela mesma mostra o
+  comando para consertar de uma vez: abra o Prompt de Comando
+  como administrador, cole o comando netsh que aparece na
+  janela, aperte Enter, feche a janela e abra o .bat de novo.
+- Código expirado: aperte R na janela e digite o código novo.
+- Um comando demorado segura os outros pedidos até terminar
+  (ou até o limite de tempo dele). Se o aplicativo parecer
+  "pensando", pode ser um comando longo rodando no notebook.

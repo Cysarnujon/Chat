@@ -124,6 +124,7 @@ import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Thermostat
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.VpnKey
@@ -253,6 +254,7 @@ import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
 import com.cysarnujon.chat.control.FailureLog
+import com.cysarnujon.chat.control.Notebook
 import com.cysarnujon.chat.control.PhoneControl
 import com.cysarnujon.chat.control.PhoneControlService
 import com.cysarnujon.chat.control.ScreenMarkers
@@ -669,6 +671,15 @@ fun ChatApp() {
     var resumeNote by remember { mutableStateOf("") }
     var lastLiveUserSaved by remember { mutableStateOf("") }
     var callStartedAt by remember { mutableStateOf(0L) }
+    // Sincronização imediata (v3.8): última seleção já
+    // entregue à chamada e aviso pendente p/ chamada comum.
+    var lastSyncedSelection by remember { mutableStateOf("") }
+    var syncNoteForCommon by remember { mutableStateOf("") }
+    // Ação destrutiva do notebook pedida por texto (v3.8),
+    // aguardando Sim/Não: nome + argumentos em JSON.
+    var pendingNotebookText by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
     // E-mail para o Trevor aguardando o sim dele (v2.8).
     var pendingTrevorEmail by remember {
         mutableStateOf<Pair<String, String>?>(null)
@@ -809,6 +820,113 @@ fun ChatApp() {
     /** Agente selecionado com o texto atual da nota (v3.6). */
     fun freshAgent(): AgentType? =
         allAgents().firstOrNull { it.id == agentId }
+
+    /** Provedor atual lido do estado (não da composição velha). */
+    fun currentProvider(): Provider =
+        PROVIDERS.firstOrNull { it.id == providerId }
+            ?: PROVIDERS.first()
+
+    /** Modelo atual lido do estado. */
+    fun currentModel(): String {
+        val p = currentProvider()
+        val selected = modelByProvider[p.id].orEmpty()
+        return if (selected == CUSTOM_MODEL) {
+            customModelByProvider[p.id].orEmpty().trim()
+        } else selected
+    }
+
+    /**
+     * Retrato da seleção atual (Modelos/Agentes/Cérebro)
+     * para detectar troca no meio da chamada (v3.8).
+     */
+    fun selectionSnapshot(): String {
+        val agentNow = freshAgent()
+        return listOf(
+            providerId, currentModel(), liveModel,
+            agentNow?.id.orEmpty(), agentNow?.name.orEmpty(),
+            agentNow?.systemPrompt.orEmpty(),
+            brainText(), memoryText
+        ).joinToString("|")
+    }
+
+    /**
+     * Sincronização imediata (v3.8 — relato dele: trocou
+     * Estudos -> Conversas no meio da chamada e ela
+     * continuou dizendo Estudos). A troca nos seletores
+     * vale dentro dela NA HORA, sem desligar/ligar:
+     * - chamada ao vivo: mensagem de contexto autoritativa
+     *   na mesma sessão (sem reiniciar, sem duplicar voz),
+     *   com a instrução completa do agente novo relida da
+     *   nota e o Cérebro atual;
+     * - chamada comum: aviso entra no histórico do laço e
+     *   cada passo já lê agente/modelo/Cérebro atuais;
+     * - conversa por texto: já relê tudo a cada envio.
+     */
+    fun syncSelectionToCall() {
+        if (!callActive) return
+        val snapshot = selectionSnapshot()
+        if (snapshot == lastSyncedSelection) return
+        val agentNow = freshAgent()
+        val message = "[Mensagem do aplicativo — TROCA " +
+            "IMEDIATA de seleção, vale AGORA sem desligar a " +
+            "chamada. Ignore a seleção anterior. Agente " +
+            "atual: " +
+            (agentNow?.name ?: "nenhum agente selecionado") +
+            ". Provedor/modelo da conversa: " +
+            currentProvider().name + " / " +
+            currentModel().ifBlank { "sem modelo" } +
+            ". Modelo da voz ao vivo: $liveModel. " +
+            (if (agentNow != null) {
+                "Instrução completa do agente atual (relida " +
+                    "agora da nota dele):\n" +
+                    agentNow.systemPrompt + "\n"
+            } else {
+                "Sem agente: responda do seu jeito normal, " +
+                    "sem o comportamento do agente anterior.\n"
+            }) +
+            (if (brainText().isNotBlank()) {
+                "Cérebro atual (instruções, habilidades " +
+                    "ativas, tom, regras):\n" + brainText() +
+                    "\n"
+            } else "") +
+            "A partir de agora responda COMO o agente " +
+            "atual, com o Cérebro atual. Se ele perguntar " +
+            "qual agente/modelo está selecionado, diga o " +
+            "atual, nunca o anterior. Não anuncie a troca " +
+            "sem ele perguntar; só passe a valer.]"
+        if (callUsesLive) {
+            val sent = liveCall?.sendTextContext(
+                message, turnComplete = false
+            ) == true
+            if (!sent) {
+                // Sessão ainda conectando: tenta de novo em
+                // seguida, sem perder a troca.
+                val gen = callGeneration
+                scope.launch {
+                    repeat(10) {
+                        kotlinx.coroutines.delay(1500)
+                        if (!callActive || gen != callGeneration) {
+                            return@launch
+                        }
+                        if (liveCall?.sendTextContext(
+                                message, turnComplete = false
+                            ) == true
+                        ) {
+                            lastSyncedSelection = snapshot
+                            return@launch
+                        }
+                    }
+                }
+                return
+            }
+        } else {
+            syncNoteForCommon = message
+        }
+        lastSyncedSelection = snapshot
+        understandingLine = "Sincronizado: " +
+            (agentNow?.name ?: "sem agente") + " · " +
+            currentModel().ifBlank { liveModel }
+    }
 
     fun activeConversation(): Conversation? =
         conversations.firstOrNull { it.id == activeConversationId }
@@ -1145,8 +1263,16 @@ fun ChatApp() {
             val folderContext = if (foldersSnapshot.isEmpty()) "" else
                 withContext(Dispatchers.IO) { Folders.readFoldersContext(context, foldersSnapshot) }
 
-            fun appendAssistant(text: String, via: String?) {
-                conv.messages.add(ChatMessage(role = "assistant", text = text, via = via))
+            fun appendAssistant(
+                text: String, via: String?,
+                actions: List<String> = emptyList()
+            ) {
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant", text = text,
+                        via = via, actions = actions
+                    )
+                )
                 conv.updatedAt = System.currentTimeMillis()
                 messagesVersion++
                 persistConversations()
@@ -1185,9 +1311,118 @@ fun ChatApp() {
                 return@launch
             }
 
+            // Notebook na conversa por texto (v3.8): quando
+            // o pedido fala do notebook/computador, ela pode
+            // agir lá respondendo só com a ação em JSON; o
+            // aplicativo executa, devolve o resultado e ela
+            // continua, com as ações expansíveis na conversa.
+            val lastUserText = history.lastOrNull {
+                it.role == "user"
+            }?.text.orEmpty().lowercase()
+            val notebookIntent = CommandToggles.isOn(
+                context, "notebook"
+            ) && Regex(
+                "notebook|computador|\\bpc\\b|windows|" +
+                    "terminal|powershell"
+            ).containsMatchIn(lastUserText)
+            val notebookContext = if (notebookIntent) {
+                Notebook.instruction(context) +
+                    "\nPara AGIR no notebook nesta conversa " +
+                    "por texto, responda SOMENTE com este " +
+                    "JSON, sem texto fora dele: " +
+                    "{\"notebook_acao\":{\"nome\":" +
+                    "\"notebook_executar\",\"argumentos\":" +
+                    "{\"comando\":\"...\"}}}. Nomes: " +
+                    "notebook_status, notebook_executar " +
+                    "{comando, tipo, timeout_segundos, " +
+                    "confirmado}, notebook_listar {caminho}, " +
+                    "notebook_ler {caminho}, " +
+                    "notebook_escrever {caminho, conteudo, " +
+                    "acrescentar, confirmado}, " +
+                    "notebook_mouse {acao, x, y, rolagem}, " +
+                    "notebook_teclas {texto} ou {teclas}, " +
+                    "notebook_tela {}. O aplicativo executa e " +
+                    "te devolve o resultado; aí responda " +
+                    "normal ou peça a próxima ação do mesmo " +
+                    "jeito. Se não precisar agir, responda " +
+                    "normal, sem JSON."
+            } else ""
+            val attemptContext = listOf(
+                extraWebContext, notebookContext
+            ).filter { it.isNotBlank() }.joinToString("\n\n")
             var (finalText, errorText, errorCode) =
-                runAttempt(provider, effectiveModel, history, folderContext, extraWebContext)
+                runAttempt(provider, effectiveModel, history, folderContext, attemptContext)
             var via: String? = null
+            val notebookActions = mutableListOf<String>()
+            if (notebookIntent && errorText == null) {
+                var loopHistory = history
+                var steps = 0
+                while (steps < 6) {
+                    val jsonText = finalText
+                        .substringAfter("{", "")
+                        .let { if (it.isBlank()) "" else "{$it" }
+                        .substringBeforeLast("}", "")
+                        .let { if (it.isBlank()) "" else "$it}" }
+                    val action = try {
+                        if (jsonText.isBlank()) null
+                        else org.json.JSONObject(jsonText)
+                            .optJSONObject("notebook_acao")
+                    } catch (_: Exception) {
+                        null
+                    } ?: break
+                    val name = action.optString("nome")
+                    if (name !in Notebook.toolNames) break
+                    steps++
+                    streamingText = ""
+                    val args = action.optJSONObject(
+                        "argumentos"
+                    ) ?: org.json.JSONObject()
+                    val result = withContext(Dispatchers.IO) {
+                        PhoneControl.execute(context, name, args)
+                    }
+                    notebookActions.addAll(
+                        pendingCallActions.toList()
+                    )
+                    pendingCallActions.clear()
+                    if (result.optBoolean(
+                            "precisa_confirmacao", false
+                        )
+                    ) {
+                        pendingNotebookText =
+                            name to args.toString()
+                        pendingChoiceLabel =
+                            "Confirmar no notebook?"
+                        finalText = "Isso é uma ação " +
+                            "sensível no notebook. Você " +
+                            "confirma? Toque em Sim ou Não " +
+                            "aqui embaixo."
+                        break
+                    }
+                    loopHistory = loopHistory + listOf(
+                        ChatMessage(
+                            role = "assistant", text = finalText
+                        ),
+                        ChatMessage(
+                            role = "user",
+                            text = "[Resultado da ação no " +
+                                "notebook executada pelo " +
+                                "aplicativo] " + result.toString() +
+                                "\nContinue: responda normal " +
+                                "com o que foi confirmado, ou " +
+                                "peça a próxima ação em JSON."
+                        )
+                    )
+                    val next = runAttempt(
+                        provider, effectiveModel, loopHistory,
+                        folderContext, attemptContext
+                    )
+                    if (next.first.isBlank()) {
+                        errorText = next.second
+                        break
+                    }
+                    finalText = next.first
+                }
+            }
 
             // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
             if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
@@ -1223,7 +1458,9 @@ fun ChatApp() {
 
             when {
                 finalText.isNotEmpty() -> {
-                    appendAssistant(finalText, via)
+                    appendAssistant(
+                        finalText, via, notebookActions
+                    )
                     if (errorText != null) addErrorMessage(errorText)
                     finish(finalText)
                 }
@@ -1469,6 +1706,9 @@ fun ChatApp() {
     // ensureConversation/persistConversations/speakReply.
     LaunchedEffect(Unit) {
         // Captura de tela pedida falando (v2.7): imagem na conversa.
+        Notebook.onScreenCaptured = { path ->
+            PhoneControl.onScreenshot?.invoke(path)
+        }
         PhoneControl.onScreenshot = { path ->
             scope.launch {
                 try {
@@ -1956,12 +2196,23 @@ fun ChatApp() {
                         )
                     }
                 }
+                if (syncNoteForCommon.isNotBlank()) {
+                    history.add(
+                        ChatMessage(
+                            role = "user",
+                            text = syncNoteForCommon
+                        )
+                    )
+                    syncNoteForCommon = ""
+                }
                 try {
                     ChatApi.streamChat(
-                        provider = provider,
-                        apiKey = store.getKey(provider.id).orEmpty(),
-                        accountId = store.getExtra(provider.id),
-                        model = effectiveModel,
+                        provider = currentProvider(),
+                        apiKey = store.getKey(currentProvider().id).orEmpty(),
+                        accountId = store.getExtra(
+                            currentProvider().id
+                        ),
+                        model = currentModel(),
                         agent = freshAgent(),
                         history = history.toList(),
                         webSearch = false,
@@ -3384,6 +3635,67 @@ fun ChatApp() {
     fun answerChoice(yes: Boolean) {
         val label = pendingChoiceLabel
         pendingChoiceLabel = ""
+        // Notebook por texto (v3.8): Sim executa uma vez,
+        // conferido pelo aplicativo; Não não executa.
+        val pendingNotebook = pendingNotebookText
+        if (pendingNotebook != null && !callActive) {
+            pendingNotebookText = null
+            if (!yes) {
+                val conv = ensureConversation()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = "Não fiz. A ação no notebook " +
+                            "foi cancelada."
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+                return
+            }
+            PhoneControl.noteUserSpeech("sim")
+            val conv = ensureConversation()
+            scope.launch {
+                val args = try {
+                    org.json.JSONObject(pendingNotebook.second)
+                        .put("confirmado", true)
+                } catch (_: Exception) {
+                    org.json.JSONObject()
+                        .put("confirmado", true)
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context, pendingNotebook.first, args
+                    )
+                }
+                val actions = pendingCallActions.toList()
+                pendingCallActions.clear()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = if (result.optBoolean(
+                                "ok", false
+                            )
+                        ) {
+                            "Feito no notebook, com a sua " +
+                                "confirmação."
+                        } else {
+                            "Não consegui fazer no notebook: " +
+                                result.optString("mensagem")
+                                    .ifBlank {
+                                        result.optString("erro")
+                                    }
+                        },
+                        actions = actions
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+            }
+            return
+        }
         if (pendingTrevorEmail != null) {
             handleModeCommand(
                 if (yes) "sim" else "não", live = callUsesLive
@@ -3448,6 +3760,8 @@ fun ChatApp() {
         lastLiveSearchQuery = ""
         toolsUnavailable = false
         pendingCommonControl = null
+        syncNoteForCommon = ""
+        lastSyncedSelection = selectionSnapshot()
         PhoneControl.resetForCall()
         // v2.8: chamada nova começa sem modo; "Ei, Chat" pausa
         // (uma voz por vez); com bolinha liberada, PiP desligado
@@ -3780,6 +4094,7 @@ fun ChatApp() {
         // tela não conhece; tarefas pendentes não falam depois.
         callGeneration++
         speakGeneration++
+        ScreenMarkers.setPersistentCursor(context, false)
         stopScreenVision()
         earlyStartJob?.cancel(); earlyStartJob = null
         earlyCommonJob?.cancel(); earlyCommonJob = null
@@ -4108,6 +4423,25 @@ fun ChatApp() {
         CallState.active = callActive
         (context as? MainActivity)?.setCallPipEnabled(callActive)
         if (!callActive) CallForegroundService.stop(context)
+        // Cursor sempre ativo (v3.8): visível durante toda
+        // a chamada, some quando ela termina.
+        ScreenMarkers.setPersistentCursor(context, callActive)
+    }
+    // Sincronização imediata (v3.8): trocou Modelos,
+    // Agentes ou Cérebro (inclusive habilidades e texto
+    // da nota do agente) com a chamada aberta, vale
+    // dentro dela na hora. Espera curta para não mandar
+    // a cada letra digitada no Cérebro.
+    LaunchedEffect(
+        agentId, providerId, modelByProvider,
+        customModelByProvider, liveModel,
+        instrucoes, tom, personalidade, sobreVoce, regras,
+        formato, idioma, activeSkillIds, appSkills,
+        noteSkills, noteAgents, memoryText, callActive
+    ) {
+        if (!callActive) return@LaunchedEffect
+        kotlinx.coroutines.delay(700)
+        if (callActive) syncSelectionToCall()
     }
     LaunchedEffect(callActive, callStatus) {
         if (callActive) {
@@ -4563,6 +4897,9 @@ fun ChatApp() {
                 "atualizacao" ->
                     openSettings("atualizacao", "a Atualização")
                 "avisos" -> openSettings("avisos", "os Avisos")
+                "notebook" -> openSettings(
+                    "notebook", "o Notebook"
+                )
                 "fontes", "temas", "letra", "cor", "papel",
                 "balao", "avatares", "espacamento" -> {
                     personalizacaoTab =
@@ -5201,9 +5538,11 @@ fun ChatApp() {
                     }
 
                     // Botões de escolha (v3.6)
-                    if (callActive && (pendingChoiceLabel.isNotBlank() ||
-                            pendingCommonControl != null ||
-                            pendingTrevorEmail != null)
+                    if ((callActive &&
+                            (pendingChoiceLabel.isNotBlank() ||
+                                pendingCommonControl != null ||
+                                pendingTrevorEmail != null)) ||
+                        pendingNotebookText != null
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
@@ -8171,6 +8510,7 @@ private fun SidebarContent(
                         "respostas" -> "Respostas"
                         "voz" -> "Voz"
                         "controle" -> "Controlar o celular"
+                        "notebook" -> "Notebook"
                         "comandos" -> "Comandos"
                         "comandos_ativos" -> "Comandos ativos"
                         "nao_consegui" -> "Não consegui"
@@ -8422,6 +8762,15 @@ private fun SidebarContent(
                         ) "Ligado" else "Desligado"
                     ) { onTabChange("controle") }
                     SidebarTab(
+                        label = "Notebook",
+                        icon = Icons.Filled.Laptop,
+                        selected = false, modifier = Modifier.fillMaxWidth(),
+                        trailing = if (Notebook.isPaired(
+                                LocalContext.current
+                            )
+                        ) "Conectado" else "Não conectado"
+                    ) { onTabChange("notebook") }
+                    SidebarTab(
                         label = "Comandos", icon = Icons.Filled.Terminal,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("comandos") }
@@ -8486,6 +8835,10 @@ private fun SidebarContent(
 
                 "controle" -> {
                     PhoneControlSettingsSection()
+                }
+
+                "notebook" -> {
+                    NotebookSection()
                 }
 
                 "comandos" -> {
@@ -9073,6 +9426,11 @@ private fun ActiveCommandsSection() {
                                     "autorrolagem",
                                     "controlar_celular" ->
                                         PhoneControl.stopAutoScroll()
+                                    "cursor_sempre" ->
+                                        ScreenMarkers
+                                            .setPersistentCursor(
+                                                context, false
+                                            )
                                 }
                             } else if (permissionMissing(toggle)
                                     .isNotBlank()
@@ -10952,6 +11310,229 @@ private fun FutureIdeasSection() {
     }
 }
 
+
+// ---- Notebook (v3.8): conectar no notebook dele ----
+
+/**
+ * Página "Notebook": endereço + código de 6 dígitos do
+ * programinha no notebook, conectar (ele aceita lá na
+ * primeira vez), estado, desconectar e revogar. Mesmo
+ * padrão compacto das Configurações, sem bloco.
+ */
+@Composable
+private fun NotebookSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var host by remember { mutableStateOf(Notebook.host(context)) }
+    var port by remember {
+        mutableStateOf(Notebook.port(context).toString())
+    }
+    var code by remember { mutableStateOf("") }
+    var paired by remember {
+        mutableStateOf(Notebook.isPaired(context))
+    }
+    var computer by remember {
+        mutableStateOf(Notebook.computerName(context))
+    }
+    var statusText by remember {
+        mutableStateOf(
+            if (paired) {
+                "Conectado" + if (computer.isNotBlank()) {
+                    " em $computer"
+                } else ""
+            } else {
+                "Não conectado ainda."
+            }
+        )
+    }
+    var busy by remember { mutableStateOf(false) }
+
+    Text(
+        statusText,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontWeight = FontWeight.SemiBold
+        )
+    )
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(
+        value = host,
+        onValueChange = { host = it.trim() },
+        label = { Text("Endereço do notebook (ex.: 192.168.0.10)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(13.dp)
+    )
+    Spacer(Modifier.height(10.dp))
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        OutlinedTextField(
+            value = port,
+            onValueChange = {
+                port = it.filter { c -> c.isDigit() }.take(5)
+            },
+            label = { Text("Porta") },
+            singleLine = true,
+            modifier = Modifier.weight(1f),
+            shape = RoundedCornerShape(13.dp)
+        )
+        OutlinedTextField(
+            value = code,
+            onValueChange = {
+                code = it.filter { c -> c.isDigit() }.take(6)
+            },
+            label = { Text("Código de 6 dígitos") },
+            singleLine = true,
+            modifier = Modifier.weight(1.4f),
+            shape = RoundedCornerShape(13.dp)
+        )
+    }
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = {
+            busy = true
+            statusText = "Conectando... aceite no notebook " +
+                "quando ele perguntar."
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    Notebook.pair(
+                        context, host,
+                        port.toIntOrNull()
+                            ?: Notebook.DEFAULT_PORT,
+                        code
+                    )
+                }
+                busy = false
+                paired = Notebook.isPaired(context)
+                computer = Notebook.computerName(context)
+                statusText = if (result.optBoolean(
+                        "ok", false
+                    )
+                ) {
+                    code = ""
+                    "Conectado" + if (computer.isNotBlank()) {
+                        " em $computer"
+                    } else {
+                        ""
+                    } + ". Agora ela pode mexer no " +
+                        "notebook quando você pedir, na " +
+                        "conversa e na chamada."
+                } else {
+                    result.optString("erro").ifBlank {
+                        "Não consegui conectar. Confira o " +
+                            "endereço, o código e se aceitou " +
+                            "no notebook."
+                    }
+                }
+            }
+        },
+        enabled = !busy && host.isNotBlank() &&
+            code.length == 6,
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) {
+        Text(if (paired) "Conectar de novo" else "Conectar")
+    }
+    Spacer(Modifier.height(10.dp))
+    OutlinedButton(
+        onClick = {
+            busy = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    Notebook.saveAddress(
+                        context, host,
+                        port.toIntOrNull()
+                            ?: Notebook.DEFAULT_PORT
+                    )
+                    Notebook.status(context)
+                }
+                busy = false
+                statusText = if (result.optBoolean(
+                        "ok", false
+                    )
+                ) {
+                    val name = result.optString("computador")
+                    "O notebook respondeu" +
+                        if (name.isNotBlank()) {
+                            " ($name)"
+                        } else {
+                            ""
+                        } + if (paired) {
+                            " e está conectado."
+                        } else {
+                            ", mas ainda falta parear com o " +
+                                "código."
+                        }
+                } else {
+                    result.optString("erro").ifBlank {
+                        "O notebook não respondeu."
+                    }
+                }
+            }
+        },
+        enabled = !busy && host.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        Text("Testar conexão")
+    }
+    if (paired) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = {
+                Notebook.disconnect(context)
+                paired = false
+                computer = ""
+                statusText = "Desconectado neste aparelho. " +
+                    "Para conectar de novo, use um código " +
+                    "novo do programinha."
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text("Desconectar")
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = {
+                busy = true
+                scope.launch {
+                    withContext(Dispatchers.IO) {
+                        Notebook.revoke(context)
+                    }
+                    busy = false
+                    paired = false
+                    computer = ""
+                    statusText = "Acesso revogado no " +
+                        "notebook e neste aparelho."
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text("Revogar acesso")
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    Text(
+        "Como conectar, uma vez só:\n" +
+            "1. No notebook, baixe o chat-notebook.zip da " +
+            "página de atualizações do aplicativo " +
+            "(github.com/Cysarnujon/Chat, em Releases), " +
+            "extraia e abra o chat-notebook.bat.\n" +
+            "2. A janela mostra o endereço e um código de " +
+            "6 dígitos. Deixe a janela aberta.\n" +
+            "3. Aqui, coloque o endereço e o código e " +
+            "toque em Conectar.\n" +
+            "4. No notebook, aceite o pedido (S). Pronto: " +
+            "fica conectado, sem código nas próximas " +
+            "vezes.\n" +
+            "Celular e notebook precisam estar no mesmo " +
+            "Wi-Fi. Fechar a janela no notebook para a " +
+            "conexão na hora.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
 // ---- Avisos (v1.9): explicações num lugar só ----
 
 /**
@@ -10978,6 +11559,29 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Cursor sempre ativo, sincronização e notebook (v3.8)",
+        "Durante a chamada, o cursor dela fica sempre " +
+            "visível na tela, deslizando até onde ela está " +
+            "mexendo, para você acompanhar; dá para pedir " +
+            "para ela movimentar/apontar o cursor sem tocar. " +
+            "Ele some quando a chamada termina e pode ser " +
+            "desligado em Configurações, em Comandos ativos " +
+            "(Cursor dela sempre visível). Trocou Modelos, " +
+            "Agentes ou Cérebro no meio da chamada, vale " +
+            "dentro dela na hora, sem desligar e ligar de " +
+            "novo: ela relê a nota do agente novo e responde " +
+            "com a seleção atual. E agora ela conecta no " +
+            "seu notebook: em Configurações, em Notebook, " +
+            "você coloca o endereço e o código do " +
+            "programinha aberto lá e aceita no notebook uma " +
+            "vez; depois ela pode usar o terminal, instalar " +
+            "programas, mexer em arquivos, mouse e teclado " +
+            "e mostrar a tela do notebook na conversa, " +
+            "pedindo seu sim antes de apagar, formatar, " +
+            "desligar ou desinstalar. Só no mesmo Wi-Fi, e " +
+            "dá para desconectar ou revogar quando quiser."
+    )
     Aviso(
         "Chamada sem barra, só a bolinha (v3.7)",
         "Durante a chamada não tem mais barra ocupando a " +

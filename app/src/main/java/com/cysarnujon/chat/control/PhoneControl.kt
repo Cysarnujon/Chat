@@ -802,7 +802,10 @@ object PhoneControl {
                 "modo temporario)\\b|" +
                 "\\b(nao,? o outro|nao foi esse|nao era esse|" +
                 "salvou errado|fez errado|desfaz|desfazer)\\b|" +
-                "\\b(troca|muda) (o |a )?(modelo|agente|provedor)\\b"
+                "\\b(troca|muda) (o |a )?(modelo|agente|provedor)\\b|" +
+                // v3.8: cursor e notebook.
+                "\\b(cursor|notebook|computador)\\b|" +
+                "\\b(instala|instalar|desinstala)\\b.*\\b(notebook|computador|programa)\\b"
         ).containsMatchIn(text)
     }
 
@@ -1272,7 +1275,7 @@ object PhoneControl {
                         "a barra lateral, nova conversa, Configurações " +
                         "e cada item dela (provedores, personalização, " +
                         "pasta, cérebro, voz, controle, comandos, " +
-                        "comandos_ativos, nao_consegui, " +
+                        "comandos_ativos, nao_consegui, notebook, " +
                         "mandar_lista_trevor (abre o Não consegui " +
                         "e toca em Mandar pro Trevor, abrindo o " +
                         "e-mail preenchido para ele confirmar), " +
@@ -1295,7 +1298,7 @@ object PhoneControl {
                                 "nova_conversa|configuracoes|" +
                                 "provedores|personalizacao|pasta|" +
                                 "cerebro|voz|controle|comandos|" +
-                                "comandos_ativos|nao_consegui|" +
+                                "comandos_ativos|nao_consegui|notebook|" +
                                 "mandar_lista_trevor|" +
                                 "copiar_lista_nao_consegui|" +
                                 "prompts|respostas|busca|uso|backup|" +
@@ -1382,6 +1385,136 @@ object PhoneControl {
                         strProp("Nome da nota (ou Agentes/Nome)")
                     ),
                     listOf("nome")
+                )
+            )
+            .put(
+                tool(
+                    "mover_cursor",
+                    "Move o cursor dela na tela para apontar/" +
+                        "mostrar um item SEM tocar nele. Use " +
+                        "quando ele pedir para movimentar o " +
+                        "cursor, apontar ou mostrar onde fica " +
+                        "algo. Passe texto/numero do item (de " +
+                        "ver_tela) ou x/y (0 a 1000 da tela).",
+                    JSONObject()
+                        .put("texto", strProp("Texto ou descrição do item"))
+                        .put("numero", numProp("Número do item em ver_tela"))
+                        .put("x", numProp("Posição horizontal 0 a 1000"))
+                        .put("y", numProp("Posição vertical 0 a 1000"))
+                )
+            )
+            .put(
+                tool(
+                    "notebook_status",
+                    "Vê se o notebook dele está conectado e " +
+                        "respondendo pelo aplicativo.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "notebook_executar",
+                    "Executa um comando no terminal do notebook " +
+                        "dele (PowerShell por padrão, ou cmd): " +
+                        "instalar programa, abrir programa, " +
+                        "organizar arquivos, ver informações. " +
+                        "Devolve a saída do comando. Antes de " +
+                        "apagar/formatar/desligar/desinstalar, " +
+                        "pergunte e só repita com " +
+                        "confirmado=true depois do sim dele. " +
+                        "Nunca comando com senha/código.",
+                    JSONObject()
+                        .put("comando", strProp("Comando do terminal"))
+                        .put(
+                            "tipo",
+                            strProp("powershell (padrão) ou cmd")
+                        )
+                        .put(
+                            "timeout_segundos",
+                            numProp("Tempo máximo, padrão 60")
+                        )
+                        .put("confirmado", confirmed),
+                    listOf("comando")
+                )
+            )
+            .put(
+                tool(
+                    "notebook_listar",
+                    "Lista arquivos e pastas do notebook dele " +
+                        "(caminho vazio = pasta do usuário).",
+                    JSONObject().put(
+                        "caminho",
+                        strProp("Pasta no notebook, ex.: C:\\Users")
+                    )
+                )
+            )
+            .put(
+                tool(
+                    "notebook_ler",
+                    "Lê um arquivo de texto do notebook dele " +
+                        "pelo caminho completo.",
+                    JSONObject().put(
+                        "caminho", strProp("Caminho do arquivo")
+                    ),
+                    listOf("caminho")
+                )
+            )
+            .put(
+                tool(
+                    "notebook_escrever",
+                    "Cria ou edita um arquivo de texto no " +
+                        "notebook dele (acrescentar=true soma " +
+                        "no fim em vez de substituir).",
+                    JSONObject()
+                        .put("caminho", strProp("Caminho do arquivo"))
+                        .put("conteudo", strProp("Texto a escrever"))
+                        .put(
+                            "acrescentar",
+                            boolProp("true para acrescentar no fim")
+                        )
+                        .put("confirmado", confirmed),
+                    listOf("caminho", "conteudo")
+                )
+            )
+            .put(
+                tool(
+                    "notebook_mouse",
+                    "Move/clica o mouse no notebook dele. " +
+                        "acao: mover, clicar, clicar_direito, " +
+                        "clicar_duplo ou rolar. x/y de 0 a " +
+                        "1000 da tela do notebook.",
+                    JSONObject()
+                        .put("acao", strProp("mover/clicar/..."))
+                        .put("x", numProp("Horizontal 0 a 1000"))
+                        .put("y", numProp("Vertical 0 a 1000"))
+                        .put(
+                            "rolagem",
+                            numProp("Passos de rolagem (rolar)")
+                        ),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
+                    "notebook_teclas",
+                    "Digita texto no notebook dele, ou tecla " +
+                        "especial em teclas (ex.: {ENTER}, " +
+                        "{ESC}, ^c para Ctrl+C). Nunca senha/" +
+                        "código.",
+                    JSONObject()
+                        .put("texto", strProp("Texto a digitar"))
+                        .put(
+                            "teclas",
+                            strProp("Teclas especiais, ex.: {ENTER}")
+                        )
+                )
+            )
+            .put(
+                tool(
+                    "notebook_tela",
+                    "Captura a tela do notebook dele e coloca " +
+                        "a imagem na conversa para ele ver.",
+                    JSONObject()
                 )
             )
             .put(
@@ -1694,8 +1827,16 @@ object PhoneControl {
             "comece o primeiro passo seguro sem esperar a " +
             "frase acabar, mas nunca interrompa o raciocínio " +
             "dele nem comece ação sensível sem o sim." +
+            "CURSOR SEMPRE ATIVO (v3.8): durante a chamada o " +
+            "cursor dela fica visível na tela o tempo todo, " +
+            "para ele ver onde você está mexendo; ele desliza " +
+            "sozinho até o alvo antes de tocar. Se ele pedir " +
+            "para movimentar/apontar/mostrar o cursor sem " +
+            "tocar, use mover_cursor (texto, numero ou x/y " +
+            "0-1000)." +
             interpretationInstruction() +
             vaultInstruction(context) +
+            Notebook.instruction(context) +
             disabledInstruction(context)
 
 
@@ -1765,6 +1906,9 @@ object PhoneControl {
             "ler_notificacoes|responder_notificacao|" +
             "dispensar_notificacao|criar_lembrete|anotar_ideia|" +
             "mandar_email_trevor|navegar_app|listar_pasta|ler_nota|" +
+            "mover_cursor|notebook_status|notebook_executar|" +
+            "notebook_listar|notebook_ler|notebook_escrever|" +
+            "notebook_mouse|notebook_teclas|notebook_tela|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -1843,6 +1987,26 @@ object PhoneControl {
             "essa pasta pelo aplicativo, nunca diga que não " +
             "tem acesso/permissão; responda com o que está " +
             "escrito na nota. " +
+            "mover_cursor {texto, numero, x, y} move o " +
+            "cursor dela na tela para apontar sem tocar " +
+            "(x/y 0-1000); durante a chamada o cursor fica " +
+            "sempre visível para ele ver onde ela mexe. " +
+            "Notebook dele: notebook_status {}; " +
+            "notebook_executar {comando, tipo: " +
+            "powershell|cmd, timeout_segundos, confirmado} " +
+            "roda no terminal do notebook (instalar " +
+            "programa, abrir, organizar) e devolve a saída; " +
+            "notebook_listar {caminho}; notebook_ler " +
+            "{caminho}; notebook_escrever {caminho, " +
+            "conteudo, acrescentar, confirmado}; " +
+            "notebook_mouse {acao: mover|clicar|" +
+            "clicar_direito|clicar_duplo|rolar, x, y, " +
+            "rolagem} x/y 0-1000 da tela do notebook; " +
+            "notebook_teclas {texto} ou {teclas}; " +
+            "notebook_tela {} captura a tela do notebook " +
+            "para a conversa. Apagar/formatar/desligar/" +
+            "desinstalar no notebook só depois do sim dele " +
+            "(confirmado=true); nunca senha/código. " +
             "encerrar_chamada (só se ele pedir), voltar (uma " +
             "etapa dentro do app, sem sair dele). PRIORIDADE: " +
             "pedido de ação atual vence tudo e é executado; " +
@@ -1862,6 +2026,7 @@ object PhoneControl {
             "confirmação em \"falar\" e só execute depois do sim dele, " +
             "com confirmado=true." + interpretationInstruction() +
             vaultInstruction(context) +
+            Notebook.instruction(context) +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -1929,7 +2094,10 @@ object PhoneControl {
         // onde ele está quando ele mandar voltar.
         if (touchPaused.get() && name !in setOf(
                 "ver_tela", "esperar", "pedir_permissao",
-                "voltar_chamada", "listar_pasta", "ler_nota"
+                "voltar_chamada", "listar_pasta", "ler_nota",
+                "mover_cursor", "notebook_status",
+                "notebook_listar", "notebook_ler",
+                "notebook_tela"
             )
         ) {
             return result(
@@ -1965,6 +2133,8 @@ object PhoneControl {
         // afirmar o que a verificação confirmar.
         if (name != "ver_tela" && name != "esperar" &&
             name != "listar_pasta" && name != "ler_nota" &&
+            name != "mover_cursor" &&
+            !name.startsWith("notebook_") &&
             !outcome.has("verificado") &&
             !outcome.optBoolean("ensinando", false)
         ) {
@@ -2080,7 +2250,9 @@ object PhoneControl {
             name !in setOf(
                 "ver_tela", "esperar", "pedir_permissao",
                 "tocar", "tocar_longo", "voltar_chamada",
-                "listar_pasta", "ler_nota"
+                "listar_pasta", "ler_nota", "mover_cursor",
+                "notebook_status", "notebook_listar",
+                "notebook_ler", "notebook_tela"
             )
         ) {
             setUnderstanding("Ensinando: esperando você fazer o passo")
@@ -2127,6 +2299,10 @@ object PhoneControl {
                 }
                 "listar_pasta" -> listVaultFolder(context, args)
                 "ler_nota" -> readVaultNote(context, args)
+                "mover_cursor" -> moveCursor(context, args)
+                in Notebook.toolNames -> notebookTool(
+                    context, name, args
+                )
                 "abrir_aplicativo" -> openApp(context, args.optString("nome"))
                 "abrir_gaveta" -> openAppDrawer()
                 "tocar" -> tap(args, longPress = false)
@@ -2332,6 +2508,21 @@ object PhoneControl {
             "listar_pasta" -> "Olhando as notas da pasta..."
             "ler_nota" ->
                 "Lendo a nota \"${args.optString("nome")}\" da pasta..."
+            "mover_cursor" -> "Movendo o cursor..."
+            "notebook_status" -> "Vendo o notebook..."
+            "notebook_executar" ->
+                "Executando no notebook: " +
+                    args.optString("comando").take(60) + "..."
+            "notebook_listar" -> "Listando arquivos do notebook..."
+            "notebook_ler" ->
+                "Lendo arquivo do notebook: " +
+                    args.optString("caminho").take(60) + "..."
+            "notebook_escrever" ->
+                "Escrevendo no notebook: " +
+                    args.optString("caminho").take(60) + "..."
+            "notebook_mouse" -> "Mexendo o mouse do notebook..."
+            "notebook_teclas" -> "Digitando no notebook..."
+            "notebook_tela" -> "Capturando a tela do notebook..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."
@@ -3048,6 +3239,100 @@ object PhoneControl {
             },
             screenSummary()
         )
+    }
+
+
+    /**
+     * Mover o cursor sem tocar (v3.8): ele pede para ela
+     * movimentar/apontar o cursor e vê onde ela está
+     * mexendo. Aceita item da lista (numero/texto) ou
+     * posição x/y de 0 a 1000 da tela.
+     */
+    private fun moveCursor(
+        context: Context, args: JSONObject
+    ): JSONObject {
+        val numero = args.optInt("numero", 0)
+        val texto = args.optString("texto").trim()
+        if (numero > 0 || texto.isNotBlank()) {
+            val (pkg, nodes) = screenNodes()
+            val found = when {
+                numero > 0 -> nodes.getOrNull(numero - 1)
+                else -> {
+                    val target = normalize(texto)
+                    nodes.firstOrNull {
+                        normalize(it.label) == target
+                    } ?: nodes.firstOrNull {
+                        normalize(it.label).contains(target)
+                    }
+                }
+            }
+            if (found == null) {
+                return result(
+                    false,
+                    "Não achei esse item na tela para apontar " +
+                        "o cursor. Use ver_tela e aponte pelo " +
+                        "número ou pelo texto exato, sem chutar.",
+                    screenSummary()
+                )
+            }
+            val shown = ScreenMarkers.showCursor(
+                context, pkg.ifBlank { "cursor" }, found.bounds,
+                allowOwnPackage = true
+            )
+            return result(
+                shown,
+                if (shown) {
+                    "Cursor apontando para \"${found.label}\" " +
+                        "(sem tocar)."
+                } else {
+                    "Não consegui mostrar o cursor: confira a " +
+                        "permissão de exibir sobre outros " +
+                        "aplicativos e a chavinha Cursor dela " +
+                        "sempre visível em Comandos ativos."
+                },
+                screenSummary()
+            )
+        }
+        val (width, height) = screenSize()
+        val x = (args.optInt("x", 500).coerceIn(0, 1000) *
+            width / 1000)
+        val y = (args.optInt("y", 500).coerceIn(0, 1000) *
+            height / 1000)
+        val shown = ScreenMarkers.showCursor(
+            context, "cursor", Rect(x, y, x + 1, y + 1),
+            allowOwnPackage = true
+        )
+        return result(
+            shown,
+            if (shown) "Cursor movido (sem tocar)."
+            else "Não consegui mostrar o cursor: confira a " +
+                "permissão de exibir sobre outros aplicativos " +
+                "e a chavinha Cursor dela sempre visível em " +
+                "Comandos ativos."
+        )
+    }
+
+    /**
+     * Ferramenta do notebook (v3.8) com a mesma confirmação
+     * das ações sensíveis: apagar/formatar/desligar/
+     * desinstalar só depois do sim dele (botões Sim/Não ou
+     * falando), conferido pelo aplicativo.
+     */
+    private fun notebookTool(
+        context: Context, name: String, args: JSONObject
+    ): JSONObject {
+        if (Notebook.isDestructive(name, args)) {
+            val description = "apagar/desinstalar no notebook: " +
+                args.optString("comando")
+                    .ifBlank { args.optString("caminho") }
+                    .take(80)
+            sensitiveGate(
+                key = "notebook destrutivo",
+                description = description,
+                confirmedArg = args.optBoolean("confirmado", false)
+            )?.let { return it }
+        }
+        return Notebook.executeTool(context, name, args)
     }
 
     /**

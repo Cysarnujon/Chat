@@ -44,12 +44,17 @@
         </intent>
     </queries>
 
+    <!-- usesCleartextTraffic: só para falar com o notebook
+         dele na rede local (Wi-Fi de casa, v3.8), onde o
+         programinha companheiro escuta em HTTP com código
+         de pareamento + token. Provedores continuam HTTPS. -->
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="Chat"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
+        android:usesCleartextTraffic="true"
         android:hardwareAccelerated="true"
         android:theme="@style/Theme.Chat">
 

@@ -804,6 +804,10 @@ fun ChatApp() {
         return AGENTS + fromNotes
     }
 
+    /** Agente selecionado com o texto atual da nota (v3.6). */
+    fun freshAgent(): AgentType? =
+        allAgents().firstOrNull { it.id == agentId }
+
     fun activeConversation(): Conversation? =
         conversations.firstOrNull { it.id == activeConversationId }
 
@@ -1073,7 +1077,7 @@ fun ChatApp() {
                 apiKey = key,
                 accountId = store.getExtra(attemptProvider.id),
                 model = attemptModel,
-                agent = agent,
+                agent = freshAgent(),
                 history = history,
                 webSearch = webSearch,
                 folderContext = folderContext,
@@ -1952,7 +1956,7 @@ fun ChatApp() {
                         apiKey = store.getKey(provider.id).orEmpty(),
                         accountId = store.getExtra(provider.id),
                         model = effectiveModel,
-                        agent = agent,
+                        agent = freshAgent(),
                         history = history.toList(),
                         webSearch = false,
                         temperature = temperature,
@@ -3402,7 +3406,7 @@ fun ChatApp() {
         handleCommonCallSpeech(if (yes) "sim" else "não")
     }
 
-    fun startCall() {
+    fun startCallInner() {
         // v2.6: chamada nova só nasce depois de matar qualquer
         // sessão anterior (inclusive órfã de tela recriada).
         VoiceSessions.stopAll(context)
@@ -3466,7 +3470,7 @@ fun ChatApp() {
                 model = liveModel,
                 voiceName = geminiVoice,
                 systemInstruction = ChatApi.systemInstruction(
-                    provider, liveModel, agent,
+                    provider, liveModel, freshAgent(),
                     memoryText = memoryText, brainText = brainText()
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
                     "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta." +
@@ -3804,6 +3808,31 @@ fun ChatApp() {
             .edit().remove("callStartedAt").remove("status").apply()
         CallForegroundService.stop(context)
     }
+
+    fun startCall() {
+        // Agentes/Habilidades do Obsidian na chamada (v3.6):
+        // relê as notas das subpastas Agentes/Habilidades da
+        // pasta escolhida AGORA (nome do arquivo = nome,
+        // conteúdo atual = instrução), para a chamada ao vivo
+        // e a comum usarem o texto atual da nota, sem depender
+        // de leitura guardada/memória. Sem pasta, segue normal.
+        if (!saveFolderEnabled || saveFolderUri.isBlank()) {
+            startCallInner()
+            return
+        }
+        val uri = saveFolderUri
+        callStatus = "Lendo agentes e habilidades da pasta..."
+        scope.launch {
+            val (agents, skills) = withContext(Dispatchers.IO) {
+                NoteAgents.read(context, uri) to
+                    NoteSkills.read(context, uri)
+            }
+            noteAgents = agents
+            noteSkills = skills
+            startCallInner()
+        }
+    }
+
 
     // ---- Anexos ----
     val filePicker = rememberLauncherForActivityResult(
@@ -10783,7 +10812,13 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "reabrir volta para a mesma conversa; uma chamada " +
             "que estava aberta não sobrevive ao fechamento do " +
             "aplicativo, e o app diz isso em vez de fingir. " +
-            "Nada do que já existia foi removido."
+            "Nada do que já existia foi removido. A chamada " +
+            "(ao vivo e comum) tem o mesmo acesso às pastas do " +
+            "Obsidian: ao ligar, ela relê as notas das " +
+            "subpastas Agentes e Habilidades da pasta escolhida " +
+            "— nome do arquivo é o nome, conteúdo atual da nota " +
+            "é a instrução do agente selecionado e das " +
+            "habilidades ativas."
     )
     Aviso(
         "Suas chaves de API",

@@ -646,6 +646,9 @@ fun ChatApp() {
     // Controle do celular por voz (v2.5): indicador visível na chamada.
     var controllingPhone by remember { mutableStateOf(false) }
     var controlAction by remember { mutableStateOf("") }
+    // Linha de entendimento (v3.2): o que ela entendeu/vai
+    // fazer, numa linha na tela da chamada p/ ele corrigir.
+    var understandingLine by remember { mutableStateOf("") }
     var toolsUnavailable by remember { mutableStateOf(false) }
     // Modos da chamada (v2.8): espera/quieta/vídeo etc., com o
     // estado visível na tela e o comando de saída funcionando.
@@ -666,6 +669,9 @@ fun ChatApp() {
     // transcrição para de crescer, nunca em pedaço parcial.
     var liveCommandJob by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(Unit) {
+        PhoneControl.onUnderstandingChange = { line ->
+            scope.launch { understandingLine = line }
+        }
         PhoneControl.onStateChange = { active, action ->
             scope.launch {
                 controllingPhone = active
@@ -2298,6 +2304,27 @@ fun ChatApp() {
                 return true
             }
         }
+        // Correção dele (v3.2): "não, o outro", "não foi esse",
+        // "você salvou errado" — aceita, desfaz e tenta de novo
+        // no item certo, sem insistir; registra no Não consegui.
+        if (PhoneControl.isCorrectionCommand(spoken)) {
+            val instruction = PhoneControl.noteCorrection(spoken)
+            callStatus = "Corrigindo para o item certo..."
+            understandingLine =
+                "Entendi a correção: vou desfazer e fazer no item certo"
+            if (live) {
+                liveCall?.setVoiceSilenced(false)
+                liveCall?.sendTextContext(instruction)
+            } else {
+                forward(
+                    "desfaz o errado e faz de novo no item certo: " +
+                        PhoneControl.lastRequestText()
+                            .ifBlank { spoken } +
+                        " (ele corrigiu: " + spoken + ")"
+                )
+            }
+            return true
+        }
         // Mandar a lista do Não consegui pro Trevor (v3.1):
         // abre a página e o e-mail preenchido para ele confirmar
         // o envio — sem pedir um segundo sim para abrir, e sem
@@ -2869,6 +2896,7 @@ fun ChatApp() {
         callMode = CallModes.Mode.NENHUM
         pendingTrevorEmail = null
         handledLiveCommand = ""
+        understandingLine = ""
         WakeWordService.pauseForCall()
         (context as? MainActivity)?.setCallPipEnabled(true)
         CallForegroundService.start(context, "Conectando a chamada...")
@@ -4817,6 +4845,7 @@ fun ChatApp() {
                 callLinks = callLinkItems,
                 controlling = controllingPhone,
                 controlAction = controlAction,
+                understanding = understandingLine,
                 modeLabel = if (
                     callMode != CallModes.Mode.NENHUM
                 ) {
@@ -6425,6 +6454,7 @@ private fun CallOverlay(
     callLinks: List<Pair<String, String>> = emptyList(),
     controlling: Boolean = false,
     controlAction: String = "",
+    understanding: String = "",
     modeLabel: String = "",
     liveError: String? = null,
     onRetryLive: (() -> Unit)? = null,
@@ -6581,6 +6611,22 @@ private fun CallOverlay(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
+                )
+            }
+            if (understanding.isNotBlank()) {
+                // Linha de entendimento (v3.2): uma linha só, para
+                // ele corrigir falando ("não, o outro").
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    understanding,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
                 )
             }
             if (modeLabel.isNotBlank()) {
@@ -9993,6 +10039,27 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "envia escondido. E o botão \"Copiar todos os " +
             "textos\" copia a lista inteira para colar no corpo " +
             "do e-mail."
+    )
+    Aviso(
+        "Entender e associar comandos (v3.2)",
+        "Ela agora junta o que você fala, o que está na tela " +
+            "e a ação certa antes de agir: os itens da tela são " +
+            "numerados com as ações de cada um, botão genérico " +
+            "(três pontinhos, Salvar, Assistir mais tarde) só " +
+            "toca no item que você nomeou, e com vários itens " +
+            "iguais ela pergunta qual em vez de chutar. Depois " +
+            "de cada ação ela confere o resultado e só diz que " +
+            "fez se confirmar; se você corrigir falando " +
+            "\"não, o outro\" ou \"não foi esse\", ela aceita, " +
+            "desfaz o errado quando dá e tenta de novo no item " +
+            "certo, sem insistir — e o erro entra no Não " +
+            "consegui. Nota com título e tópicos embaixo vai " +
+            "cada parte no seu campo (título no título, " +
+            "tópicos no corpo). Pedido com várias etapas ela " +
+            "segue a sequência conferindo cada passo e tenta " +
+            "outro caminho se um não der certo. Na tela da " +
+            "chamada aparece uma linha com o que ela entendeu/" +
+            "vai fazer, para você corrigir falando."
     )
     Aviso(
         "Autorrolagem sem ler (v3.0)",

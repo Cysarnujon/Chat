@@ -89,6 +89,45 @@ object PhoneControl {
     @Volatile
     var onStateChange: ((Boolean, String) -> Unit)? = null
 
+    /**
+     * Linha de entendimento (v3.2): uma linha na tela da chamada
+     * com o que ela entendeu/vai fazer, para ele corrigir falando
+     * ("não, o outro") antes ou logo depois da ação.
+     */
+    @Volatile
+    var onUnderstandingChange: ((String) -> Unit)? = null
+
+    @Volatile
+    var understandingLine: String = ""
+        private set
+
+    fun setUnderstanding(line: String) {
+        understandingLine = line.trim().take(140)
+        try {
+            onUnderstandingChange?.invoke(understandingLine)
+        } catch (_: Exception) {
+        }
+    }
+
+    // Contexto da tela/tarefa (v3.2): último alvo, última ação e
+    // itens numerados da última leitura, para resolver "esse
+    // aqui", "o de cima", "o outro" e não agir no item errado.
+    @Volatile private var lastTargetLabel: String = ""
+    @Volatile private var lastTargetNumber: Int = 0
+    @Volatile private var lastActionLabel: String = ""
+    @Volatile private var lastScreenPackage: String = ""
+    @Volatile private var lastScreenLabels: List<String> = emptyList()
+
+    /** Inverso conhecido da última ação (desfazer de verdade). */
+    private data class UndoAction(
+        val description: String,
+        val tool: String,
+        val args: JSONObject
+    )
+    @Volatile private var lastUndo: UndoAction? = null
+
+    fun lastTargetText(): String = lastTargetLabel
+
     @Volatile
     var controlling: Boolean = false
         private set
@@ -142,6 +181,60 @@ object PhoneControl {
 
     fun lastRequestText(): String = lastRequest
 
+    /**
+     * Correção dele (v3.2): "não, o outro", "não foi esse",
+     * "você salvou errado", "não fez isso". Ela aceita, desfaz
+     * o errado quando der e tenta de novo — sem insistir.
+     */
+    fun isCorrectionCommand(spoken: String): Boolean {
+        val text = cleanWords(spoken)
+        return Regex(
+            "^(nao,? )?(o outro|a outra|esse nao|essa nao|" +
+                "nao foi esse|nao foi essa|nao e esse|nao e essa|" +
+                "errado|ta errado|esta errado|fez errado|" +
+                "salvou errado|voce errou|nao fez isso|" +
+                "voce nao fez|nao salvou|nao era esse|" +
+                "nao era essa|o de cima|o de baixo|" +
+                "era o outro|era a outra)\b"
+        ).containsMatchIn(text) ||
+            Regex(
+                "\\b(nao foi esse|nao era esse|salvou o errado|" +
+                    "salvou errado|fez errado|voce nao fez isso|" +
+                    "nao, o outro|nao o outro)\\b"
+            ).containsMatchIn(text)
+    }
+
+    /**
+     * Ele corrigiu: registra no Não consegui (aprender com o
+     * erro) e devolve a instrução para a IA aceitar/desfazer/
+     * tentar de novo no item certo.
+     */
+    fun noteCorrection(spoken: String): String {
+        val ctx = appContext
+        if (ctx != null) {
+            FailureLog.record(
+                ctx,
+                lastRequest.ifBlank { spoken },
+                "Agiu no item errado e ele corrigiu: " +
+                    spoken.trim().take(80)
+            )
+        }
+        pendingFailures.clear()
+        val undoHint = if (lastUndo != null) {
+            "Use a ferramenta desfazer para tirar o errado " +
+                "(${lastUndo!!.description}) e depois tente de " +
+                "novo no item certo, com alvo/numero conferido."
+        } else {
+            "Corrija pela tela (ver_tela) no item certo, com " +
+                "alvo/numero conferido."
+        }
+        return "[Mensagem do aplicativo: o usuário CORRIGIU " +
+            "você (\"$spoken\"). Aceite na hora, sem discutir " +
+            "nem insistir que fez certo. Peça desculpa curto, " +
+            undoHint + " Só diga que fez depois de conferir o " +
+            "resultado.]"
+    }
+
     private fun setControlling(active: Boolean, action: String) {
         controlling = active
         try {
@@ -154,6 +247,13 @@ object PhoneControl {
     fun resetForCall() {
         pendingFailures.clear()
         lastRequest = ""
+        lastTargetLabel = ""
+        lastTargetNumber = 0
+        lastActionLabel = ""
+        lastScreenPackage = ""
+        lastScreenLabels = emptyList()
+        lastUndo = null
+        setUnderstanding("")
         stopAutoScroll()
         steps.set(0)
         stopped.set(false)
@@ -379,6 +479,8 @@ object PhoneControl {
                 "volta para a chamada|encerra a chamada|" +
                 "desliga a chamada|busca na internet|" +
                 "modo temporario)\\b|" +
+                "\\b(nao,? o outro|nao foi esse|nao era esse|" +
+                "salvou errado|fez errado|desfaz|desfazer)\\b|" +
                 "\\b(troca|muda) (o |a )?(modelo|agente|provedor)\\b"
         ).containsMatchIn(text)
     }
@@ -472,9 +574,34 @@ object PhoneControl {
                     "tocar",
                     "Toca num botão ou item da tela pelo texto ou pela " +
                         "descrição dele, do jeito que aparece em ver_tela. " +
-                        "Sem texto, pode tocar nas coordenadas x/y da tela.",
+                        "Se houver vários itens iguais/parecidos, o " +
+                        "aplicativo RECUSA chutar: passe alvo (título " +
+                        "do item que ele nomeou) ou numero (da lista " +
+                        "de ver_tela), ou pergunte qual. Sem texto, " +
+                        "pode tocar nas coordenadas x/y da tela.",
                     JSONObject()
                         .put("texto", strProp("Texto ou descrição do item"))
+                        .put(
+                            "alvo",
+                            strProp(
+                                "Título/nome do item ao qual a ação " +
+                                    "pertence (ex.: título do vídeo " +
+                                    "que ele nomeou). Obrigatório " +
+                                    "quando o botão é genérico " +
+                                    "(três pontinhos, Salvar, " +
+                                    "Assistir mais tarde) e há " +
+                                    "vários itens na tela: o " +
+                                    "aplicativo toca na ação DESTE " +
+                                    "item, não na do item de baixo"
+                            )
+                        )
+                        .put(
+                            "numero",
+                            numProp(
+                                "Número do item na lista de " +
+                                    "ver_tela (alternativa ao texto)"
+                            )
+                        )
                         .put("x", numProp("Coordenada x (só sem texto)"))
                         .put("y", numProp("Coordenada y (só sem texto)"))
                         .put("confirmado", confirmed)
@@ -520,7 +647,10 @@ object PhoneControl {
                             "campo",
                             strProp(
                                 "Nome/dica do campo (formulário campo " +
-                                    "a campo); vazio usa o campo focado"
+                                    "a campo); titulo = campo do " +
+                                    "título, corpo = campo do texto/" +
+                                    "tópicos embaixo; vazio usa o " +
+                                    "campo focado"
                             )
                         )
                         .put(
@@ -864,6 +994,41 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "escrever_nota",
+                    "Escreve uma nota separando as partes: titulo no " +
+                        "campo do título e corpo (tópicos/texto) no " +
+                        "campo de baixo. Use quando ele pedir nota " +
+                        "com título e conteúdo embaixo (ex.: " +
+                        "Obsidian) — NUNCA coloque tudo só no " +
+                        "título. O aplicativo confere os dois " +
+                        "campos depois de escrever.",
+                    JSONObject()
+                        .put("titulo", strProp("Título da nota"))
+                        .put(
+                            "corpo",
+                            strProp(
+                                "Texto/tópicos do corpo, um por " +
+                                    "linha (ex.: - Saúde)"
+                            )
+                        ),
+                    listOf("titulo", "corpo")
+                )
+            )
+            .put(
+                tool(
+                    "desfazer",
+                    "Desfaz a última ação quando ela tem inverso " +
+                        "conhecido (ex.: removeu/salvou no item " +
+                        "errado, gostei, inscrição, texto " +
+                        "substituído). Use na hora quando ele " +
+                        "corrigir (\"não, o outro\", \"não foi " +
+                        "esse\"): aceite, desfaça e tente de novo " +
+                        "no item certo, sem insistir que fez certo.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -888,6 +1053,58 @@ object PhoneControl {
             "liga em Configurações, em Comandos ativos; não " +
             "execute e não fique repetindo que parou."
     }
+
+    /**
+     * Interpretar e associar comandos (v3.2 — lista dele após
+     * testar a v3.1): juntar o que ele fala, o que está na tela
+     * e a ação certa, sem agir no item errado e sem afirmar o
+     * que não fez. O aplicativo impõe parte disto (itens
+     * numerados com ações associadas, recusa de toque ambíguo,
+     * verificação pós-ação, desfazer); o resto é comportamento.
+     */
+    fun interpretationInstruction(): String =
+        "\nINTERPRETAR E ASSOCIAR (prioridade alta): junte três " +
+            "coisas antes de agir — o que ele falou, o que está " +
+            "na tela (ver_tela traz itens NUMERADOS, com as ações " +
+            "de cada item associadas) e qual ação combina. Aja no " +
+            "item que ele NOMEOU (título/nome/contexto), nunca no " +
+            "botão mais perto nem no item de baixo: botão genérico " +
+            "(três pontinhos, Salvar, Assistir mais tarde, menu) " +
+            "só com alvo=título do item dele ou numero do item; " +
+            "se o aplicativo recusar por ambiguidade, NÃO chute: " +
+            "leia os títulos curtos dos itens parecidos e pergunte " +
+            "qual. Se houver dúvida sobre o alvo, repita o alvo " +
+            "antes de agir (\"o vídeo dos dezessete agentes, " +
+            "né?\") e espere o sim. REFERÊNCIAS: \"esse aqui\", " +
+            "\"o de cima\", \"o de baixo\", \"o outro\", \"volta " +
+            "naquele\" se resolvem pelo contexto que o aplicativo " +
+            "te passa (último alvo, última ação, itens numerados " +
+            "em ordem de leitura); \"não, o outro\" = ele está " +
+            "corrigindo o item: aceite na hora. HONESTIDADE: só " +
+            "diga que fez depois de conferir o resultado que o " +
+            "aplicativo devolveu (verificado/tela nova); se a " +
+            "verificação não confirmar, diga que não tem certeza " +
+            "ou que não conseguiu — NUNCA afirme que fez o que " +
+            "não fez nem insista quando ele disser que está " +
+            "errado. Se ele corrigir (\"não foi esse\", \"você " +
+            "salvou errado\", \"não fez isso\"), aceite sem " +
+            "discutir, use desfazer para tirar o errado quando " +
+            "der e tente de novo no item certo. CADA PARTE NO " +
+            "LUGAR CERTO: separe as partes do pedido — título vai " +
+            "no campo do título, tópicos/texto no corpo embaixo " +
+            "(nota com título e conteúdo: use escrever_nota), " +
+            "busca no campo de busca, mensagem no campo de " +
+            "mensagem; confira onde escreveu antes de dizer que " +
+            "pronto. SEQUÊNCIA: pedido com várias etapas/caminhos " +
+            "(telas, menus, \"abre esse, pausa e salva pra mais " +
+            "tarde\") você monta o passo a passo, executa NA " +
+            "ORDEM conferindo a tela a cada passo, e se um " +
+            "caminho não der certo tenta OUTRO caminho em vez de " +
+            "desistir; só pare para perguntar se travar de " +
+            "verdade, contando o que já fez e onde travou. A tela " +
+            "da chamada mostra uma linha com o que você entendeu/" +
+            "vai fazer para ele corrigir falando: se ele corrigir " +
+            "no meio, o comando novo vence e você ajusta na hora."
 
     /** Instrução para a IA da chamada usar o controle com segurança. */
     fun systemInstruction(context: Context? = null): String =
@@ -930,6 +1147,7 @@ object PhoneControl {
             "na hora. Se não achar o item na tela, diga o " +
             "que você viu e peça orientação, sem tocar aleatório. Telas " +
             "protegidas (banco, senha) podem bloquear o controle: avise." +
+            interpretationInstruction() +
             disabledInstruction(context)
 
 
@@ -979,6 +1197,7 @@ object PhoneControl {
             "(argumento campo), confira os valores com o usuário e " +
             "só envie depois do sim dele. Se algo não for possível " +
             "numa tela, diga de forma breve e ofereça alternativa." +
+            interpretationInstruction() +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -989,6 +1208,7 @@ object PhoneControl {
             "formato: {\"falar\":\"frase curta para falar ao usuário\"," +
             "\"acao\":{\"nome\":\"ver_tela|abrir_aplicativo|" +
             "abrir_gaveta|tocar|tocar_longo|deslizar|escrever|" +
+            "escrever_nota|desfazer|" +
             "acao_global|esperar|autorrolagem|rolar_ate_texto|" +
             "topo_fim|arrastar|pinca|texto_campo|trocar_aplicativo|" +
             "fechar_aplicativo|limpar_notificacoes|captura_tela|" +
@@ -1002,9 +1222,18 @@ object PhoneControl {
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
             "nome; abrir_gaveta {} só se ele pedir a gaveta/menu de " +
             "aplicativos; se cair na busca global, volte e corrija); " +
-            "tocar/tocar_longo {texto, " +
-            "confirmado}; deslizar {direcao: cima|baixo|esquerda|direita}; " +
-            "escrever {texto, substituir, enviar, confirmado}; " +
+            "tocar/tocar_longo {texto, alvo, numero, " +
+            "confirmado} (alvo = título do item que ele nomeou, " +
+            "obrigatório em botão genérico com vários itens; " +
+            "numero = item da lista de ver_tela; toque ambíguo " +
+            "o aplicativo recusa, aí pergunte qual); " +
+            "deslizar {direcao: cima|baixo|esquerda|direita}; " +
+            "escrever {texto, campo, substituir, enviar, " +
+            "confirmado} (campo titulo/corpo separa as partes); " +
+            "escrever_nota {titulo, corpo} escreve título e " +
+            "tópicos cada um no seu campo e confere; desfazer {} " +
+            "desfaz a última ação com inverso conhecido quando " +
+            "ele corrigir; " +
             "acao_global {acao: voltar|inicio|recentes|notificacoes}; " +
             "esperar {segundos}; autorrolagem {acao: iniciar|" +
             "pausar|continuar|parar|mais_devagar|mais_rapido, " +
@@ -1068,7 +1297,8 @@ object PhoneControl {
             "senha/código. Antes de pagar, comprar, apagar ou enviar " +
             "mensagem/e-mail, responda com acao null perguntando a " +
             "confirmação em \"falar\" e só execute depois do sim dele, " +
-            "com confirmado=true." + disabledInstruction(context) +
+            "com confirmado=true." + interpretationInstruction() +
+            disabledInstruction(context) +
             CallModes.instruction()
 
     // ---- Execução ----
@@ -1114,7 +1344,51 @@ object PhoneControl {
                 extra = JSONObject().put("comando_desligado", true)
             )
         }
+        // Linha de entendimento (v3.2): o que ela entendeu/vai
+        // fazer, visível na tela da chamada para ele corrigir.
+        if (name != "ver_tela" && name != "esperar") {
+            val requestPart = lastRequest.trim().take(60)
+            setUnderstanding(
+                if (requestPart.isNotBlank()) {
+                    "Entendi: $requestPart → " +
+                        describeAction(name, args).trimEnd('.', '…')
+                } else {
+                    describeAction(name, args)
+                }
+            )
+        }
+        val screenBefore = screenSignature()
         val outcome = executeInner(context, name, args)
+        // Verificação pós-ação (v3.2): compara a tela antes/depois
+        // e diz ao modelo o que foi confirmado — ela só pode
+        // afirmar o que a verificação confirmar.
+        if (name != "ver_tela" && name != "esperar" &&
+            !outcome.has("verificado")
+        ) {
+            val screenAfter = screenSignature()
+            val changed = screenBefore.isNotBlank() &&
+                screenAfter.isNotBlank() &&
+                screenBefore != screenAfter
+            outcome.put("verificado", changed)
+            outcome.put(
+                "verificacao",
+                if (changed) {
+                    "A tela mudou depois da ação (confira na tela " +
+                        "nova se é o resultado pedido antes de " +
+                        "dizer que fez)."
+                } else {
+                    "A tela NÃO mudou de forma visível depois da " +
+                        "ação: não afirme que fez sem conferir; se " +
+                        "não der para confirmar, diga que não tem " +
+                        "certeza ou que não conseguiu."
+                }
+            )
+        }
+        if (outcome.optBoolean("ok", false) &&
+            name != "ver_tela" && name != "esperar"
+        ) {
+            lastActionLabel = describeAction(name, args)
+        }
         // Registro de falhas (v3.0): sucesso de ação limpa as
         // falhas intermediárias; falha de verdade fica pendente
         // até o fim da tarefa. Confirmação pendente não é falha.
@@ -1298,6 +1572,8 @@ object PhoneControl {
                     )
                 }
                 "escrever" -> typeText(args)
+                "escrever_nota" -> writeNote(args)
+                "desfazer" -> undoLast(context)
                 "acao_global" -> globalAction(args.optString("acao"))
                 "esperar" -> {
                     val seconds = args.optDouble("segundos", 2.0)
@@ -1367,6 +1643,9 @@ object PhoneControl {
             "fechar_aplicativo" -> "Fechando aplicativo..."
             "trocar_aplicativo" -> "Trocando de aplicativo..."
             "escrever" -> "Escrevendo na tela..."
+            "escrever_nota" ->
+                "Escrevendo a nota \"${args.optString("titulo")}\"..."
+            "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."
             "navegar_app" -> "Mexendo no aplicativo Chat..."
@@ -1403,7 +1682,34 @@ object PhoneControl {
             }
         }
         walk(root, 0)
-        return out
+        // Ordem de leitura (v3.2): cima para baixo, esquerda para
+        // a direita — "o de cima/o de baixo/o outro" e a numeração
+        // dos itens seguem a tela que ele está vendo.
+        return out.sortedWith(
+            compareBy<NodeInfo> { it.bounds.top / 24 }
+                .thenBy { it.bounds.left }
+        )
+    }
+
+    /** Assinatura da tela p/ verificar se a ação mudou algo. */
+    private fun screenSignature(): String {
+        val (pkg, nodes) = screenNodes()
+        if (pkg.isBlank() && nodes.isEmpty()) return ""
+        return pkg + "|" + nodes.take(60)
+            .joinToString("|") { normalize(it.label).take(40) }
+    }
+
+    /** Rótulos de ação genérica que existem em vários itens. */
+    private fun isGenericActionLabel(label: String): Boolean {
+        val n = normalize(label)
+        return n in setOf(
+            "salvar", "assistir mais tarde", "mais opcoes",
+            "opcoes", "menu", "tres pontinhos", "compartilhar",
+            "gostei", "nao gostei", "inscrever se", "inscrito",
+            "baixar", "adicionar a fila", "tocar a seguir",
+            "remover", "excluir", "apagar", "editar", "abrir"
+        ) || n.contains("mais opcoes") ||
+            n.contains("assistir mais tarde")
     }
 
     /**
@@ -1420,15 +1726,40 @@ object PhoneControl {
         } ?: return "(não consegui ler a tela agora; pode ser uma " +
             "tela protegida, como banco ou senha)"
         val nodes = collectNodes(root)
+        val pkg = root.packageName?.toString().orEmpty()
+        lastScreenPackage = pkg
+        lastScreenLabels = nodes.map { it.label }
         val sb = StringBuilder()
-        sb.append("Aplicativo em foco: ").append(root.packageName ?: "?")
+        sb.append("Aplicativo em foco: ").append(pkg.ifBlank { "?" })
+        // Contexto (v3.2): o que ele estava vendo/fazendo, para
+        // resolver referências sem agir no item errado.
+        if (lastRequest.isNotBlank()) {
+            sb.append("\nPedido atual dele: \"")
+                .append(lastRequest.take(120)).append('"')
+        }
+        if (lastTargetLabel.isNotBlank()) {
+            sb.append("\nÚltimo alvo: \"")
+                .append(lastTargetLabel.take(90)).append('"')
+            if (lastTargetNumber > 0) {
+                sb.append(" (item ").append(lastTargetNumber)
+                    .append(" da leitura anterior)")
+            }
+        }
+        if (lastActionLabel.isNotBlank()) {
+            sb.append("\nÚltima ação: ").append(lastActionLabel)
+        }
         val items = nodes.take(80)
         if (items.isEmpty()) {
             sb.append("\nNenhum texto ou botão legível na tela.")
         } else {
-            sb.append("\nItens na tela:")
-            for (item in items) {
-                sb.append("\n- \"").append(item.label.take(90)).append('"')
+            sb.append(
+                "\nItens na tela, numerados em ordem de leitura " +
+                    "(use numero ou alvo=título para tocar no " +
+                    "item certo):"
+            )
+            for ((index, item) in items.withIndex()) {
+                sb.append("\n").append(index + 1).append(". \"")
+                    .append(item.label.take(90)).append('"')
                 val marks = mutableListOf<String>()
                 if (item.node.isClickable) marks.add("tocável")
                 if (item.node.isEditable) marks.add("campo de texto")
@@ -1436,14 +1767,38 @@ object PhoneControl {
                 if (item.node.isFocused) marks.add("focado")
                 if (item.node.isChecked) marks.add("marcado")
                 if (marks.isNotEmpty()) {
-                    sb.append(" [").append(marks.joinToString(", ")).append("]")
+                    sb.append(" [").append(marks.joinToString(", "))
+                        .append("]")
+                }
+                // Ações associadas a ESTE item (v3.2): botões
+                // clicáveis logo abaixo/ao lado, dentro do mesmo
+                // cartão — é assim que "salvar ESSE vídeo" não
+                // vira salvar o vídeo de baixo.
+                if (item.label.length >= 18 &&
+                    !isGenericActionLabel(item.label)
+                ) {
+                    val actions = nodes.filter { other ->
+                        other !== item && other.node.isClickable &&
+                            other.label.length <= 40 &&
+                            other.bounds.top >= item.bounds.top - 30 &&
+                            other.bounds.top <= item.bounds.bottom + 260
+                    }.map { it.label }.distinct().take(5)
+                    if (actions.isNotEmpty()) {
+                        sb.append(" — ações deste item: ")
+                            .append(actions.joinToString(", ") {
+                                "\"$it\""
+                            })
+                    }
                 }
             }
             if (nodes.size > items.size) {
-                sb.append("\n(mais ${nodes.size - items.size} itens fora do resumo)")
+                sb.append(
+                    "\n(mais ${nodes.size - items.size} itens " +
+                        "fora do resumo)"
+                )
             }
         }
-        return sb.toString().take(6000)
+        return sb.toString().take(7000)
     }
 
     private fun findNode(label: String): NodeInfo? {
@@ -1657,13 +2012,115 @@ object PhoneControl {
             description = "tocar em \"$label\"",
             confirmedArg = args.optBoolean("confirmado", false)
         )?.let { return it }
-        val found = findNode(label) ?: return result(
-            false,
-            "Não achei \"$label\" na tela. Veja os itens abaixo, diga " +
-                "ao usuário o que você viu e peça orientação, sem " +
-                "tocar aleatório.",
-            screenSummary()
-        )
+        // Item certo, não o botão mais perto (v3.2): resolve o
+        // alvo pelo número da leitura, pelo título nomeado ou
+        // recusando ambiguidade em vez de chutar.
+        val (_, nodes) = screenNodes()
+        val numero = args.optInt("numero", 0)
+        val alvo = args.optString("alvo").trim()
+        val target = normalize(label)
+        fun matches(node: NodeInfo): Boolean {
+            val n = normalize(node.label)
+            return n == target || n.contains(target) ||
+                (target.contains(n) && n.length >= 4)
+        }
+        val candidates = nodes.filter { matches(it) }
+        val clickable = candidates.filter { it.node.isClickable }
+        val pool = clickable.ifEmpty { candidates }
+        var found: NodeInfo? = null
+        var targetTitle = ""
+        if (numero in 1..nodes.size) {
+            found = nodes[numero - 1]
+            lastTargetNumber = numero
+        } else if (alvo.isNotBlank()) {
+            val alvoNorm = normalize(alvo)
+            val alvoNode = nodes.firstOrNull {
+                normalize(it.label) == alvoNorm
+            } ?: nodes.firstOrNull {
+                normalize(it.label).contains(alvoNorm) ||
+                    alvoNorm.contains(normalize(it.label)) &&
+                    it.label.length >= 12
+            }
+            if (alvoNode == null) {
+                return result(
+                    false,
+                    "Não achei na tela o item que ele nomeou " +
+                        "(\"$alvo\"). NÃO toque em outro item: " +
+                        "role até ele aparecer ou pergunte qual " +
+                        "é, lendo os títulos que você viu.",
+                    screenSummary(),
+                    JSONObject().put("ambiguo", true)
+                )
+            }
+            targetTitle = alvoNode.label
+            lastTargetLabel = alvoNode.label
+            lastTargetNumber = nodes.indexOf(alvoNode) + 1
+            // A ação DESTE item: candidata mais próxima do cartão
+            // dele (logo abaixo/ao lado), nunca a primeira da tela.
+            found = pool.minByOrNull { node ->
+                val dy = when {
+                    node.bounds.top < alvoNode.bounds.top ->
+                        (alvoNode.bounds.top - node.bounds.top) * 3
+                    node.bounds.top > alvoNode.bounds.bottom + 320 ->
+                        (node.bounds.top - alvoNode.bounds.bottom) * 3
+                    else -> 0
+                }
+                dy + kotlin.math.abs(
+                    node.bounds.centerY() - alvoNode.bounds.centerY()
+                ) / 4
+            }
+            if (found == null) {
+                return result(
+                    false,
+                    "Achei o item \"${alvoNode.label}\", mas não " +
+                        "achei \"$label\" nele. Veja as ações " +
+                        "deste item na tela abaixo (talvez precise " +
+                        "abrir o menu de três pontinhos DELE, com " +
+                        "alvo igual ao título) e não toque na ação " +
+                        "de outro item.",
+                    screenSummary(),
+                    JSONObject().put("ambiguo", true)
+                )
+            }
+        } else if (pool.size > 1 &&
+            (isGenericActionLabel(label) ||
+                pool.map { normalize(it.label) }.distinct().size == 1)
+        ) {
+            // Vários iguais/parecidos sem alvo: recusar chutar.
+            val titles = nodes.filter {
+                it.label.length >= 18 &&
+                    !isGenericActionLabel(it.label)
+            }.map { it.label }.distinct().take(6)
+            return result(
+                false,
+                "Há ${pool.size} itens \"$label\" na tela e você " +
+                    "não disse de qual item é. NÃO chute: pergunte " +
+                    "a ele qual, lendo os títulos curtos" +
+                    if (titles.isNotEmpty()) {
+                        " (" + titles.joinToString("; ") {
+                            "\"${it.take(60)}\""
+                        } + ")"
+                    } else {
+                        ""
+                    } +
+                    ", ou repita o alvo que ele nomeou antes de " +
+                    "agir. Depois toque com alvo=título ou " +
+                    "numero do item.",
+                screenSummary(),
+                JSONObject().put("ambiguo", true)
+            )
+        } else {
+            found = pool.firstOrNull()
+        }
+        if (found == null) {
+            return result(
+                false,
+                "Não achei \"$label\" na tela. Veja os itens " +
+                    "abaixo, diga ao usuário o que você viu e peça " +
+                    "orientação, sem tocar aleatório.",
+                screenSummary()
+            )
+        }
         val action = if (longPress) {
             AccessibilityNodeInfo.ACTION_LONG_CLICK
         } else {
@@ -1681,16 +2138,143 @@ object PhoneControl {
             )
         }
         Thread.sleep(900)
+        if (ok) {
+            if (targetTitle.isBlank()) {
+                lastTargetLabel = found.label
+                lastTargetNumber = nodes.indexOf(found) + 1
+            }
+            // Inverso conhecido p/ desfazer (v3.2): salvar/gostei/
+            // inscrever de novo no mesmo item desfaz; remover de
+            // Assistir mais tarde é o inverso de salvar.
+            val fl = normalize(found.label)
+            lastUndo = when {
+                "assistir mais tarde" in fl || fl == "salvar" ->
+                    UndoAction(
+                        "remover \"${targetTitle.ifBlank { found.label }}\" " +
+                            "do Assistir mais tarde",
+                        "tocar",
+                        JSONObject()
+                            .put("texto", "Remover de Assistir mais tarde")
+                            .put("alvo", targetTitle)
+                    )
+                fl in setOf("gostei", "nao gostei") ||
+                    fl.startsWith("inscrever") || fl == "inscrito" ->
+                    UndoAction(
+                        "desfazer \"${found.label}\" em " +
+                            "\"${targetTitle.ifBlank { found.label }}\"",
+                        "tocar",
+                        JSONObject()
+                            .put("texto", found.label)
+                            .put("alvo", targetTitle)
+                            .put("confirmado", true)
+                    )
+                else -> lastUndo
+            }
+        }
         return result(
             ok,
             if (ok) {
-                if (longPress) "Segurei \"${found.label}\"."
-                else "Toquei em \"${found.label}\"."
+                val where = if (targetTitle.isNotBlank()) {
+                    " do item \"$targetTitle\""
+                } else {
+                    ""
+                }
+                if (longPress) {
+                    "Segurei \"${found.label}\"$where."
+                } else {
+                    "Toquei em \"${found.label}\"$where."
+                }
             } else {
-                "Achei \"${found.label}\", mas o toque não funcionou " +
-                    "(pode ser tela protegida)."
+                "Achei \"${found.label}\", mas o toque não " +
+                    "funcionou (pode ser tela protegida)."
             },
             screenSummary()
+        )
+    }
+
+    /**
+     * Desfaz a última ação com inverso conhecido (v3.2). Sem
+     * inverso, diz honestamente que não sabe desfazer sozinha.
+     */
+    private fun undoLast(context: Context): JSONObject {
+        val undo = lastUndo ?: return result(
+            false,
+            "Não tenho um desfazer automático da última ação. " +
+                "Diga a ele, sem insistir que fez certo, e tente " +
+                "corrigir pela tela (ver_tela) no item certo.",
+            screenSummary()
+        )
+        lastUndo = null
+        val outcome = executeInner(context, undo.tool, undo.args)
+        val ok = outcome.optBoolean("ok", false)
+        return result(
+            ok,
+            if (ok) {
+                "Desfiz: ${undo.description}. Agora tente de novo " +
+                    "no item certo, conferindo o alvo."
+            } else {
+                "Tentei desfazer (${undo.description}), mas não " +
+                    "consegui confirmar. Conte a ele e corrija " +
+                    "pela tela, sem afirmar que desfez."
+            },
+            screenSummary()
+        )
+    }
+
+    /**
+     * Nota com título e corpo separados (v3.2 — exemplo do
+     * Obsidian dele: ela colocou tudo só no título). Título no
+     * campo do título, tópicos no campo de baixo, conferindo os
+     * dois depois de escrever.
+     */
+    private fun writeNote(args: JSONObject): JSONObject {
+        val titulo = args.optString("titulo").trim()
+        val corpo = args.optString("corpo").trim()
+        if (titulo.isBlank() || corpo.isBlank()) {
+            return result(
+                false,
+                "Faltou título ou corpo da nota.",
+                screenSummary()
+            )
+        }
+        val titleResult = typeText(
+            JSONObject()
+                .put("texto", titulo)
+                .put("campo", "titulo")
+                .put("substituir", true)
+        )
+        if (!titleResult.optBoolean("ok", false)) return titleResult
+        val bodyResult = typeText(
+            JSONObject()
+                .put("texto", corpo)
+                .put("campo", "corpo")
+                .put("substituir", true)
+        )
+        if (!bodyResult.optBoolean("ok", false)) {
+            return result(
+                false,
+                "Escrevi o título \"$titulo\", mas não consegui " +
+                    "escrever os tópicos no corpo. Conte a ele " +
+                    "sem dizer que a nota ficou pronta.",
+                screenSummary()
+            )
+        }
+        val verified = titleResult.optBoolean("verificado", false) &&
+            bodyResult.optBoolean("verificado", false)
+        lastTargetLabel = titulo
+        return result(
+            true,
+            "Nota \"$titulo\" escrita com o título no campo do " +
+                "título e os tópicos no corpo, embaixo." +
+                if (verified) {
+                    " Conferi os dois campos."
+                } else {
+                    " Não consegui confirmar os dois campos na " +
+                        "tela: não afirme que ficou pronta sem " +
+                        "ele conferir."
+                },
+            screenSummary(),
+            JSONObject().put("verificado", verified)
         )
     }
 
@@ -1958,7 +2542,36 @@ object PhoneControl {
         )
         val nodes = collectNodes(root)
         val wantedField = normalize(args.optString("campo").trim())
-        val field = (if (wantedField.isNotBlank()) {
+        // Cada parte no lugar certo (v3.2): título é o campo de
+        // cima/primeiro; corpo é o campo de baixo/maior. Nunca
+        // despejar título+tópicos só no título.
+        val editables = nodes.filter { it.node.isEditable }
+        val fieldByPart = when (wantedField) {
+            "titulo", "title" -> editables.firstOrNull {
+                val l = normalize(it.label)
+                "titulo" in l || "title" in l ||
+                    "nome da nota" in l || "sem titulo" in l
+            } ?: editables.minByOrNull { it.bounds.top }
+            "corpo", "texto", "topicos", "conteudo" ->
+                editables.firstOrNull {
+                    val l = normalize(it.label)
+                    "corpo" in l || "topico" in l ||
+                        "comece a escrever" in l ||
+                        "escreva" in l || "nota" in l &&
+                        it.bounds.top > (editables.minOfOrNull {
+                            e -> e.bounds.top
+                        } ?: 0)
+                } ?: editables
+                    .filter {
+                        it.bounds.top > (editables.minOfOrNull {
+                            e -> e.bounds.top
+                        } ?: Int.MAX_VALUE)
+                    }
+                    .maxByOrNull { it.bounds.height() }
+                    ?: editables.maxByOrNull { it.bounds.height() }
+            else -> null
+        }
+        val fieldOrNull = fieldByPart ?: (if (wantedField.isNotBlank()) {
             nodes.firstOrNull {
                 it.node.isEditable &&
                     normalize(it.label).contains(wantedField)
@@ -1970,7 +2583,7 @@ object PhoneControl {
         } else null)
             ?: nodes.firstOrNull { it.node.isEditable && it.node.isFocused }
             ?: nodes.firstOrNull { it.node.isEditable }
-            ?: return result(
+        val field = fieldOrNull ?: return result(
                 false,
                 "Não achei campo de texto nesta tela. Toque primeiro " +
                     "no campo (pelo texto dele) e tente escrever de novo.",
@@ -2035,6 +2648,31 @@ object PhoneControl {
             )
         }
         Thread.sleep(500)
+        // Conferir onde escreveu (v3.2): relê o campo e só
+        // confirma se o texto está lá de verdade.
+        val writtenNow = try {
+            field.node.refresh()
+            field.node.text?.toString().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val writeVerified = writtenNow.isNotBlank() &&
+            normalize(writtenNow).contains(
+                normalize(text).take(40)
+            )
+        if (replace && existing.isNotBlank() &&
+            normalize(existing) != normalize(text)
+        ) {
+            lastUndo = UndoAction(
+                "voltar o texto anterior do campo " +
+                    "\"${field.label}\"",
+                "escrever",
+                JSONObject()
+                    .put("texto", existing)
+                    .put("campo", args.optString("campo"))
+                    .put("substituir", true)
+            )
+        }
         if (args.optBoolean("enviar", false)) {
             sensitiveGate(
                 key = "enviar_texto",
@@ -2080,8 +2718,17 @@ object PhoneControl {
         }
         return result(
             true,
-            "Escrevi no campo \"${field.label}\". Ainda não enviei nada.",
-            screenSummary()
+            "Escrevi no campo \"${field.label}\"." +
+                if (writeVerified) {
+                    " Conferi: o texto está nesse campo."
+                } else {
+                    " Não consegui confirmar o texto nesse " +
+                        "campo: não afirme que escreveu sem " +
+                        "conferir a tela."
+                } +
+                " Ainda não enviei nada.",
+            screenSummary(),
+            JSONObject().put("verificado", writeVerified)
         )
     }
 

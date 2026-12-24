@@ -192,7 +192,8 @@ object CommandToggles {
      */
     fun toolToggle(toolName: String): String? = when (toolName) {
         "ver_tela", "abrir_aplicativo", "abrir_gaveta", "tocar",
-        "tocar_longo", "deslizar", "escrever", "acao_global",
+        "tocar_longo", "deslizar", "escrever", "escrever_nota",
+        "desfazer", "acao_global",
         "esperar", "rolar_ate_texto", "topo_fim", "arrastar",
         "pinca", "texto_campo", "trocar_aplicativo",
         "fechar_aplicativo", "limpar_notificacoes",
@@ -348,7 +349,17 @@ object FailureLog {
         if ("limite de" in lower && "passos" in lower) {
             return "Parei no limite de passos da tarefa."
         }
-        if ("lista está vazia" in lower ||
+        if ("agiu no item errado" in lower ||
+            "ele corrigiu" in lower
+        ) {
+            return "Agiu no item errado e ele corrigiu."
+        }
+        if ("há " in lower && "itens" in lower &&
+            "não chute" in lower
+        ) {
+            return "Havia vários itens iguais e ela não soube qual."
+        }
+                if ("lista está vazia" in lower ||
             "lista esta vazia" in lower
         ) {
             return "A lista do Não consegui estava vazia."

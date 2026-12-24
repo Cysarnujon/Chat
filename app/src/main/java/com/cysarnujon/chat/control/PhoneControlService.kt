@@ -32,10 +32,21 @@ class PhoneControlService : AccessibilityService() {
         // mudança de tela ressincroniza/esconde os marcadores
         // para nunca apontarem para o item errado.
         if (instance == null) instance = this
-        if (event != null && ScreenMarkers.isVisible) {
-            PhoneControl.noteScreenEvent(
-                event.packageName?.toString().orEmpty()
-            )
+        if (event == null) return
+        val pkg = event.packageName?.toString().orEmpty()
+        // Ele tocou na tela (v3.4): pausa o controle na hora e
+        // devolve o controle (ou, no modo ensinar, avança o
+        // passo). PhoneControl ignora toque logo depois de
+        // gesto dela e toque no próprio Chat.
+        if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
+            event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
+            event.eventType ==
+                AccessibilityEvent.TYPE_TOUCH_INTERACTION_START
+        ) {
+            PhoneControl.noteUserTouch(pkg)
+        }
+        if (ScreenMarkers.isVisible) {
+            PhoneControl.noteScreenEvent(pkg)
         }
     }
 
@@ -50,6 +61,7 @@ class PhoneControlService : AccessibilityService() {
 
     override fun onDestroy() {
         ScreenMarkers.hide()
+        ScreenVision.hideIndicator()
         if (instance === this) instance = null
         super.onDestroy()
     }

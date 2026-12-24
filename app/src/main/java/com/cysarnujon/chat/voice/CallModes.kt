@@ -75,6 +75,12 @@ object CallModes {
         FILA(
             "fila de vídeos", false,
             "Ela monta a fila dos vídeos que você ditar, um depois do outro."
+        ),
+        ENSINAR(
+            "modo ensinar", false,
+            "Ela não toca por você: mostra onde tocar com o " +
+                "cursor e os balõezinhos, fala o passo curto e " +
+                "espera você tocar para mostrar o próximo."
         )
     }
 
@@ -92,6 +98,7 @@ object CallModes {
         Mode.COMPANHIA -> "modo_companhia"
         Mode.COMPARAR -> "modo_comparar"
         Mode.FILA -> "modo_fila"
+        Mode.ENSINAR -> "modo_ensinar"
     }
 
     @Volatile
@@ -230,7 +237,10 @@ object CallModes {
         "passo a passo da receita",
         "modo companhia", "conversa comigo", "conta uma historia",
         "comparar e decidir", "me ajuda a decidir", "pros e contras",
-        "fila de videos", "monta uma fila", "fila de video"
+        "fila de videos", "monta uma fila", "fila de video",
+        "modo ensinar", "me ensina", "ensina passo a passo",
+        "mostra onde tocar", "so mostra onde", "nao faz, so mostra",
+        "me mostra como faz"
     )
 
     /**
@@ -298,6 +308,11 @@ object CallModes {
                 "\\b(comparar e decidir|me ajuda a decidir|" +
                     "pros e contras)\\b"
             ).containsMatchIn(text) -> Mode.COMPARAR
+            Regex(
+                "\\b(modo ensinar|me ensina|ensina passo a passo|" +
+                    "mostra onde tocar|so mostra onde|" +
+                    "me mostra como faz)\\b"
+            ).containsMatchIn(text) -> Mode.ENSINAR
             Regex("\\b(fila de videos|monta uma fila|fila de video)\\b")
                 .containsMatchIn(text) -> Mode.FILA
             else -> null
@@ -344,7 +359,8 @@ object CallModes {
         bubbleAllowed: Boolean,
         notificationsAllowed: Boolean,
         wakeEnabled: Boolean,
-        disabledLabels: List<String> = emptyList()
+        disabledLabels: List<String> = emptyList(),
+        visionEnabled: Boolean = false
     ): String {
         val active = mutableListOf<String>()
         if (current != Mode.NENHUM) {
@@ -386,6 +402,17 @@ object CallModes {
                     "Controlar o celular)"
             }
         )
+        active.add(
+            if (visionEnabled) {
+                "visão da tela ligada: durante o controle ela " +
+                    "enxerga a tela (miniaturas e vídeo) com o " +
+                    "indicador visível; desliga na chavinha " +
+                    "Visão da tela, em Comandos ativos"
+            } else {
+                "visão da tela desligada ou sem permissão: ela " +
+                    "continua pela leitura numerada da tela"
+            }
+        )
         if (disabledLabels.isNotEmpty()) {
             active.add(
                 "DESLIGADOS nas chavinhas (Configurações, em " +
@@ -399,7 +426,12 @@ object CallModes {
             "ou espera; \"fica quieta\" ela faz sem falar; \"modo " +
             "vídeo\", \"modo leitura\", \"modo tradutor\", \"treinar " +
             "conversa\", \"modo estudo\", \"receita guiada\", \"modo " +
-            "companhia\", \"comparar e decidir\" e \"fila de vídeos\"; " +
+            "companhia\", \"comparar e decidir\", \"fila de vídeos\" " +
+            "e \"modo ensinar\" (ela mostra onde tocar e espera " +
+            "você tocar, sem fazer por você); tocar na tela " +
+            "durante o controle pausa ela na hora e devolve o " +
+            "controle para você (fale \"continuar\" para ela " +
+            "voltar); " +
             "\"para!\" (curto, sozinho) para o controle do celular; " +
             "abrir aplicativo pelo nome, tocar, rolar, escrever, " +
             "voltar, início, recentes, notificações, configurações " +
@@ -515,6 +547,10 @@ object CallModes {
                 "Modo companhia" to "Conversar, história, perguntas e respostas",
                 "Comparar e decidir" to "Prós e contras, sem decidir por você",
                 "Fila de vídeos" to "Você dita os vídeos um depois do outro",
+                "Modo ensinar / me ensina" to "Ela mostra onde tocar e espera você tocar",
+                "Pronto / toquei" to "No modo ensinar, ela mostra o próximo passo",
+                "Tocar na tela" to "Durante o controle, pausa ela e devolve o controle",
+                "O que você está vendo?" to "Ela descreve a tela que enxerga (visão da tela)",
                 "Quais comandos estão ativos?" to "Ela diz os ativos e como desligar",
                 "Manda isso pro Trevor" to "Monta o e-mail do erro (confirma antes)",
                 "Ei, Chat" to "Chama ela fora do aplicativo (se ligado)",
@@ -673,6 +709,30 @@ object CallModes {
             "ofereça por hora); comparar e decidir com prós e " +
             "contras sem decidir por ele; modo companhia " +
             "(conversar do dia, história, perguntas e respostas). " +
+            "Modo ensinar (\"me ensina\", \"mostra onde tocar\"): " +
+            "você NÃO toca na tela por ele; use ver_tela, chame " +
+            "tocar no item do passo (o aplicativo mostra o " +
+            "cursor/destaque e NÃO executa o toque), fale o " +
+            "passo curto (\"toca no 3, Salvar\") e ESPERE ele " +
+            "tocar ou dizer pronto/próximo; só então confira a " +
+            "tela e mostre o próximo passo. Sair: \"continuar\". " +
+            "Visão da tela: durante o controle você recebe " +
+            "quadros da tela (miniaturas, imagens e vídeo como " +
+            "ele vê) junto da lista numerada — use a imagem para " +
+            "entender e o número/alvo para agir no item certo; " +
+            "se estiver sem enxergar, diga curto uma vez e " +
+            "continue pela lista numerada, sem inventar o que " +
+            "não viu. Se ele tocar na tela durante o controle, " +
+            "o aplicativo pausa você na hora: avise curto que " +
+            "pausou e aguarde ele mandar continuar. Quando o " +
+            "pedido já estiver claro no meio da frase, comece o " +
+            "primeiro passo seguro (olhar a tela, abrir o " +
+            "aplicativo) sem esperar a frase acabar; mas se ele " +
+            "estiver pensando (pausa, frase terminando em " +
+            "e/mas/porque), espere concluir; ação sensível " +
+            "nunca começa sem o sim dele, e se a continuação " +
+            "mudar o pedido, o comando atual vence e você " +
+            "corrige o rumo. " +
             "E-mail para o Trevor: se algo der errado ou ele " +
             "pedir \"manda isso pro Trevor\", o aplicativo monta o " +
             "e-mail preenchido para trevor56@muse.ai e abre no " +

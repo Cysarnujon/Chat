@@ -251,6 +251,8 @@ import com.cysarnujon.chat.control.CommandToggles
 import com.cysarnujon.chat.control.FailureLog
 import com.cysarnujon.chat.control.PhoneControl
 import com.cysarnujon.chat.control.PhoneControlService
+import com.cysarnujon.chat.control.ScreenMarkers
+import com.cysarnujon.chat.control.ScreenVision
 import com.cysarnujon.chat.control.TrevorEmail
 import com.cysarnujon.chat.voice.CallBubbleService
 import com.cysarnujon.chat.voice.CallModes
@@ -668,6 +670,20 @@ fun ChatApp() {
     // Fala ao vivo assentada (v2.9): detectores só rodam quando a
     // transcrição para de crescer, nunca em pedaço parcial.
     var liveCommandJob by remember { mutableStateOf<Job?>(null) }
+    // Visão da tela (v3.4): quadros da tela durante o controle
+    // na chamada ao vivo, com indicador visível.
+    var visionJob by remember { mutableStateOf<Job?>(null) }
+    var visionUntil by remember { mutableStateOf(0L) }
+    var visionUnavailableAnnounced by remember {
+        mutableStateOf(false)
+    }
+    // Começar no meio da frase (v3.4): pedido já claro e
+    // estável dispara o primeiro passo seguro.
+    var earlyStartJob by remember { mutableStateOf<Job?>(null) }
+    var earlyStartedText by remember { mutableStateOf("") }
+    var earlyCommonJob by remember { mutableStateOf<Job?>(null) }
+    var earlyCommonText by remember { mutableStateOf("") }
+    var lastTeachTouchAt by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         PhoneControl.onUnderstandingChange = { line ->
             scope.launch { understandingLine = line }
@@ -1791,6 +1807,18 @@ fun ChatApp() {
         val history = (resume ?: listOf(
             ChatMessage(role = "user", text = spoken)
         )).toMutableList()
+        // Visão da tela na chamada comum (v3.4): a cada passo,
+        // um quadro atual da tela anexado para modelo que
+        // aceita imagem (só o quadro atual, sem acumular, sem
+        // guardar na conversa). Sem visão, ela diz curto uma
+        // vez e continua pela leitura numerada.
+        val modelSeesImage = provider.id == "gemini" ||
+            Regex(
+                "gemini|vision|-vl|vl-|gpt-4o|claude|pixtral|" +
+                    "llava|qwen.*vl|internvl|minicpm-v"
+            ).containsMatchIn(effectiveModel.lowercase())
+        var visionFailed = false
+        var visionNoteSent = false
         callStatus = "Controlando o celular..."
         val gen = callGeneration
         commonControlJob?.cancel()
@@ -1801,6 +1829,74 @@ fun ChatApp() {
                 steps++
                 var reply = ""
                 var error: String? = null
+                var visionAttached = false
+                history.removeAll {
+                    it.text.startsWith("[Imagem atual da tela")
+                }
+                if (!visionFailed &&
+                    CommandToggles.isOn(context, "visao_tela") &&
+                    PhoneControl.currentPackage() !=
+                        context.packageName
+                ) {
+                    if (modelSeesImage &&
+                        ScreenVision.isAvailable(context)
+                    ) {
+                        val frame = withContext(Dispatchers.IO) {
+                            ScreenVision.captureJpegBase64(
+                                context, maxWidth = 640, quality = 50
+                            )
+                        }
+                        if (frame != null) {
+                            history.add(
+                                ChatMessage(
+                                    role = "user",
+                                    text = "[Imagem atual da tela " +
+                                        "para você enxergar " +
+                                        "miniaturas, imagens e " +
+                                        "vídeo como ele vê. Use " +
+                                        "a imagem para entender " +
+                                        "e a lista numerada de " +
+                                        "ver_tela para agir no " +
+                                        "item certo.]",
+                                    attachments = listOf(
+                                        Attachment(
+                                            name = "tela.jpg",
+                                            mimeType = "image/jpeg",
+                                            dataUrl = "data:image/" +
+                                                "jpeg;base64," + frame
+                                        )
+                                    )
+                                )
+                            )
+                            visionAttached = true
+                            ScreenVision.showIndicator(context)
+                        }
+                    }
+                    if (!visionAttached && !visionNoteSent) {
+                        visionNoteSent = true
+                        val reason = when {
+                            !modelSeesImage ->
+                                "este modelo não aceita imagem"
+                            else -> ScreenVision
+                                .unavailableReason(context)
+                                .ifBlank { "captura indisponível" }
+                        }
+                        history.add(
+                            ChatMessage(
+                                role = "user",
+                                text = "[Mensagem do aplicativo: " +
+                                    "você está SEM enxergar a " +
+                                    "tela nesta chamada comum " +
+                                    "($reason). Diga curto, uma " +
+                                    "vez só, que está sem " +
+                                    "enxergar e continue pela " +
+                                    "leitura numerada de " +
+                                    "ver_tela, sem inventar " +
+                                    "imagem.]"
+                            )
+                        )
+                    }
+                }
                 try {
                     ChatApi.streamChat(
                         provider = provider,
@@ -1824,7 +1920,31 @@ fun ChatApp() {
                 } catch (e: Exception) {
                     error = e.message ?: "erro ao falar com o provedor"
                 }
-                if (!currentCallActive || gen != callGeneration) return@launch
+                if (!currentCallActive || gen != callGeneration) {
+                    ScreenVision.hideIndicator()
+                    return@launch
+                }
+                if (error != null && visionAttached && !visionFailed) {
+                    // Modelo recusou a imagem: tenta de novo sem
+                    // enxergar, sem quebrar o controle.
+                    visionFailed = true
+                    ScreenVision.hideIndicator()
+                    history.removeAll {
+                        it.text.startsWith("[Imagem atual da tela")
+                    }
+                    history.add(
+                        ChatMessage(
+                            role = "user",
+                            text = "[Mensagem do aplicativo: o " +
+                                "modelo recusou a imagem da tela. " +
+                                "Diga curto que está sem " +
+                                "enxergar e continue pela " +
+                                "leitura numerada.]"
+                        )
+                    )
+                    steps--
+                    continue
+                }
                 if (error != null || reply.isBlank()) {
                     finalSpeech = "Não consegui controlar o celular agora: " +
                         (error ?: "o modelo não respondeu.")
@@ -1895,6 +2015,7 @@ fun ChatApp() {
                     break
                 }
             }
+            ScreenVision.hideIndicator()
             PhoneControl.finishTask()
             if (!currentCallActive || gen != callGeneration) return@launch
             if (finalSpeech.isBlank()) {
@@ -1948,6 +2069,188 @@ fun ChatApp() {
         CommandToggles.isOn(context, id)
 
     /**
+     * Ela enxerga a tela (v3.4): durante o controle na chamada
+     * ao vivo, manda quadros pequenos da tela (JPEG ~1/s) como
+     * vídeo em tempo real do Gemini, com indicador visível por
+     * cima das outras telas. Só durante controle pedido, nunca
+     * a tela do próprio Chat, para ao pausar/encerrar e nada
+     * fica guardado. Sem permissão/chavinha, ela diz curto uma
+     * vez que está sem enxergar e continua pela leitura
+     * numerada, sem quebrar o que já funciona.
+     */
+    fun startScreenVision() {
+        if (!callUsesLive || !currentCallActive) return
+        if (!ScreenVision.isAvailable(context)) {
+            if (!visionUnavailableAnnounced) {
+                visionUnavailableAnnounced = true
+                val reason = ScreenVision.unavailableReason(context)
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: você está SEM " +
+                        "enxergar a tela agora ($reason). Diga " +
+                        "curto, uma vez só, que está sem " +
+                        "enxergar e continue pela leitura " +
+                        "numerada da tela, sem inventar imagem " +
+                        "que não viu.]",
+                    turnComplete = false
+                )
+                callStatus = "Sem enxergar a tela: seguindo pela " +
+                    "leitura numerada."
+            }
+            return
+        }
+        visionUntil = System.currentTimeMillis() + 120_000L
+        if (visionJob?.isActive == true) return
+        val gen = callGeneration
+        visionJob = scope.launch {
+            var failures = 0
+            while (currentCallActive && gen == callGeneration &&
+                System.currentTimeMillis() < visionUntil
+            ) {
+                if (PhoneControl.isTouchPaused ||
+                    PhoneControl.currentPackage() ==
+                        context.packageName ||
+                    PhoneControl.currentPackage().isBlank()
+                ) {
+                    // Pausado ou tela do próprio Chat: não captura.
+                    ScreenVision.hideIndicator()
+                    kotlinx.coroutines.delay(700)
+                    continue
+                }
+                val frame = withContext(Dispatchers.IO) {
+                    ScreenVision.captureJpegBase64(context)
+                }
+                if (!currentCallActive || gen != callGeneration) {
+                    break
+                }
+                if (frame == null) {
+                    failures++
+                    if (failures >= 3) {
+                        ScreenVision.hideIndicator()
+                        if (!visionUnavailableAnnounced) {
+                            visionUnavailableAnnounced = true
+                            liveCall?.sendTextContext(
+                                "[Mensagem do aplicativo: a " +
+                                    "captura da tela falhou " +
+                                    "(tela protegida ou Android " +
+                                    "bloqueou). Diga curto que " +
+                                    "está sem enxergar e continue " +
+                                    "pela leitura numerada.]",
+                                turnComplete = false
+                            )
+                            callStatus = "Sem enxergar a tela " +
+                                "agora: seguindo pela leitura " +
+                                "numerada."
+                        }
+                        break
+                    }
+                } else {
+                    failures = 0
+                    val sent = liveCall?.sendVideoFrame(frame) == true
+                    if (sent) {
+                        ScreenVision.showIndicator(context)
+                    } else {
+                        ScreenVision.hideIndicator()
+                    }
+                }
+                kotlinx.coroutines.delay(1000)
+            }
+            ScreenVision.hideIndicator()
+        }
+    }
+
+    /** Para de enxergar (pausou, encerrou, trocou de chamada). */
+    fun stopScreenVision() {
+        visionUntil = 0L
+        visionJob?.cancel()
+        visionJob = null
+        ScreenVision.hideIndicator()
+    }
+
+    /**
+     * Pedido já claro no meio da frase (v3.4): pode começar o
+     * primeiro passo seguro sem esperar a frase acabar. Não
+     * dispara com frase incompleta (terminando em e/mas/
+     * porque...), negação, pergunta ou ação sensível — e
+     * "espere" curto continua parando na hora.
+     */
+    fun isClearEarlyRequest(spoken: String): Boolean {
+        if (PhoneControl.isNegated(spoken)) return false
+        if (!PhoneControl.isControlRequest(spoken)) return false
+        val words = CallModes.normalize(spoken)
+            .split(" ").filter { it.isNotBlank() }
+        if (words.size < 3) return false
+        if (words.last() in setOf(
+                "e", "ou", "mas", "que", "para", "pra", "com",
+                "sem", "porque", "entao", "ai", "de", "do", "da",
+                "no", "na", "em", "um", "uma", "o", "a", "se",
+                "quando"
+            )
+        ) return false
+        val text = words.joinToString(" ")
+        if (Regex(
+                "\\b(apagar|excluir|enviar|mandar mensagem|" +
+                    "pagar|comprar|comentar|inscrever|gostei|" +
+                    "senha|codigo)\\b"
+            ).containsMatchIn(text)
+        ) return false
+        return true
+    }
+
+    // Toque dele pausando / avançando o modo ensinar (v3.4).
+    LaunchedEffect(Unit) {
+        PhoneControl.onTouchPause = {
+            scope.launch {
+                if (!currentCallActive) return@launch
+                stopScreenVision()
+                callStatus = "Pausado: você tocou na tela e " +
+                    "retomou o controle. Fale \"continuar\" " +
+                    "para eu voltar."
+                understandingLine = "Pausado: você retomou o controle"
+                if (callUsesLive) {
+                    liveCall?.sendTextContext(
+                        "[Mensagem do aplicativo: ele TOCOU " +
+                            "na tela e retomou o controle. Você " +
+                            "está pausada: avise curto, uma vez " +
+                            "só, que pausou e aguarde ele mandar " +
+                            "continuar. Não execute ação nenhuma " +
+                            "até ele mandar.]"
+                    )
+                }
+                // Na chamada comum o laço recebe o resultado
+                // pausado e fala uma vez só (sem voz dupla).
+            }
+        }
+        PhoneControl.onTeachTouch = {
+            scope.launch {
+                if (!currentCallActive) return@launch
+                val now = System.currentTimeMillis()
+                if (now - lastTeachTouchAt < 2500) return@launch
+                lastTeachTouchAt = now
+                ScreenMarkers.hideHighlight()
+                callStatus = "Você tocou. Conferindo o próximo passo..."
+                if (callUsesLive) {
+                    startScreenVision()
+                    liveCall?.sendTextContext(
+                        "[Mensagem do aplicativo: no modo " +
+                            "ensinar, ele TOCOU na tela depois " +
+                            "do passo mostrado. Confira com " +
+                            "ver_tela se deu certo e mostre o " +
+                            "próximo passo (tocar no item, sem " +
+                            "tocar por ele), falando curto. Se " +
+                            "acabou, diga que terminou.]"
+                    )
+                } else if (!sending) {
+                    runCommonControl(
+                        "pronto, toquei. Confira a tela e " +
+                            "mostra o próximo passo do modo " +
+                            "ensinar, sem tocar por mim"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
      * Pediu algo desligado na chavinha: diz curto o que está
      * desligado e como ligar, registra em "Não consegui" e não
      * executa — sem travar e sem "entendido, parei" (v3.0).
@@ -1998,6 +2301,12 @@ fun ChatApp() {
     ) {
         CallModes.set(mode)
         callMode = mode
+        if (mode == CallModes.Mode.ENSINAR) {
+            // Ensinar enxergando a tela junto (v3.4).
+            startScreenVision()
+        } else {
+            ScreenMarkers.hideHighlight()
+        }
         if (mode == CallModes.Mode.ESPERA) {
             PhoneControl.pauseAutoScroll()
         }
@@ -2066,6 +2375,7 @@ fun ChatApp() {
     ) {
         CallModes.reset()
         callMode = CallModes.Mode.NENHUM
+        ScreenMarkers.hideHighlight()
         PhoneControl.clearStopped()
         liveCall?.setVoiceSilenced(false)
         callStatus = "Ouvindo... pode falar"
@@ -2089,7 +2399,8 @@ fun ChatApp() {
         wakeEnabled = WakeWordService.isEnabled(context),
         disabledLabels = CommandToggles.disabledLabels(context)
             .filter { it != "\"Ei, Chat\" sempre ouvindo" ||
-                WakeWordService.isEnabled(context) }
+                WakeWordService.isEnabled(context) },
+        visionEnabled = ScreenVision.isAvailable(context)
     )
 
     /** Monta o e-mail para o Trevor com o contexto do momento. */
@@ -2413,6 +2724,61 @@ fun ChatApp() {
                 if (!CallModes.voiceSilenced) {
                     announceInCall(msg, live)
                 }
+            }
+            return true
+        }
+        // Pausado porque ele tocou na tela (v3.4): "continuar"
+        // devolve o controle para ela, sem travar a chamada.
+        if (PhoneControl.isTouchPaused &&
+            CallModes.normalize(spoken) in setOf(
+                "continuar", "continua", "pode continuar",
+                "volta a controlar", "pode voltar", "segue"
+            )
+        ) {
+            PhoneControl.clearStopped()
+            callStatus = "Voltando a controlar..."
+            understandingLine = "Agora: voltando a controlar..."
+            if (live) {
+                startScreenVision()
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: ele mandou " +
+                        "continuar depois da pausa do toque. " +
+                        "Confira a tela com ver_tela e continue " +
+                        "o pedido de onde parou, sem repetir o " +
+                        "que já fez.]"
+                )
+            } else {
+                announceInCall(
+                    "Voltei a controlar. Pode pedir.", live
+                )
+            }
+            return true
+        }
+        // Modo ensinar (v3.4): ele fez o passo e avisa.
+        if (CallModes.current == CallModes.Mode.ENSINAR &&
+            CallModes.normalize(spoken) in setOf(
+                "pronto", "toquei", "fiz", "proximo",
+                "próximo", "ja toquei", "ja fiz", "pode mostrar"
+            )
+        ) {
+            ScreenMarkers.hideHighlight()
+            callStatus = "Conferindo o próximo passo..."
+            if (live) {
+                startScreenVision()
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: no modo " +
+                        "ensinar, ele fez o passo. Confira com " +
+                        "ver_tela e mostre o próximo passo " +
+                        "(tocar no item, sem tocar por ele), " +
+                        "falando curto. Se acabou, diga que " +
+                        "terminou.]"
+                )
+            } else {
+                forward(
+                    "pronto, toquei. Confira a tela e mostra " +
+                        "o próximo passo do modo ensinar, sem " +
+                        "tocar por mim"
+                )
             }
             return true
         }
@@ -2886,8 +3252,41 @@ fun ChatApp() {
     callRecognizer = remember {
         VoiceRecognizer(
             context = context,
-            onPartial = { callTranscript = it },
-            onFinal = { spoken -> handleCallSpeechPatient(spoken) },
+            onPartial = { partial ->
+                callTranscript = partial
+                // Começar no meio da frase na chamada comum
+                // (v3.4): pedido já claro e estável por 900 ms
+                // faz o primeiro passo seguro (olhar a tela e
+                // mostrar os balõezinhos) sem esperar ele
+                // terminar. Frase incompleta, negação e ação
+                // sensível não disparam.
+                if (isClearEarlyRequest(partial) &&
+                    earlyCommonText != partial && !sending
+                ) {
+                    earlyCommonJob?.cancel()
+                    earlyCommonJob = scope.launch {
+                        kotlinx.coroutines.delay(900)
+                        if (!currentCallActive || sending ||
+                            callTranscript != partial ||
+                            earlyCommonText == partial
+                        ) return@launch
+                        earlyCommonText = partial
+                        understandingLine =
+                            "Agora: olhando a tela..."
+                        withContext(Dispatchers.IO) {
+                            PhoneControl.execute(
+                                context, "ver_tela", JSONObject()
+                            )
+                        }
+                    }
+                }
+            },
+            onFinal = { spoken ->
+                earlyCommonJob?.cancel()
+                earlyCommonJob = null
+                earlyCommonText = ""
+                handleCallSpeechPatient(spoken)
+            },
             onErrorPt = { msg ->
                 if (currentCallActive) {
                     callStatus = msg
@@ -2936,6 +3335,12 @@ fun ChatApp() {
         pendingTrevorEmail = null
         handledLiveCommand = ""
         understandingLine = ""
+        stopScreenVision()
+        visionUnavailableAnnounced = false
+        earlyStartJob?.cancel(); earlyStartJob = null
+        earlyStartedText = ""
+        earlyCommonJob?.cancel(); earlyCommonJob = null
+        earlyCommonText = ""
         WakeWordService.pauseForCall()
         (context as? MainActivity)?.setCallPipEnabled(true)
         CallForegroundService.start(context, "Conectando a chamada...")
@@ -3046,6 +3451,50 @@ fun ChatApp() {
                             }
                             return@launch
                         }
+                        // Começar no meio da frase (v3.4):
+                        // pedido já claro e estável por 700 ms
+                        // dispara o primeiro passo seguro sem
+                        // esperar a frase acabar (a fala
+                        // assentada abaixo continua valendo
+                        // para os detectores).
+                        if (isClearEarlyRequest(text) &&
+                            earlyStartedText != text &&
+                            !(earlyStartedText.isNotBlank() &&
+                                text.startsWith(earlyStartedText))
+                        ) {
+                            earlyStartJob?.cancel()
+                            earlyStartJob = scope.launch {
+                                kotlinx.coroutines.delay(700)
+                                if (!callActive ||
+                                    gen != callGeneration ||
+                                    lastCallSpeech != text ||
+                                    earlyStartedText == text
+                                ) return@launch
+                                earlyStartedText = text
+                                startScreenVision()
+                                liveCall?.sendTextContext(
+                                    "[Mensagem do aplicativo: o " +
+                                        "pedido dele já está " +
+                                        "claro no meio da frase " +
+                                        "(\"$text\"). Comece o " +
+                                        "primeiro passo seguro " +
+                                        "agora (olhar a tela, " +
+                                        "abrir o aplicativo), " +
+                                        "sem esperar a frase " +
+                                        "acabar e sem narrar. Se " +
+                                        "ele estiver pensando " +
+                                        "(pausa, frase terminando " +
+                                        "em e/mas/porque), espere " +
+                                        "concluir. Ação sensível " +
+                                        "nunca começa sem o sim " +
+                                        "dele. Se a continuação " +
+                                        "mudar o pedido, o " +
+                                        "comando atual vence: " +
+                                        "corrija o rumo.]",
+                                    turnComplete = false
+                                )
+                            }
+                        }
                         // Fala assentada: trecho novo reagenda.
                         liveCommandJob?.cancel()
                         liveCommandJob = scope.launch {
@@ -3077,6 +3526,14 @@ fun ChatApp() {
                                 )
                                 return@launch
                             }
+                            // Controle pedido: ela passa a
+                            // enxergar a tela (v3.4).
+                            if (PhoneControl.isControlRequest(text) ||
+                                CallModes.current ==
+                                    CallModes.Mode.ENSINAR
+                            ) {
+                                startScreenVision()
+                            }
                             // Pedido de controle não é pesquisa.
                             if (!PhoneControl.isControlRequest(text)) {
                                 maybeLiveSearch(text)
@@ -3087,6 +3544,9 @@ fun ChatApp() {
                 onTurnComplete = { _, modelText ->
                     scope.launch {
                         handledLiveCommand = ""
+                        earlyStartedText = ""
+                        earlyStartJob?.cancel()
+                        earlyStartJob = null
                         liveCommandJob?.cancel()
                         liveCommandJob = null
                         if (callActive && gen == callGeneration && modelText.isNotBlank()) {
@@ -3098,7 +3558,23 @@ fun ChatApp() {
                 toolDeclarations = PhoneControl.toolDeclarations(context),
                 onToolCall = { name, args ->
                     // Executado fora da thread do WebSocket (v2.5).
+                    // Controle em andamento: enxerga a tela (v3.4).
+                    scope.launch { startScreenVision() }
                     PhoneControl.execute(context, name, args)
+                },
+                onVisionUnavailable = {
+                    scope.launch {
+                        if (gen != callGeneration) return@launch
+                        stopScreenVision()
+                        visionUnavailableAnnounced = true
+                        if (callActive) {
+                            callStatus = "Este modelo não aceitou " +
+                                "enxergar a tela; seguindo pela " +
+                                "leitura numerada."
+                            understandingLine = "Sem enxergar a " +
+                                "tela neste modelo"
+                        }
+                    }
                 },
                 onToolsUnavailable = {
                     scope.launch {
@@ -3125,6 +3601,9 @@ fun ChatApp() {
         // tela não conhece; tarefas pendentes não falam depois.
         callGeneration++
         speakGeneration++
+        stopScreenVision()
+        earlyStartJob?.cancel(); earlyStartJob = null
+        earlyCommonJob?.cancel(); earlyCommonJob = null
         PhoneControl.stop()
         pendingCommonControl = null
         callActive = false
@@ -7920,6 +8399,10 @@ private fun ActiveCommandsSection() {
                                 when (toggle.id) {
                                     "bolinha" ->
                                         CallBubbleService.hide(context)
+                                    "visao_tela" ->
+                                        ScreenVision.hideIndicator()
+                                    "modo_ensinar" ->
+                                        ScreenMarkers.hideHighlight()
                                     "autorrolagem",
                                     "controlar_celular" ->
                                         PhoneControl.stopAutoScroll()
@@ -8474,6 +8957,73 @@ private fun PhoneControlSettingsSection() {
             Text(
                 "Na tela que abrir, ligue a chavinha do Chat e volte " +
                     "para cá: aqui tem que aparecer \"Liberada\".",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Ela enxergar a tela (v3.4).
+        Spacer(Modifier.height(24.dp))
+        Text(
+            "Ela enxergar a tela",
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (enabled) {
+                "Ligado junto com o controle: durante o controle " +
+                    "que você pedir na chamada, ela enxerga a " +
+                    "tela de verdade (miniaturas, imagens e " +
+                    "vídeo como você vê), em quadros pequenos " +
+                    "de cerca de um por segundo, junto da " +
+                    "leitura numerada. Aparece o aviso " +
+                    "\"Enxergando a tela\" por cima das outras " +
+                    "telas enquanto ela captura (precisa da " +
+                    "bolinha liberada aqui embaixo para o aviso " +
+                    "aparecer fora do aplicativo). Ela para de " +
+                    "capturar ao pausar ou encerrar, não captura " +
+                    "a tela do próprio Chat e nada fica guardado " +
+                    "no aparelho. Para desligar só a visão, use " +
+                    "a chavinha \"Visão da tela\" em " +
+                    "Configurações → Comandos ativos: aí ela " +
+                    "continua só pela leitura numerada e avisa " +
+                    "que está sem enxergar. Antes de tocar, o " +
+                    "cursor dela aparece no alvo; no \"modo " +
+                    "ensinar\" ela só mostra onde tocar e espera " +
+                    "você; e se você tocar na tela durante o " +
+                    "controle, ela pausa na hora e devolve o " +
+                    "controle (fale \"continuar\" para ela voltar)."
+            } else {
+                "Para ela enxergar a tela (miniaturas, imagens " +
+                    "e vídeo como você vê) durante o controle, " +
+                    "ligue o controle do celular aqui em cima " +
+                    "seguindo o passo a passo: é a mesma " +
+                    "permissão de acessibilidade, sem uma " +
+                    "permissão nova de gravação. Depois, a " +
+                    "chavinha \"Visão da tela\" em " +
+                    "Configurações → Comandos ativos liga e " +
+                    "desliga a visão. Sem isso, ela continua " +
+                    "pela leitura numerada da tela e avisa que " +
+                    "está sem enxergar."
+            },
+            style = MaterialTheme.typography.bodyLarge
+        )
+        if (!enabled) {
+            Spacer(Modifier.height(12.dp))
+            Button(
+                onClick = {
+                    PhoneControlService.openSettings(context)
+                },
+                modifier = Modifier.fillMaxWidth().height(50.dp)
+            ) {
+                Text("Ligar o controle e a visão da tela")
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Na tela que abrir: Aplicativos instalados → " +
+                    "\"Controlar o celular (Chat)\" → ligar a " +
+                    "chavinha e Permitir. Volte para cá: tem " +
+                    "que aparecer \"Ligado\" aqui em cima.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -10119,6 +10669,54 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "envia escondido. E o botão \"Copiar todos os " +
             "textos\" copia a lista inteira para colar no corpo " +
             "do e-mail."
+    )
+    Aviso(
+        "Igual ao Skydive: enxerga, cursor, ensina e pausa (v3.4)",
+        "Durante o controle que você pedir na chamada, ela " +
+            "agora enxerga a tela de verdade: quadros pequenos " +
+            "(cerca de um por segundo, imagem reduzida) vão " +
+            "para o modelo — na chamada ao vivo do Gemini como " +
+            "vídeo em tempo real e na chamada comum como " +
+            "imagem de cada passo, quando o modelo aceita " +
+            "imagem — para ela ver miniaturas, imagens e " +
+            "vídeo como você vê, junto da leitura numerada " +
+            "(visão para entender, número para agir no item " +
+            "certo). Só captura durante o controle pedido, " +
+            "com o aviso \"Enxergando a tela\" visível por " +
+            "cima das outras telas (com a bolinha liberada), " +
+            "para ao pausar ou encerrar, não captura a tela " +
+            "do próprio Chat e nada fica guardado no " +
+            "aparelho. A permissão é a mesma do controle " +
+            "(acessibilidade, em Controlar o celular, com o " +
+            "passo a passo lá) e a chavinha \"Visão da tela\" " +
+            "em Comandos ativos desliga de verdade; sem " +
+            "permissão ou com modelo que não aceita imagem, " +
+            "ela diz curto que está sem enxergar e continua " +
+            "pela leitura numerada, sem inventar o que não " +
+            "viu. Quadros gastam um pouco de internet e " +
+            "bateria enquanto o controle dura e contam no " +
+            "limite gratuito do provedor: por isso são " +
+            "pequenos e só durante o controle. Antes de " +
+            "tocar, o cursor dela (anel pequeno e meio " +
+            "transparente) se move até o alvo junto dos " +
+            "balõezinhos numerados, sem bloquear seu toque. " +
+            "Pedido já claro no meio da frase ela pode " +
+            "começar o primeiro passo seguro sem esperar " +
+            "você terminar, mas espera seu raciocínio quando " +
+            "você está pensando, \"espere\" curto para na " +
+            "hora, comando negado não executa e ação " +
+            "sensível nunca começa sem seu sim; se a " +
+            "continuação mudar o pedido, o comando atual " +
+            "vence. \"Modo ensinar\" (ou \"me ensina\"): ela " +
+            "não toca por você, mostra onde tocar com cursor " +
+            "e destaque, fala o passo curto e espera você " +
+            "tocar ou dizer pronto para mostrar o próximo; " +
+            "\"continuar\" sai do modo. E se você tocar na " +
+            "tela durante o controle, ela pausa na hora e " +
+            "devolve o controle, avisando curto; fale " +
+            "\"continuar\" para ela voltar. Enviar, apagar e " +
+            "outras ações sensíveis continuam só depois do " +
+            "seu sim, e desfazer continua quando dá."
     )
     Aviso(
         "Balõezinhos numerados e sequência em silêncio (v3.3)",

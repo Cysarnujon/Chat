@@ -147,6 +147,35 @@ object PhoneControl {
     @Volatile
     var onIdea: ((String) -> Unit)? = null
 
+    /**
+     * Ele tocou na tela durante o controle (v3.4): pausa na
+     * hora e devolve o controle, como retomar o mouse no
+     * Skydive. A tela da chamada avisa curto e aguarda ele
+     * mandar continuar; a chamada não trava.
+     */
+    private val touchPaused = AtomicBoolean(false)
+
+    val isTouchPaused: Boolean get() = touchPaused.get()
+
+    /** Avisa a chamada que ele retomou o controle tocando. */
+    @Volatile
+    var onTouchPause: (() -> Unit)? = null
+
+    /**
+     * Modo ensinar (v3.4): ele tocou na tela depois do passo
+     * mostrado — a chamada confere a tela e mostra o próximo.
+     */
+    @Volatile
+    var onTeachTouch: (() -> Unit)? = null
+
+    /** Pacote da tela da frente agora (visão não captura o Chat). */
+    fun currentPackage(): String = try {
+        service()?.rootInActiveWindow?.packageName?.toString()
+            .orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
     // Autorrolagem lenta (v2.7): roda em segundo plano enquanto a
     // chamada continua; "para"/"espere"/toque do usuário pausa.
     @Volatile private var autoScrollThread: Thread? = null
@@ -255,6 +284,8 @@ object PhoneControl {
         lastUndo = null
         setUnderstanding("")
         ScreenMarkers.hide()
+        ScreenVision.hideIndicator()
+        touchPaused.set(false)
         stopAutoScroll()
         steps.set(0)
         stopped.set(false)
@@ -269,6 +300,8 @@ object PhoneControl {
     fun stop() {
         // Parada pedida por ele não é falha: não registra.
         ScreenMarkers.hide()
+        ScreenVision.hideIndicator()
+        touchPaused.set(false)
         pendingFailures.clear()
         stopAutoScroll()
         stopped.set(true)
@@ -468,21 +501,68 @@ object PhoneControl {
     }
 
     /**
-     * Toque do usuário fora da bolinha (v2.7): pausa a autorrolagem.
-     * Toques logo depois de um gesto nosso são ignorados (o gesto
-     * injetado também aparece como toque fora da bolinha).
+     * Toque do usuário fora da bolinha (v2.7 autorrolagem;
+     * v3.4 controle): pausa na hora e devolve o controle.
+     * Toques logo depois de um gesto nosso são ignorados (o
+     * gesto injetado também aparece como toque fora).
      */
     fun noteOutsideTouch() {
-        if (autoScrolling && !autoScrollPaused &&
-            System.currentTimeMillis() - lastGestureAt > 1500
+        noteUserTouch("")
+    }
+
+    /**
+     * Ele tocou na tela (v3.4 — retomar o controle igual ao
+     * Skydive). Só pausa se houver controle de verdade em
+     * andamento ou tarefa recente; rolar assistindo vídeo sem
+     * controle ativo não pausa nada. No modo ensinar, o toque
+     * dele é o passo feito: avisa para mostrar o próximo.
+     * Toque logo depois de gesto nosso é dela, não dele.
+     */
+    fun noteUserTouch(pkg: String) {
+        val ctx = appContext
+        if (pkg.isNotBlank() && ctx != null &&
+            pkg == ctx.packageName
         ) {
+            return
+        }
+        if (System.currentTimeMillis() - lastGestureAt < 1500) {
+            return
+        }
+        if (CallModes.current == CallModes.Mode.ENSINAR) {
+            try {
+                onTeachTouch?.invoke()
+            } catch (_: Exception) {
+            }
+            return
+        }
+        val taskRecent = steps.get() > 0 &&
+            System.currentTimeMillis() - lastActionAt < 45_000L
+        if (!executing.get() && !controlling && !autoScrolling &&
+            !taskRecent
+        ) {
+            return
+        }
+        if (autoScrolling && !autoScrollPaused) {
             pauseAutoScroll()
+        }
+        if (touchPaused.compareAndSet(false, true)) {
+            ScreenMarkers.hideCursor()
+            ScreenVision.hideIndicator()
+            setUnderstanding(
+                "Pausado: você tocou na tela e retomou o controle"
+            )
+            setControlling(false, "Pausado por você")
+            try {
+                onTouchPause?.invoke()
+            } catch (_: Exception) {
+            }
         }
     }
 
     /** Libera a trava de parada (ex.: "continuar" saiu do modo). */
     fun clearStopped() {
         stopped.set(false)
+        touchPaused.set(false)
     }
 
     /** Pendência sensível vencida não arma armadilha (v2.9). */
@@ -529,6 +609,14 @@ object PhoneControl {
             // Comando atual vence anterior: a trava era da tarefa
             // anterior; o pedido de agora executa.
             stopped.set(false)
+        }
+        if (touchPaused.get() && !isWaitCommand(spoken) &&
+            !isStopCommand(spoken) &&
+            cleanWords(spoken).split(" ").size >= 2
+        ) {
+            // Ele mandou continuar / fez pedido novo falando:
+            // a pausa do toque acaba e ela volta a agir.
+            touchPaused.set(false)
         }
         return false
     }
@@ -1284,7 +1372,24 @@ object PhoneControl {
             "comando curto \"para!\" ou \"cancela isso\", pare " +
             "na hora. Se não achar o item na tela, diga o " +
             "que você viu e peça orientação, sem tocar aleatório. Telas " +
-            "protegidas (banco, senha) podem bloquear o controle: avise." +
+            "protegidas (banco, senha) podem bloquear o controle: avise. " +
+            "VISÃO DA TELA (v3.4): durante o controle você " +
+            "recebe quadros da tela (miniaturas, imagens e " +
+            "vídeo como ele vê) junto da lista numerada de " +
+            "ver_tela — a imagem para entender o que é, o " +
+            "número/alvo para agir no item certo. Antes de " +
+            "tocar, o aplicativo mostra o cursor dela no alvo. " +
+            "Se estiver sem enxergar (sem permissão ou " +
+            "chavinha desligada), diga curto uma vez e " +
+            "continue pela lista numerada, sem inventar o que " +
+            "não viu. Se ele tocar na tela durante o controle, " +
+            "você pausa na hora e devolve o controle: avise " +
+            "curto e aguarde ele mandar continuar. No modo " +
+            "ensinar você não toca por ele: mostra onde tocar " +
+            "e espera. Pedido já claro no meio da frase: " +
+            "comece o primeiro passo seguro sem esperar a " +
+            "frase acabar, mas nunca interrompa o raciocínio " +
+            "dele nem comece ação sensível sem o sim." +
             interpretationInstruction() +
             disabledInstruction(context)
 
@@ -1505,6 +1610,24 @@ object PhoneControl {
                 extra = JSONObject().put("negado", true)
             )
         }
+        // Ele retomou o controle tocando na tela (v3.4):
+        // nenhuma ação nova executa até ele mandar continuar
+        // falando. ver_tela continua liberado para ela saber
+        // onde ele está quando ele mandar voltar.
+        if (touchPaused.get() && name !in setOf(
+                "ver_tela", "esperar", "pedir_permissao",
+                "voltar_chamada"
+            )
+        ) {
+            return result(
+                false,
+                "Ele tocou na tela e retomou o controle: você " +
+                    "está PAUSADA. Não execute ação nenhuma " +
+                    "agora. Avise curto que pausou e aguarde " +
+                    "ele mandar continuar falando.",
+                extra = JSONObject().put("pausado_toque", true)
+            )
+        }
         // Linha do que ela está fazendo AGORA (v3.3, completando
         // a linha de entendimento da v3.2): uma linha só na tela
         // da chamada, atualizada a cada passo, para ele corrigir
@@ -1516,7 +1639,8 @@ object PhoneControl {
         // e diz ao modelo o que foi confirmado — ela só pode
         // afirmar o que a verificação confirmar.
         if (name != "ver_tela" && name != "esperar" &&
-            !outcome.has("verificado")
+            !outcome.has("verificado") &&
+            !outcome.optBoolean("ensinando", false)
         ) {
             val screenAfter = screenSignature()
             val changed = screenBefore.isNotBlank() &&
@@ -1546,6 +1670,10 @@ object PhoneControl {
         if (name != "ver_tela") {
             setUnderstanding(
                 when {
+                    outcome.optBoolean("ensinando", false) ->
+                        "Ensinando: toque em \"" +
+                            args.optString("texto") +
+                            "\" — estou esperando você"
                     outcome.optBoolean(
                         "precisa_confirmacao", false
                     ) -> "Esperando sua confirmação: " +
@@ -1599,6 +1727,32 @@ object PhoneControl {
                     "Pare, conte falando o que já fez e pergunte se ele " +
                     "quer que continue.",
                 screenSummary()
+            )
+        }
+        // Modo ensinar (v3.4): ela NÃO faz por ele. Ferramenta
+        // de ação vira passo mostrado/falado, esperando o
+        // toque dele. tocar/tocar_longo são tratados dentro de
+        // tap() (cursor + destaque no item certo, sem tocar).
+        if (CallModes.current == CallModes.Mode.ENSINAR &&
+            name !in setOf(
+                "ver_tela", "esperar", "pedir_permissao",
+                "tocar", "tocar_longo", "voltar_chamada"
+            )
+        ) {
+            setUnderstanding("Ensinando: esperando você fazer o passo")
+            return result(
+                true,
+                "MODO ENSINAR: não executei nada por ele. " +
+                    "Explique o passo curto para ELE fazer " +
+                    "(${describeAction(name, args).trimEnd('.', '…')}), " +
+                    "um passo de cada vez, e espere ele tocar " +
+                    "ou dizer pronto/próximo. Para mostrar onde " +
+                    "tocar num item, use tocar com texto/numero: " +
+                    "o aplicativo mostra o cursor e o destaque " +
+                    "sem tocar por ele. Depois confira com " +
+                    "ver_tela antes do próximo passo.",
+                screenSummary(),
+                JSONObject().put("ensinando", true)
             )
         }
         setControlling(true, describeAction(name, args))
@@ -2225,6 +2379,37 @@ object PhoneControl {
                     screenSummary()
                 )
             }
+            val coordBounds = Rect(
+                x.toInt() - 24, y.toInt() - 24,
+                x.toInt() + 24, y.toInt() + 24
+            )
+            val coordCtx = appContext
+            if (CallModes.current == CallModes.Mode.ENSINAR) {
+                if (coordCtx != null) {
+                    ScreenMarkers.showHighlight(
+                        coordCtx, currentPackage(), coordBounds
+                    )
+                    ScreenMarkers.showCursor(
+                        coordCtx, currentPackage(), coordBounds
+                    )
+                }
+                return result(
+                    true,
+                    "MODO ENSINAR: mostrei onde tocar e NÃO " +
+                        "toquei por ele. Peça para ele tocar no " +
+                        "destaque e espere ele tocar ou dizer " +
+                        "pronto/próximo; depois confira com ver_tela.",
+                    screenSummary(),
+                    JSONObject().put("ensinando", true)
+                )
+            }
+            if (coordCtx != null &&
+                ScreenMarkers.showCursor(
+                    coordCtx, currentPackage(), coordBounds
+                )
+            ) {
+                Thread.sleep(650)
+            }
             val ok = tapAt(x.toInt(), y.toInt(), longPress)
             Thread.sleep(800)
             return result(
@@ -2264,15 +2449,20 @@ object PhoneControl {
             val ctx = appContext ?: return notEnabledResult()
             return navigateApp(ctx, "mandar_lista_trevor")
         }
-        sensitiveGate(
-            key = "tocar:$label",
-            description = "tocar em \"$label\"",
-            confirmedArg = args.optBoolean("confirmado", false)
-        )?.let { return it }
+        // No modo ensinar quem toca é ele: sem trava de
+        // confirmação para mostrar o passo (avise se for
+        // sensível antes de ele tocar).
+        if (CallModes.current != CallModes.Mode.ENSINAR) {
+            sensitiveGate(
+                key = "tocar:$label",
+                description = "tocar em \"$label\"",
+                confirmedArg = args.optBoolean("confirmado", false)
+            )?.let { return it }
+        }
         // Item certo, não o botão mais perto (v3.2): resolve o
         // alvo pelo número da leitura, pelo título nomeado ou
         // recusando ambiguidade em vez de chutar.
-        val (_, nodes) = screenNodes()
+        val (screenPkg, nodes) = screenNodes()
         val numero = args.optInt("numero", 0)
         val alvo = args.optString("alvo").trim()
         val target = normalize(label)
@@ -2377,6 +2567,47 @@ object PhoneControl {
                     "orientação, sem tocar aleatório.",
                 screenSummary()
             )
+        }
+        // Cursor dela no alvo antes de tocar (v3.4); no modo
+        // ensinar, cursor + destaque e ela NÃO toca por ele.
+        val tapCtx = appContext
+        if (CallModes.current == CallModes.Mode.ENSINAR) {
+            if (tapCtx != null) {
+                ScreenMarkers.showHighlight(
+                    tapCtx, screenPkg, found.bounds
+                )
+                ScreenMarkers.showCursor(
+                    tapCtx, screenPkg, found.bounds
+                )
+            }
+            lastTargetLabel = found.label
+            lastTargetNumber = nodes.indexOf(found) + 1
+            return result(
+                true,
+                "MODO ENSINAR: mostrei onde tocar " +
+                    "(\"${found.label}\"${if (targetTitle.isNotBlank()) " do item \"$targetTitle\"" else ""}) " +
+                    "com cursor e destaque, e NÃO toquei por " +
+                    "ele. Fale o passo curto pedindo para ele " +
+                    "tocar ali" +
+                    (if (lastTargetNumber > 0) {
+                        " (é o balãozinho $lastTargetNumber)"
+                    } else {
+                        ""
+                    }) +
+                    " e ESPERE ele tocar ou dizer " +
+                    "pronto/próximo. Só então confira a tela " +
+                    "com ver_tela e mostre o próximo passo. " +
+                    "Se o passo for sensível (apagar, enviar, " +
+                    "pagar), avise antes de ele tocar.",
+                screenSummary(),
+                JSONObject().put("ensinando", true)
+            )
+        }
+        if (tapCtx != null &&
+            ScreenMarkers.showCursor(tapCtx, screenPkg, found.bounds)
+        ) {
+            // Tempo de ele ver onde ela vai tocar.
+            Thread.sleep(650)
         }
         val action = if (longPress) {
             AccessibilityNodeInfo.ACTION_LONG_CLICK
@@ -2864,6 +3095,15 @@ object PhoneControl {
                     "Nunca digito isso: peça para o usuário digitar.",
                 screenSummary()
             )
+        }
+        // Cursor no campo antes de escrever (v3.4).
+        val fieldCtx = appContext
+        if (fieldCtx != null &&
+            ScreenMarkers.showCursor(
+                fieldCtx, currentPackage(), field.bounds
+            )
+        ) {
+            Thread.sleep(500)
         }
         // Foca o campo antes de escrever.
         try {

@@ -139,7 +139,205 @@ object ScreenMarkers {
     fun hide() {
         mainHandler.post {
             hideLocked()
+            hideCursorLocked()
+            hideHighlightLocked()
             visiblePackage = ""
+        }
+    }
+
+    // ---- Cursor próprio dela (v3.4, igual ao Skydive) ----
+    // Anel pequeno e meio transparente que se move até o alvo
+    // ANTES de tocar, junto dos balõezinhos numerados, para ele
+    // ver onde ela vai tocar. Toque atravessa, some sozinho e
+    // nunca aparece sobre o próprio Chat.
+
+    private var cursorView: View? = null
+    private var cursorX = -1
+    private var cursorY = -1
+    private var highlightView: View? = null
+    private var cursorHideRunnable: Runnable? = null
+
+    /**
+     * Move o cursor até o centro do alvo (thread qualquer).
+     * Devolve true se deu para mostrar (permissão + chavinhas).
+     */
+    fun showCursor(context: Context, pkg: String, bounds: Rect): Boolean {
+        val appContext = context.applicationContext
+        if (pkg.isBlank() || pkg == appContext.packageName ||
+            !canShow(appContext)
+        ) {
+            return false
+        }
+        val targetX = bounds.centerX()
+        val targetY = bounds.centerY()
+        mainHandler.post {
+            val wm = appContext.getSystemService(
+                WindowManager::class.java
+            ) ?: return@post
+            windowManager = wm
+            val density = appContext.resources.displayMetrics.density
+            fun dp(value: Int): Int = (value * density).toInt()
+            val size = dp(44)
+            var view = cursorView
+            if (view == null) {
+                view = View(appContext).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(Color.argb(70, 13, 148, 136))
+                        setStroke(dp(3), Color.argb(230, 45, 212, 191))
+                    }
+                    contentDescription = "Cursor dela: onde ela vai tocar"
+                }
+                val type = if (Build.VERSION.SDK_INT >= 26) {
+                    WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WindowManager.LayoutParams.TYPE_PHONE
+                }
+                val params = WindowManager.LayoutParams(
+                    size,
+                    size,
+                    type,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    alpha = 0.95f
+                    // Nasce onde estava (ou no centro) e desliza
+                    // até o alvo: ele acompanha o movimento.
+                    x = (if (cursorX >= 0) cursorX else targetX) - size / 2
+                    y = (if (cursorY >= 0) cursorY else targetY) - size / 2
+                }
+                try {
+                    wm.addView(view, params)
+                    cursorView = view
+                } catch (_: Exception) {
+                    cursorView = null
+                    return@post
+                }
+            }
+            val params = view.layoutParams as WindowManager.LayoutParams
+            val fromX = params.x + size / 2
+            val fromY = params.y + size / 2
+            val steps = 10
+            for (step in 1..steps) {
+                mainHandler.postDelayed({
+                    if (cursorView !== view) return@postDelayed
+                    val fraction = step.toFloat() / steps
+                    params.x = (fromX +
+                        (targetX - fromX) * fraction).toInt() - size / 2
+                    params.y = (fromY +
+                        (targetY - fromY) * fraction).toInt() - size / 2
+                    try {
+                        wm.updateViewLayout(view, params)
+                    } catch (_: Exception) {
+                    }
+                }, step * 32L)
+            }
+            cursorX = targetX
+            cursorY = targetY
+            cursorHideRunnable?.let {
+                mainHandler.removeCallbacks(it)
+            }
+            val hideLater = Runnable { hideCursorLocked() }
+            cursorHideRunnable = hideLater
+            mainHandler.postDelayed(hideLater, 2600)
+        }
+        return true
+    }
+
+    /** Esconde o cursor (parou, encerrou, mudou de tela). */
+    fun hideCursor() {
+        mainHandler.post { hideCursorLocked() }
+    }
+
+    private fun hideCursorLocked() {
+        cursorHideRunnable?.let { mainHandler.removeCallbacks(it) }
+        cursorHideRunnable = null
+        val view = cursorView
+        cursorView = null
+        if (view != null) {
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    /**
+     * Destaque do modo ensinar (v3.4): moldura meio transparente
+     * em volta do item onde ELE deve tocar, junto do cursor.
+     * Fica até o próximo passo ou até esconder; toque atravessa.
+     */
+    fun showHighlight(context: Context, pkg: String, bounds: Rect): Boolean {
+        val appContext = context.applicationContext
+        if (pkg.isBlank() || pkg == appContext.packageName ||
+            !canShow(appContext)
+        ) {
+            return false
+        }
+        mainHandler.post {
+            hideHighlightLocked()
+            val wm = appContext.getSystemService(
+                WindowManager::class.java
+            ) ?: return@post
+            windowManager = wm
+            val density = appContext.resources.displayMetrics.density
+            fun dp(value: Int): Int = (value * density).toInt()
+            val pad = dp(4)
+            val view = View(appContext).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(10).toFloat()
+                    setColor(Color.argb(45, 45, 212, 191))
+                    setStroke(dp(3), Color.argb(235, 45, 212, 191))
+                }
+                contentDescription = "Toque aqui"
+            }
+            val type = if (Build.VERSION.SDK_INT >= 26) {
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+            } else {
+                @Suppress("DEPRECATION")
+                WindowManager.LayoutParams.TYPE_PHONE
+            }
+            val params = WindowManager.LayoutParams(
+                (bounds.width() + pad * 2).coerceAtLeast(dp(44)),
+                (bounds.height() + pad * 2).coerceAtLeast(dp(44)),
+                type,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                alpha = 0.95f
+                x = (bounds.left - pad).coerceAtLeast(0)
+                y = (bounds.top - pad).coerceAtLeast(0)
+            }
+            try {
+                wm.addView(view, params)
+                highlightView = view
+            } catch (_: Exception) {
+                highlightView = null
+            }
+        }
+        return true
+    }
+
+    fun hideHighlight() {
+        mainHandler.post { hideHighlightLocked() }
+    }
+
+    private fun hideHighlightLocked() {
+        val view = highlightView
+        highlightView = null
+        if (view != null) {
+            try {
+                windowManager?.removeView(view)
+            } catch (_: Exception) {
+            }
         }
     }
 

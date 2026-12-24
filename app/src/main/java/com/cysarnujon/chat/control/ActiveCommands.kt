@@ -91,10 +91,20 @@ object CommandToggles {
             "Você dita os vídeos um depois do outro",
             "Modos da chamada"
         ),
+        Toggle(
+            "modo_ensinar", "Modo ensinar",
+            "\"Me ensina\": ela mostra onde tocar e espera você",
+            "Modos da chamada"
+        ),
         // Capacidades.
         Toggle(
             "controlar_celular", "Controlar o celular",
             "Abrir aplicativo, tocar, rolar e escrever na tela",
+            "Capacidades", permission = "acessibilidade"
+        ),
+        Toggle(
+            "visao_tela", "Visão da tela",
+            "Ela enxerga a tela (miniaturas e vídeo) durante o controle",
             "Capacidades", permission = "acessibilidade"
         ),
         Toggle(

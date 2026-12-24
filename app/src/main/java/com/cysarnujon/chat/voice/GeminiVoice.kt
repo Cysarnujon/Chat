@@ -226,7 +226,9 @@ class GeminiLiveCall(
     private val toolDeclarations: JSONArray? = null,
     private val onToolCall: ((String, JSONObject) -> JSONObject)? = null,
     /** Modelo recusou as ferramentas: chamada segue sem controle. */
-    private val onToolsUnavailable: () -> Unit = {}
+    private val onToolsUnavailable: () -> Unit = {},
+    /** Modelo recusou os quadros da tela: segue sem enxergar. */
+    private val onVisionUnavailable: () -> Unit = {}
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -259,6 +261,13 @@ class GeminiLiveCall(
     // sai quando o usuário falar "continuar" (comando atual vence).
     @Volatile private var voiceSilenced = false
     private val cancelledToolIds = java.util.Collections.synchronizedSet(HashSet<String>())
+    // Visão da tela (v3.4): quadros JPEG da tela como vídeo em
+    // tempo real (realtimeInput.video, ~1 fps). Se o modelo
+    // recusar logo depois do primeiro quadro, reconecta uma
+    // vez sem vídeo: a chamada segue pela leitura numerada.
+    @Volatile private var videoEnabled = true
+    @Volatile private var retriedWithoutVideo = false
+    @Volatile private var firstVideoAt = 0L
 
     private val cleanModel = model.trim().ifBlank { "gemini-4-live" }
     private val cleanVoice = voiceName.trim().ifBlank { "Kore" }
@@ -275,6 +284,24 @@ class GeminiLiveCall(
     private fun fail(message: String) {
         // Callback de sessão morta/substituída: ignora, sem falar nada.
         if (!VoiceSessions.isCurrentLive(this)) return
+        // Recusa logo depois do primeiro quadro da tela: o
+        // modelo não aceitou vídeo. Reconecta sem vídeo, sem
+        // derrubar a chamada (ela continua sem enxergar).
+        if (running.get() && setupDone && videoEnabled &&
+            !retriedWithoutVideo && firstVideoAt > 0L &&
+            System.currentTimeMillis() - firstVideoAt < 15_000L
+        ) {
+            retriedWithoutVideo = true
+            videoEnabled = false
+            firstVideoAt = 0L
+            setupDone = false
+            try { webSocket?.cancel() } catch (_: Exception) {}
+            webSocket = null
+            onVisionUnavailable()
+            onStatus("Este modelo não aceitou enxergar a tela. Reconectando a chamada sem a visão...")
+            startConnection()
+            return
+        }
         // Modelo que não aceita ferramentas recusa o setup: reconecta
         // uma vez sem ferramentas (chamada normal segue; o controle
         // fica indisponível nesta chamada e o usuário é avisado).
@@ -316,6 +343,9 @@ class GeminiLiveCall(
         running.set(true)
         failed.set(false)
         retriedWithoutTools = false
+        videoEnabled = true
+        retriedWithoutVideo = false
+        firstVideoAt = 0L
         vadEnabled = true
         retriedWithoutVad = false
         modelAudioMuted = false
@@ -709,6 +739,38 @@ class GeminiLiveCall(
             modelAudioMuted = false
         }
     }
+
+    /**
+     * Um quadro da tela para ela enxergar (v3.4): JPEG em
+     * realtimeInput.video, o canal de vídeo ao vivo da Live
+     * API (~1 quadro por segundo). Devolve false se a sessão
+     * não estiver pronta ou o modelo já tiver recusado vídeo.
+     */
+    fun sendVideoFrame(jpegBase64: String): Boolean {
+        if (!isCurrent() || !setupDone || !videoEnabled) return false
+        if (jpegBase64.isBlank()) return false
+        val msg = JSONObject().put(
+            "realtimeInput",
+            JSONObject().put(
+                "video",
+                JSONObject()
+                    .put("data", jpegBase64)
+                    .put("mimeType", "image/jpeg")
+            )
+        )
+        val sent = try {
+            webSocket?.send(msg.toString()) == true
+        } catch (_: Exception) {
+            false
+        }
+        if (sent && firstVideoAt == 0L) {
+            firstVideoAt = System.currentTimeMillis()
+        }
+        return sent
+    }
+
+    /** Ela ainda pode enxergar nesta sessão? */
+    val visionAccepted: Boolean get() = videoEnabled
 
     fun sendTextContext(text: String, turnComplete: Boolean = true): Boolean {
         if (!isCurrent() || !setupDone) return false

@@ -36,7 +36,9 @@ import java.util.concurrent.atomic.AtomicInteger
  * decidir o próximo passo em laço.
  *
  * Segurança prática (sem travar o uso normal):
- * - "para/cancela" falado pelo usuário interrompe na hora ([stop]);
+ * - o comando curto "para!"/"cancela isso" interrompe na hora
+ *   ([stop]); "para mim/para o YouTube" é preposição, não parada
+ *   (v2.9 — era a causa do "entendido, parei" sem executar nada);
  * - limite de passos por tarefa, com retorno para a IA avisar;
  * - senha/código nunca são digitados (campo de senha é recusado);
  * - ação sensível (pagar, comprar, apagar, enviar mensagem/e-mail,
@@ -60,6 +62,20 @@ object PhoneControl {
 
     /** Ação sensível aguardando o "sim" do usuário. */
     @Volatile private var pendingSensitiveKey: String? = null
+
+    /** Quando a pendência sensível nasceu (v2.9: ela expira). */
+    @Volatile private var pendingSensitiveAt = 0L
+
+    /** Uma ação está executando agora mesmo (v2.9). */
+    private val executing = AtomicBoolean(false)
+
+    /**
+     * Navegação dentro do próprio Chat (v2.9): a tela registra aqui
+     * como abrir barra lateral, Configurações, Comandos, trocar
+     * modelo/agente etc. Devolve a descrição do que fez.
+     */
+    @Volatile
+    var onAppNavigation: ((String) -> String)? = null
 
     /** O aplicativo ouviu o usuário confirmar depois do pedido. */
     private val userConfirmed = AtomicBoolean(false)
@@ -113,6 +129,7 @@ object PhoneControl {
         steps.set(0)
         stopped.set(false)
         pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
         userConfirmed.set(false)
         lastActionAt = 0L
         setControlling(false, "")
@@ -123,6 +140,7 @@ object PhoneControl {
         stopAutoScroll()
         stopped.set(true)
         pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
         userConfirmed.set(false)
         setControlling(false, "")
     }
@@ -131,26 +149,75 @@ object PhoneControl {
         Normalizer.normalize(text.lowercase(), Normalizer.Form.NFD)
             .replace(Regex("\\p{Mn}+"), "")
 
-    private val stopPattern = Regex(
-        "\\b(para|pare|parar|cancela|cancelar|chega|desiste|nao faz|não faz)\\b"
-    )
-    private val confirmPattern = Regex(
-        "\\b(sim|pode|confirmo|confirmado|isso|manda|envia|apaga|compra|paga)\\b"
-    )
+    /** Texto limpo p/ detectar comando: sem acento nem pontuação. */
+    private fun cleanWords(spoken: String): String =
+        normalize(spoken)
+            .replace(Regex("[^a-z0-9 ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     /**
-     * Fala do usuário observada pelo aplicativo (transcrição da
-     * chamada): "para/cancela" interrompe; um "sim/pode" depois de um
-     * pedido de confirmação libera UMA ação sensível.
-     * Devolve true se foi um pedido de parar.
+     * Comando de parar DE VERDADE (v2.9): só o imperativo curto —
+     * "para", "para aí", "pare", "cancela isso". O "para" de
+     * "abre o YouTube para mim", "salva para assistir mais tarde"
+     * ou "volta para a tela inicial" é preposição e NUNCA para
+     * nada; "cancela o alarme das sete" é um pedido, não parada.
      */
-    private val waitPattern = Regex(
-        "\\b(espere|espera|perai|pera ai|aguarda|aguardar)\\b"
-    )
+    fun isStopCommand(spoken: String): Boolean {
+        val text = cleanWords(spoken)
+        return Regex(
+            "^(para|pare|parar|cancela|cancelar|chega|desiste)" +
+                "( ai| agora| isso| tudo| de controlar| o controle|" +
+                " por favor)?$"
+        ).containsMatchIn(text) ||
+            Regex("^para de (falar|controlar|mexer)( ai| agora)?$")
+                .containsMatchIn(text) ||
+            Regex("^nao faz( isso)?$").containsMatchIn(text) ||
+            text == "para para"
+    }
 
-    /** "espere" é comando: ela para de falar e aguarda (v2.7). */
-    fun isWaitCommand(spoken: String): Boolean =
-        waitPattern.containsMatchIn(normalize(spoken))
+    /**
+     * "espere" só é comando quando é curto e sozinho (v2.9):
+     * "aguarda o vídeo carregar e pula o anúncio" e "quanto tempo
+     * de espera tem aí?" são pedidos/conversa, não espera.
+     */
+    fun isWaitCommand(spoken: String): Boolean {
+        val text = cleanWords(spoken)
+        return Regex(
+            "^(espere|espera|perai|pera ai|aguarda|aguardar)" +
+                "( ai| um pouco| por favor)?$"
+        ).containsMatchIn(text)
+    }
+
+    /**
+     * Confirmação curta de verdade (v2.9): "sim", "pode",
+     * "confirmo", "pode mandar". Pedido novo comprido não vira
+     * "sim" de ação sensível pendente.
+     */
+    fun isShortConfirm(spoken: String): Boolean {
+        val text = cleanWords(spoken)
+        if (Regex("\\bnao\\b").containsMatchIn(text)) return false
+        return Regex(
+            "^(sim|pode|confirmo|confirmado|isso|manda|envia|abre|" +
+                "pode sim|sim pode|pode mandar|pode enviar|" +
+                "pode abrir|pode fazer|pode apagar|pode comprar|" +
+                "pode pagar)( por favor)?$"
+        ).containsMatchIn(text) ||
+            // "pode mandar para ele": confirmação com destino.
+            (Regex("^(sim|pode|confirmo|confirmado)\\b")
+                .containsMatchIn(text) &&
+                text.split(" ").size <= 5 &&
+                !isControlRequest(spoken))
+    }
+
+    /** "não" curto, para recusar pendência sem engolir pedido novo. */
+    fun isShortRefusal(spoken: String): Boolean {
+        val text = cleanWords(spoken)
+        return Regex(
+            "^(nao|cancela|deixa|esquece|melhor nao|nao pode|" +
+                "nao manda|nao envia)( por favor| isso)?$"
+        ).containsMatchIn(text)
+    }
 
     /** Pausa a autorrolagem sem encerrar o controle (v2.7). */
     fun pauseAutoScroll() {
@@ -173,31 +240,54 @@ object PhoneControl {
         }
     }
 
-    fun noteUserSpeech(spoken: String): Boolean {
-        val text = normalize(spoken)
-        // Comando atual vence anterior (v2.8): um pedido novo ou
-        // "continuar" depois do "para" libera o controle de novo,
-        // sem ficar bloqueado no estado anterior.
-        if (stopped.get() && !stopPattern.containsMatchIn(text) &&
-            (isControlRequest(spoken) ||
-                Regex("\\b(continuar|continua|prosseguir|prossegue)\\b")
-                    .containsMatchIn(text))
+    /** Libera a trava de parada (ex.: "continuar" saiu do modo). */
+    fun clearStopped() {
+        stopped.set(false)
+    }
+
+    /** Pendência sensível vencida não arma armadilha (v2.9). */
+    private fun expirePendingSensitive() {
+        if (pendingSensitiveKey != null &&
+            System.currentTimeMillis() - pendingSensitiveAt > 120_000L
         ) {
-            stopped.set(false)
+            pendingSensitiveKey = null
+            pendingSensitiveAt = 0L
+            userConfirmed.set(false)
+        }
+    }
+
+    /**
+     * Fala do usuário observada pelo aplicativo. Ordem (v2.9):
+     * 1) confirmação curta de pendência sensível (antes da parada,
+     *    para "pode mandar para ele" não virar parada);
+     * 2) parada só com comando curto E ação em andamento,
+     *    autorrolagem ou tarefa recente;
+     * 3) qualquer fala nova que não é parada libera a trava —
+     *    pedido novo sempre executa, mesmo com "para mim" dentro.
+     * Devolve true se foi um pedido de parar.
+     */
+    fun noteUserSpeech(spoken: String): Boolean {
+        expirePendingSensitive()
+        if (pendingSensitiveKey != null && isShortConfirm(spoken)) {
+            userConfirmed.set(true)
+            return false
         }
         if (isWaitCommand(spoken)) {
             pauseAutoScroll()
         }
-        if ((controlling || autoScrolling) &&
-            stopPattern.containsMatchIn(text)
+        val taskRecent = steps.get() > 0 &&
+            System.currentTimeMillis() - lastActionAt < 20_000L
+        if (isStopCommand(spoken) &&
+            (executing.get() || autoScrolling || taskRecent ||
+                pendingSensitiveKey != null)
         ) {
             stop()
             return true
         }
-        if (pendingSensitiveKey != null && confirmPattern.containsMatchIn(text) &&
-            !Regex("\\bnao\\b").containsMatchIn(text)
-        ) {
-            userConfirmed.set(true)
+        if (stopped.get() && !isStopCommand(spoken)) {
+            // Comando atual vence anterior: a trava era da tarefa
+            // anterior; o pedido de agora executa.
+            stopped.set(false)
         }
         return false
     }
@@ -230,7 +320,8 @@ object PhoneControl {
                 "\\b(cria|coloca|marca) (um )?(alarme|lembrete)\\b|" +
                 "\\b(anota|cria uma anotacao|abre a camera|tira uma foto|" +
                 "abre a galeria|mostra a foto|abre o mapa|como chego|" +
-                "liga o wifi|desliga o wifi|liga o bluetooth|" +
+                "liga o wifi|desliga o wifi|desativa o wifi|" +
+                "liga o bluetooth|desativa o bluetooth|" +
                 "desliga o bluetooth|modo aviao|aumenta o brilho|" +
                 "diminui o brilho|traduz a tela|traduz o que esta na tela|" +
                 "compara o preco|manda mensagem|manda uma mensagem)\\b|" +
@@ -243,7 +334,17 @@ object PhoneControl {
                 "avanca dez segundos|proximo video|tela cheia|" +
                 "resume o video|resumir o video|fila de videos)\\b|" +
                 "\\b(anota (uma )?ideia|guarda (essa|esta) ideia)\\b|" +
-                "\\b(me lembra|lembrete)\\b.*\\b(as|daqui)\\b"
+                "\\b(me lembra|lembrete)\\b.*\\b(as|daqui)\\b|" +
+                // v2.9: controlar o proprio aplicativo Chat.
+                "\\b(barra lateral|nova conversa|configuracoes|" +
+                "comandos|provedores|personalizacao|cerebro|avisos|" +
+                "atualizacao|prompts prontos|busca no historico|" +
+                "uso de hoje|backup|seguranca|projetos futuros|" +
+                "controlar o celular|volta para a conversa|" +
+                "volta para a chamada|encerra a chamada|" +
+                "desliga a chamada|busca na internet|" +
+                "modo temporario)\\b|" +
+                "\\b(troca|muda) (o |a )?(modelo|agente|provedor)\\b"
         ).containsMatchIn(text)
     }
 
@@ -638,6 +739,47 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "navegar_app",
+                    "Controla o próprio aplicativo Chat (não precisa " +
+                        "da permissão de acessibilidade): abrir/fechar " +
+                        "a barra lateral, nova conversa, Configurações " +
+                        "e cada item dela (provedores, personalização, " +
+                        "pasta, cérebro, voz, controle, comandos, " +
+                        "prompts, respostas, busca, uso, backup, " +
+                        "segurança, projetos, ideias, atualização, " +
+                        "avisos), fontes/temas/letra/cor/papel/balão/" +
+                        "avatares/espaçamento, trocar modelo/agente/" +
+                        "provedor pelo nome (destino modelo:NOME, " +
+                        "agente:NOME, provedor:NOME), ligar/desligar " +
+                        "busca na internet e modo temporário, voltar " +
+                        "para a conversa sem desligar a chamada, " +
+                        "voltar para a chamada, encerrar a chamada " +
+                        "(só se ele pedir) e voltar uma etapa dentro " +
+                        "do aplicativo sem sair dele.",
+                    JSONObject().put(
+                        "destino",
+                        strProp(
+                            "conversa|barra_lateral|fechar_barra|" +
+                                "nova_conversa|configuracoes|" +
+                                "provedores|personalizacao|pasta|" +
+                                "cerebro|voz|controle|comandos|" +
+                                "prompts|respostas|busca|uso|backup|" +
+                                "seguranca|projetos|ideias|" +
+                                "atualizacao|avisos|fontes|temas|" +
+                                "letra|cor|papel|balao|avatares|" +
+                                "espacamento|modelo:NOME|" +
+                                "agente:NOME|provedor:NOME|" +
+                                "busca_internet_ligar|" +
+                                "busca_internet_desligar|" +
+                                "temporario_ligar|temporario_desligar|" +
+                                "chamada|encerrar_chamada|voltar"
+                        )
+                    ),
+                    listOf("destino")
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -654,7 +796,18 @@ object PhoneControl {
             "voltar/início), dentro de outros aplicativos também, usando " +
             "as ferramentas ver_tela, abrir_aplicativo, abrir_gaveta, " +
             "tocar, tocar_longo, deslizar, escrever, acao_global, " +
-            "esperar e pedir_permissao. Para abrir um aplicativo pelo " +
+            "esperar, navegar_app e pedir_permissao. PRIORIDADE: o " +
+            "pedido de ação que ele fala agora vence tudo e você " +
+            "EXECUTA; o \"para\" de \"para mim/para o YouTube/" +
+            "para assistir mais tarde\" é preposição, nunca é " +
+            "comando de parar — parar é só o \"para!\" curto e " +
+            "sozinho ou \"cancela isso\". Nunca responda " +
+            "\"entendido, parei\" a um pedido de ação. Para " +
+            "controlar o próprio Chat (barra lateral, " +
+            "Configurações, Comandos, trocar modelo/agente/" +
+            "provedor, nova conversa, voltar para a conversa sem " +
+            "desligar, voltar para a chamada), use navegar_app. " +
+            "Para abrir um aplicativo pelo " +
             "nome, use abrir_aplicativo direto, sem abrir a gaveta; " +
             "abrir_gaveta é só quando ele pedir a gaveta/menu de " +
             "aplicativos. Se cair na busca global do celular, volte " +
@@ -669,8 +822,9 @@ object PhoneControl {
             "pedir_permissao. NUNCA digite senha ou código. Antes de " +
             "pagar, comprar, apagar qualquer coisa ou enviar mensagem/" +
             "e-mail, PERGUNTE ao usuário e só execute depois que ele " +
-            "confirmar falando (confirmado=true). Se ele disser para " +
-            "parar, pare na hora. Se não achar o item na tela, diga o " +
+            "confirmar falando (confirmado=true). Se ele disser o " +
+            "comando curto \"para!\" ou \"cancela isso\", pare " +
+            "na hora. Se não achar o item na tela, diga o " +
             "que você viu e peça orientação, sem tocar aleatório. Telas " +
             "protegidas (banco, senha) podem bloquear o controle: avise."
 
@@ -727,7 +881,7 @@ object PhoneControl {
             "bloquear_tela|abrir_link|voltar_chamada|atalho|" +
             "ler_notificacoes|responder_notificacao|" +
             "dispensar_notificacao|criar_lembrete|anotar_ideia|" +
-            "mandar_email_trevor|" +
+            "mandar_email_trevor|navegar_app|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -765,7 +919,25 @@ object PhoneControl {
             "dispensar_notificacao {numero, confirmado}; " +
             "criar_lembrete {texto, minutos} ou {texto, hora, " +
             "minuto}; anotar_ideia {texto}; mandar_email_trevor " +
-            "{assunto, texto, confirmado} (só após o sim dele). " +
+            "{assunto, texto, confirmado} (só após o sim dele); " +
+            "navegar_app {destino} controla o próprio Chat: " +
+            "conversa, barra_lateral, fechar_barra, " +
+            "nova_conversa, configuracoes, provedores, " +
+            "personalizacao, pasta, cerebro, voz, controle, " +
+            "comandos, prompts, respostas, busca, uso, backup, " +
+            "seguranca, projetos, ideias, atualizacao, avisos, " +
+            "fontes, temas, letra, cor, papel, balao, avatares, " +
+            "espacamento, modelo:NOME, agente:NOME, " +
+            "provedor:NOME, busca_internet_ligar/desligar, " +
+            "temporario_ligar/desligar, chamada, " +
+            "encerrar_chamada (só se ele pedir), voltar (uma " +
+            "etapa dentro do app, sem sair dele). PRIORIDADE: " +
+            "pedido de ação atual vence tudo e é executado; " +
+            "\"para mim\" é preposição, nunca parada; parar é " +
+            "só \"para!\" curto. Nunca responda \"entendido, " +
+            "parei\" a um pedido. Não pergunte confirmação só " +
+            "em \"falar\": chame a ação e o aplicativo pede a " +
+            "confirmação se for sensível. " +
             "Seja direto e breve, sem " +
             "muitas explicações, salvo ele pedir. Primeiro use ver_tela. Nunca digite " +
             "senha/código. Antes de pagar, comprar, apagar ou enviar " +
@@ -805,8 +977,10 @@ object PhoneControl {
         if (stopped.get()) {
             return result(
                 false,
-                "O usuário mandou parar. Não execute mais nada e " +
-                    "confirme falando que parou."
+                "O usuário mandou parar ESTA tarefa com o comando " +
+                    "curto de parar. Não execute mais nada nesta " +
+                    "tarefa e aguarde o próximo pedido dele; não " +
+                    "fique repetindo que parou."
             )
         }
         val now = System.currentTimeMillis()
@@ -823,6 +997,7 @@ object PhoneControl {
             )
         }
         setControlling(true, describeAction(name, args))
+        executing.set(true)
         try {
             return when (name) {
                 "ver_tela" -> {
@@ -868,6 +1043,9 @@ object PhoneControl {
                 "bloquear_tela" -> lockScreen()
                 "abrir_link" -> openLink(context, args.optString("url"))
                 "voltar_chamada" -> backToCall(context)
+                "navegar_app" -> navigateApp(
+                    context, args.optString("destino")
+                )
                 "atalho" -> shortcut(context, args)
                 "ler_notificacoes" -> result(
                     ChatNotificationListener.instance != null,
@@ -974,13 +1152,25 @@ object PhoneControl {
                 screenSummary()
             )
         } finally {
-            if (name == "ver_tela") setControlling(controlling, "")
+            executing.set(false)
+            // v2.9: controlling desliga ao fim de CADA ação (antes
+            // ficava ligado e qualquer "para" virava parada). A
+            // autorrolagem em andamento mantém o indicador.
+            if (autoScrolling) {
+                setControlling(
+                    true,
+                    if (autoScrollPaused) "Autorrolagem pausada"
+                    else "Autorrolagem lenta..."
+                )
+            } else {
+                setControlling(false, "")
+            }
         }
     }
 
     /** Encerra o indicador de controle (fim da tarefa/chamada). */
     fun finishTask() {
-        setControlling(false, "")
+        if (!autoScrolling) setControlling(false, "")
     }
 
     private fun describeAction(name: String, args: JSONObject): String =
@@ -1002,6 +1192,7 @@ object PhoneControl {
             "escrever" -> "Escrevendo na tela..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."
+            "navegar_app" -> "Mexendo no aplicativo Chat..."
             else -> "Controlando o celular..."
         }
 
@@ -1122,6 +1313,7 @@ object PhoneControl {
         description: String,
         confirmedArg: Boolean
     ): JSONObject? {
+        expirePendingSensitive()
         if (!sensitivePattern.containsMatchIn(normalize(description))) {
             return null
         }
@@ -1130,9 +1322,11 @@ object PhoneControl {
         ) {
             userConfirmed.set(false)
             pendingSensitiveKey = null
+            pendingSensitiveAt = 0L
             return null
         }
         pendingSensitiveKey = key
+        pendingSensitiveAt = System.currentTimeMillis()
         userConfirmed.set(false)
         return result(
             false,
@@ -2525,6 +2719,40 @@ object PhoneControl {
         }
     }
 
+    /**
+     * Navegação dentro do próprio Chat (v2.9): traz o aplicativo
+     * para a frente e pede para a tela executar o destino. Não
+     * depende da acessibilidade.
+     */
+    private fun navigateApp(context: Context, destino: String): JSONObject {
+        val handler = onAppNavigation ?: return result(
+            false,
+            "Não consegui mexer no aplicativo agora. Peça para ele " +
+                "abrir o Chat e tentar de novo."
+        )
+        try {
+            val intent = context.packageManager
+                .getLaunchIntentForPackage(context.packageName)
+            if (intent != null) {
+                intent.addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                )
+                context.startActivity(intent)
+            }
+        } catch (_: Exception) {
+        }
+        Thread.sleep(500)
+        val done = try {
+            handler(destino.trim())
+        } catch (e: Exception) {
+            "Não consegui fazer isso no aplicativo: " +
+                (e.message ?: "erro") + "."
+        }
+        return result(true, done, screenSummary())
+    }
+
     private fun backToCall(context: Context): JSONObject {
         return try {
             val intent = context.packageManager
@@ -2532,6 +2760,7 @@ object PhoneControl {
                 ?: return result(
                     false, "Não consegui voltar ao Chat.", screenSummary()
                 )
+            intent.action = "com.cysarnujon.chat.SHOW_CALL"
             intent.addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP or

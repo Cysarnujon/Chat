@@ -254,6 +254,7 @@ class CallBubbleService : Service() {
         try {
             startActivity(
                 Intent(this, MainActivity::class.java).apply {
+                    action = "com.cysarnujon.chat.SHOW_CALL"
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                         Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP

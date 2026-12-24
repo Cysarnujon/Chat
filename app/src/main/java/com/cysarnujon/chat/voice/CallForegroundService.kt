@@ -86,6 +86,7 @@ class CallForegroundService : Service() {
             this,
             0,
             Intent(this, MainActivity::class.java).apply {
+                    action = "com.cysarnujon.chat.SHOW_CALL"
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or
                     Intent.FLAG_ACTIVITY_CLEAR_TOP
             },

@@ -529,11 +529,11 @@ class GeminiLiveCall(
             ?.takeIf { it.isNotBlank() }?.let { chunk ->
                 // Usuário voltou a falar depois do "espere": libera
                 // o áudio dela para a próxima resposta.
-                val normalizedChunk = chunk.lowercase()
+                val normalizedChunk = chunk.lowercase().trim()
                 if (modelAudioMuted && !voiceSilenced &&
-                    !normalizedChunk.contains("espere") &&
-                    !normalizedChunk.contains("espera") &&
-                    !normalizedChunk.contains("pera")
+                    normalizedChunk !in setOf(
+                        "espere", "espera", "peraí", "perai"
+                    )
                 ) {
                     modelAudioMuted = false
                 }
@@ -572,9 +572,11 @@ class GeminiLiveCall(
             val modelText = synchronized(modelTranscript) {
                 modelTranscript.toString().also { modelTranscript.setLength(0) }
             }
-            if (userText.isNotBlank() || modelText.isNotBlank()) {
-                onTurnComplete(userText, modelText)
-            }
+            // v2.9: avisa SEMPRE, mesmo turno vazio — antes um
+            // turno sem transcrição nunca encerrava a tarefa e o
+            // estado de controle ficava ligado.
+            cancelledToolIds.clear()
+            onTurnComplete(userText, modelText)
         }
     }
 
@@ -597,7 +599,9 @@ class GeminiLiveCall(
                     JSONObject()
                         .put("ok", false)
                         .put("mensagem", "A chamada foi encerrada.")
-                } else if (id.isNotBlank() && cancelledToolIds.contains(id)) {
+                } else if (id.isNotBlank() &&
+                    cancelledToolIds.remove(id)
+                ) {
                     JSONObject()
                         .put("ok", false)
                         .put("mensagem", "Ação cancelada antes de executar.")

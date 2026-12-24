@@ -112,6 +112,11 @@ class VoiceRecognizer(
         rec.startListening(intent)
     }
 
+    /** Termina de ouvir e entrega o resultado final (ditado v2.9). */
+    fun finishListening() {
+        try { recognizer?.stopListening() } catch (_: Exception) {}
+    }
+
     fun stop() {
         VoiceSessions.unregisterRecognizer(this)
         val rec = recognizer

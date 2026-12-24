@@ -28,7 +28,8 @@ object CallModes {
         NENHUM("nenhum modo", false, ""),
         ESPERA(
             "modo de espera", true,
-            "Ela para de falar e aguarda quieta, sem retomar sozinha."
+            "Ela para de falar e aguarda quieta, sem retomar sozinha. "
+                + "Um pedido novo seu ela faz na hora."
         ),
         QUIETA(
             "modo quieta", true,
@@ -113,12 +114,16 @@ object CallModes {
                 "${mode.behavior} Para desativar, fale \"continuar\"."
         }
 
+    // v2.9: sair do modo so com comando de verdade. "desativa o
+    // Wi-Fi" e um pedido, nao saida do modo; "desativa" sozinho ou
+    // "desativa o modo/a espera" e saida.
     private val exitPattern = Regex(
         "\\b(continuar|continua|prosseguir|prossegue|pode falar|" +
             "volta a falar|voltar a falar|sai do modo|sair do modo|" +
-            "desativa|desativar|desliga o modo|encerra o modo|" +
-            "sai da espera|sair da espera|cancela a espera|" +
-            "cancela o modo|acabou a espera)\\b"
+            "desativa o modo|desativar o modo|desliga o modo|" +
+            "encerra o modo|sai da espera|sair da espera|" +
+            "cancela a espera|cancela o modo|acabou a espera|" +
+            "sai do modo quieta|sai do modo video)\\b"
     )
 
     /**
@@ -131,19 +136,110 @@ object CallModes {
         val text = normalize(spoken)
         // "continua o vídeo/rolando a leitura" é comando do modo,
         // não saída dele (só sai com desativar/sair do modo).
+        // So bloqueia quando "continua" e do proprio conteudo:
+        // "continua o video/rolando". "continua e abre o proximo
+        // video" e saida do modo + pedido novo (v2.9).
         if (Regex(
-                "\\b(video|filme|musica|rolando|leitura|receita|" +
-                    "historia)\\b"
+                "^continua (o |a )?(video|filme|musica|historia|" +
+                    "leitura|receita)\\b|^continua rolando\\b"
             ).containsMatchIn(text) &&
-            !Regex("\\b(desativa|desativar|sai do modo|sair do modo)\\b")
-                .containsMatchIn(text)
+            !Regex(
+                "\\b(desativa o modo|sai do modo|sair do modo|" +
+                    "cancela o modo)\\b"
+            ).containsMatchIn(text)
         ) {
             return false
         }
         if (exitPattern.containsMatchIn(text)) return true
-        // "volta" sozinho, curto, também sai da espera/quieta.
-        return text in setOf("volta", "pode", "fala", "fale") &&
-            current.silencesVoice
+        // "desativa"/"volta"/"pode"/"fala" sozinhos, curtos, tambem
+        // saem da espera/quieta.
+        return text in setOf(
+            "volta", "pode", "fala", "fale", "desativa", "desativar"
+        ) && current.silencesVoice
+    }
+
+    /** Tira palavras de ligacao do comeco do restante do pedido. */
+    private fun cleanRemainder(text: String): String {
+        var rest = text.replace(Regex("\\s+"), " ").trim()
+        var changed = true
+        while (changed) {
+            changed = false
+            for (prefix in listOf(
+                "e ", "entao ", "agora ", "por favor ", "ai ",
+                "e ai ", "mas "
+            )) {
+                if (rest.startsWith(prefix)) {
+                    rest = rest.removePrefix(prefix).trim()
+                    changed = true
+                }
+            }
+        }
+        // Restante sem pedido de verdade nao conta.
+        if (rest in setOf(
+                "", "e", "ai", "agora", "por favor", "ta", "ok",
+                "isso", "mesmo"
+            )
+        ) return ""
+        return rest
+    }
+
+    /**
+     * Pedido que veio junto com a saida do modo ("continua e abre
+     * o proximo video"): o restante para executar, sem descartar.
+     */
+    fun remainderAfterExit(spoken: String): String {
+        var text = normalize(spoken)
+        text = exitPattern.replace(text, " ")
+        text = Regex(
+            "^\\s*(desativa|desativar|volta|pode|fala|fale)\\b"
+        ).replace(text, " ")
+        return cleanRemainder(text)
+    }
+
+    private val modePhrases = listOf(
+        "modo espera", "modo de espera", "fica em espera",
+        "fica esperando", "pausa ai", "modo pausa",
+        "fica quieta", "fica quieto", "modo quieta", "sem falar",
+        "nao fala nada", "fica em silencio", "modo silencio",
+        "so faz sem falar", "faz sem falar",
+        "modo video", "modo youtube", "vou assistir",
+        "modo leitura", "le pra mim rolando",
+        "modo tradutor", "tradutor ao vivo", "traduz ao vivo",
+        "vai traduzindo",
+        "treinar conversa", "treino de conversa", "praticar ingles",
+        "treinar ingles", "conversar em ingles",
+        "modo estudo", "estudar junto", "prova oral",
+        "me faz perguntas", "me testa",
+        "receita guiada", "guia a receita",
+        "passo a passo da receita",
+        "modo companhia", "conversa comigo", "conta uma historia",
+        "comparar e decidir", "me ajuda a decidir", "pros e contras",
+        "fila de videos", "monta uma fila", "fila de video"
+    )
+
+    /**
+     * Pedido que veio junto com o modo ("sem falar nada, abre o
+     * WhatsApp"): aplica o modo E executa o restante (v2.9).
+     */
+    fun remainderAfterMode(spoken: String): String {
+        var text = normalize(spoken)
+        for (phrase in modePhrases.sortedByDescending { it.length }) {
+            text = text.replace(phrase, " ")
+        }
+        return cleanRemainder(text)
+    }
+
+    /** Pedido junto com a pergunta de comandos ativos. */
+    fun remainderAfterCommandsQuery(spoken: String): String {
+        var text = normalize(spoken)
+        text = Regex(
+            "\\b(quais comandos|que comandos|comandos ativos|" +
+                "o que esta ativado|o que esta ativo|qual modo|" +
+                "que modo esta|como desativo|como desativar|" +
+                "o que voce sabe fazer|o que voce pode fazer|" +
+                "estao ativos|esta ativo)\\b"
+        ).replace(text, " ")
+        return cleanRemainder(text)
     }
 
     /**
@@ -280,7 +376,7 @@ object CallModes {
             "vídeo\", \"modo leitura\", \"modo tradutor\", \"treinar " +
             "conversa\", \"modo estudo\", \"receita guiada\", \"modo " +
             "companhia\", \"comparar e decidir\" e \"fila de vídeos\"; " +
-            "\"para\" ou \"cancela\" para o controle do celular; " +
+            "\"para!\" (curto, sozinho) para o controle do celular; " +
             "abrir aplicativo pelo nome, tocar, rolar, escrever, " +
             "voltar, início, recentes, notificações, configurações " +
             "rápidas, gaveta de aplicativos, autorrolagem lenta " +
@@ -293,6 +389,150 @@ object CallModes {
             "com o erro. Se me disser o que você quer fazer, eu " +
             "digo qual comando resolve."
     }
+
+    /**
+     * Todos os comandos separados por tipo (v2.9): a aba Comandos
+     * das Configurações mostra esta lista, e ela é a mesma que a
+     * IA conhece. Frase que ele fala -> o que acontece.
+     */
+    fun commandCategories(): List<Pair<String, List<Pair<String, String>>>> =
+        listOf(
+            "Comandos do Android" to listOf(
+                "Abre o WhatsApp" to "Abre o aplicativo pelo nome, direto",
+                "Abre a gaveta de aplicativos" to "Mostra todos os aplicativos",
+                "Toca em Enviar" to "Toca no botão ou item pelo nome",
+                "Segura em cima da foto" to "Toque longo no item",
+                "Rola para baixo" to "Rola a tela (cima, baixo, lados)",
+                "Rola devagarzinho" to "Autorrolagem lenta para ler",
+                "Mais devagar / mais rápido" to "Muda a velocidade da autorrolagem",
+                "Rola até aparecer o preço" to "Rola até achar o texto",
+                "Volta ao topo / vai até o fim" to "Topo ou fim da página",
+                "Arrasta esse item para baixo" to "Arrasta item na tela",
+                "Dá zoom" to "Pinça de dois dedos, aproximar ou afastar",
+                "Escreve oi no campo" to "Digita no campo da tela",
+                "Apaga o texto / seleciona tudo" to "Editar o campo focado",
+                "Copia / cola / corta" to "Área de transferência do campo",
+                "Volta" to "Botão voltar do Android",
+                "Vai para a tela inicial" to "Início do celular",
+                "Abre os recentes" to "Aplicativos recentes",
+                "Troca de aplicativo" to "Alterna para o aplicativo anterior",
+                "Fecha esse aplicativo" to "Fecha pelos recentes (confirma antes)",
+                "Abre as notificações" to "Painel de notificações",
+                "Configurações rápidas" to "Wi-Fi, Bluetooth, brilho e mais",
+                "Lê as notificações" to "Ela lê em voz alta (com acesso liberado)",
+                "Responde a notificação" to "Responde falando (confirma antes)",
+                "Dispensa a notificação" to "Tira a notificação (confirma se for todas)",
+                "Limpa as notificações" to "Limpa todas (confirma antes)",
+                "Tira uma captura da tela" to "A imagem aparece na conversa",
+                "Bloqueia a tela" to "Apaga e bloqueia a tela",
+                "O que está na tela?" to "Ela lê a tela e conta",
+                "Espera carregar" to "Ela aguarda a tela carregar",
+                "Abre esse link" to "Abre o link e depois volta sem se perder",
+                "Volta para a chamada" to "Volta para a tela da chamada no Chat",
+                "Para!" to "Para o controle na hora (comando curto)",
+                "Cancela isso" to "Cancela a ação em andamento"
+            ),
+            "Comandos do YouTube" to listOf(
+                "Pausa / continua o vídeo" to "Pausar e continuar",
+                "Volta dez segundos" to "Dois toques do lado esquerdo",
+                "Avança dez segundos" to "Dois toques do lado direito",
+                "Segura para acelerar" to "Segurar acelera o vídeo",
+                "Vai para o meio do vídeo" to "Arrasta a barrinha do vídeo",
+                "Tela cheia" to "Vídeo em tela cheia",
+                "Miniplayer" to "Vídeo pequeno por cima",
+                "Liga as legendas" to "Legendas do vídeo",
+                "Muda a qualidade" to "Qualidade do vídeo",
+                "Muda a velocidade" to "Velocidade de reprodução",
+                "Aumenta / abaixa o som" to "Volume do vídeo",
+                "Próximo vídeo / anterior" to "Troca de vídeo",
+                "Pesquisa tal vídeo" to "Busca no YouTube",
+                "Abre os Shorts" to "Vídeos curtos",
+                "Abre as inscrições" to "Canais inscritos",
+                "Abre a biblioteca / histórico" to "Vídeos já vistos e salvos",
+                "Salva pra assistir mais tarde" to "Assistir mais tarde",
+                "Salva numa playlist" to "Guardar em lista",
+                "Baixa o vídeo" to "Quando o YouTube permitir baixar",
+                "Dá gostei" to "Só depois do seu sim",
+                "Se inscreve no canal" to "Só depois do seu sim",
+                "Liga o sininho" to "Avisos do canal",
+                "Comenta isso" to "Só depois do seu sim",
+                "Compartilha o vídeo" to "Enviar o link",
+                "Entra na live / sai da live" to "Transmissão ao vivo",
+                "Abre o chat da live" to "Chat ao vivo",
+                "Adiciona à fila" to "Fila de vídeos",
+                "Toca a seguir / repetir / aleatório" to "Ordem da playlist",
+                "Resume o vídeo" to "Resumo do título, descrição e legenda",
+                "Denuncia / não recomenda o canal" to "Opções do vídeo"
+            ),
+            "Modos e chamada" to listOf(
+                "Espere" to "Ela para de falar na hora e aguarda",
+                "Continuar" to "Sai de qualquer modo ou espera",
+                "Fica quieta" to "Ela faz sem falar",
+                "Modo vídeo" to "Quieta no YouTube, comandos curtos",
+                "Modo leitura" to "Rola devagar lendo em voz alta",
+                "Modo tradutor" to "Traduz ao vivo falando",
+                "Treinar conversa" to "Conversa em outro idioma corrigindo de leve",
+                "Modo estudo" to "Prova oral, ela pergunta e corrige",
+                "Receita guiada" to "Passo a passo esperando o próximo",
+                "Modo companhia" to "Conversar, história, perguntas e respostas",
+                "Comparar e decidir" to "Prós e contras, sem decidir por você",
+                "Fila de vídeos" to "Você dita os vídeos um depois do outro",
+                "Quais comandos estão ativos?" to "Ela diz os ativos e como desligar",
+                "Manda isso pro Trevor" to "Monta o e-mail do erro (confirma antes)",
+                "Ei, Chat" to "Chama ela fora do aplicativo (se ligado)",
+                "Explica melhor" to "Ela detalha a resposta"
+            ),
+            "Comandos do aplicativo Chat" to listOf(
+                "Abre a barra lateral" to "Conversas e Configurações",
+                "Fecha a barra lateral" to "Volta para a conversa",
+                "Nova conversa" to "Começa uma conversa nova",
+                "Abre as Configurações" to "Página de Configurações",
+                "Abre os Comandos" to "Esta lista de comandos",
+                "Abre os Provedores" to "Chaves dos provedores",
+                "Abre a Personalização" to "Fontes, temas e aparência",
+                "Abre o Cérebro" to "Memória, instruções e habilidades",
+                "Abre a Voz" to "Escolher a voz dela",
+                "Abre o Controlar o celular" to "Permissões do controle e da bolinha",
+                "Abre os Prompts prontos" to "Prompts guardados",
+                "Abre as Respostas" to "Temperatura e avisos de resposta",
+                "Abre a Busca no histórico" to "Procurar nas conversas",
+                "Abre o Uso de hoje" to "Quanto já usou hoje",
+                "Abre o Backup" to "Backup e restauração",
+                "Abre a Segurança" to "Bloqueio com digital",
+                "Abre os Projetos futuros" to "Ideias guardadas",
+                "Abre a Atualização" to "Atualizar o aplicativo",
+                "Abre os Avisos" to "Todas as explicações num lugar só",
+                "Troca o modelo para tal" to "Muda o modelo da conversa",
+                "Troca o agente para tal" to "Muda o agente da conversa",
+                "Troca o provedor para tal" to "Muda o provedor da conversa",
+                "Liga a busca na internet" to "Pesquisa vale para qualquer modelo",
+                "Desliga a busca na internet" to "Responde sem pesquisar",
+                "Liga o modo temporário" to "Conversa que não salva",
+                "Volta para a conversa" to "Sai da chamada sem desligar",
+                "Volta para a chamada" to "Mostra a tela da chamada de novo",
+                "Encerra a chamada" to "Desliga a chamada de voz",
+                "Volta uma etapa" to "Voltar dentro do aplicativo, sem sair dele"
+            ),
+            "Atalhos e extras" to listOf(
+                "Manda mensagem no WhatsApp" to "Ditada, confirma antes de enviar",
+                "Põe um vídeo / música / notícia" to "Pesquisa, abre e deixa tocando",
+                "Lê esse artigo" to "Autorrolagem lenta lendo",
+                "Liga / desliga o Wi-Fi" to "Confirma antes de desligar",
+                "Liga / desliga o Bluetooth" to "Confirma antes de desligar",
+                "Liga o modo avião" to "Confirma antes",
+                "Aumenta / diminui o brilho" to "Brilho da tela",
+                "Cria um alarme" to "Alarme no relógio do celular",
+                "Me lembra daqui a pouco" to "Lembrete por hora",
+                "Anota uma ideia" to "Guarda a ideia nas suas notas",
+                "Abre a câmera / tira uma foto" to "Câmera do celular",
+                "Abre a galeria / mostra a foto" to "Fotos do celular",
+                "Como chego em tal lugar" to "Mapa com rota",
+                "Compara o preço" to "Sem finalizar compra",
+                "Fecha os aplicativos" to "Confirma antes",
+                "Traduz a tela" to "Lê a tradução em voz alta",
+                "Preenche esse formulário" to "Campo por campo, confere antes de enviar"
+            )
+        )
 
     /** Controles do YouTube Brasil que ela precisa saber (v2.8). */
     fun youtubeInstruction(): String =
@@ -327,7 +567,16 @@ object CallModes {
      */
     fun instruction(): String =
         "\nMODOS E COMANDOS (o aplicativo impõe estes estados; " +
-            "obedeça junto): o comando que o usuário fala AGORA " +
+            "obedeça junto). PRIORIDADE: 1) o pedido de ação que " +
+            "ele fala AGORA vence tudo e é executado; 2) \"para\" " +
+            "de \"para mim/para o YouTube/para assistir\" é só " +
+            "preposição, NUNCA é comando de parar; parar é só o " +
+            "comando curto \"para!\"/\"cancela isso\"; 3) " +
+            "\"espera\" no meio da frase é sequência do pedido, " +
+            "não é o comando \"espere\"; 4) confirmação só para " +
+            "a lista sensível (pagar, comprar, apagar, enviar, " +
+            "comentar, inscrever-se, gostei). O comando que o " +
+            "usuário fala AGORA " +
             "vence qualquer comando anterior. Se ele disser " +
             "\"continuar\", \"prosseguir\" ou \"pode falar\", qualquer " +
             "modo de espera/pausa/quieta acaba na hora e você " +
@@ -339,7 +588,7 @@ object CallModes {
             "define na hora e você obedece na hora. Mesmo no " +
             "YouTube/modo vídeo, se ele pedir para você falar algo, " +
             "fale. Modo quieta: você NÃO fala, mas FAZ as coisas " +
-            "que ele pedir (só \"para/cancela\" para as ações). " +
+            "que ele pedir (só o \"para!\" curto para as ações). " +
             "Você sabe todos os seus comandos: se ele perguntar " +
             "quais comandos tem ou quais estão ativos, responda com " +
             "os ativos e como desativar cada um (o aplicativo te " +

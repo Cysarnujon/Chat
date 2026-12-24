@@ -16,6 +16,7 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -116,6 +117,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Backup
@@ -153,6 +155,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -271,6 +274,8 @@ object PendingIntents {
     var endCall by mutableStateOf(false)
     /** Abrir já na chamada: "Ei, Chat"/assistente padrão (v2.8). */
     var startCall by mutableStateOf(false)
+    /** Mostrar a tela da chamada (toque na bolinha/notificação). */
+    var showCall by mutableStateOf(false)
 }
 
 /**
@@ -288,6 +293,8 @@ class MainActivity : ComponentActivity() {
         const val ACTION_NEW_CHAT = "com.cysarnujon.chat.NEW_CHAT"
         const val ACTION_START_CALL =
             "com.cysarnujon.chat.START_CALL"
+        const val ACTION_SHOW_CALL =
+            "com.cysarnujon.chat.SHOW_CALL"
     }
 
     // Encerrar vindo do botão da janelinha flutuante ou da notificação.
@@ -445,6 +452,8 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
         when {
+            intent.action == ACTION_SHOW_CALL ->
+                PendingIntents.showCall = true
             intent.action == ACTION_START_CALL ||
                 intent.action == Intent.ACTION_ASSIST ||
                 intent.action == "android.intent.action.VOICE_ASSIST" ->
@@ -558,9 +567,13 @@ fun ChatApp() {
     var callUsesLive by remember { mutableStateOf(false) }
     var saveToFolderMsg by remember { mutableStateOf<ChatMessage?>(null) }
     val wavRecorder = remember { WavRecorder() }
-    // Mensagem de voz (v2.0): gravando pelo microfone do composer.
+    // Ditado pelo microfone do composer (v2.9): a fala vira só
+    // palavra escrita na caixa de digitar, sem áudio na conversa.
     var voiceRecording by remember { mutableStateOf(false) }
     var voiceRecordingStartedAt by remember { mutableStateOf(0L) }
+    var dictationTranscribing by remember { mutableStateOf(false) }
+    var dictationUsesDevice by remember { mutableStateOf(false) }
+    var dictationBaseInput by remember { mutableStateOf("") }
     // Voz do Gemini escolhida em Configurações -> Voz (v2.0).
     var geminiVoice by remember { mutableStateOf("Kore") }
     var activePcmPlayer by remember { mutableStateOf<PcmPlayer?>(null) }
@@ -614,6 +627,9 @@ fun ChatApp() {
 
     // Voz
     var callActive by remember { mutableStateOf(false) }
+    // Tela da chamada visível (v2.9): voltar minimiza para a
+    // conversa com a chamada continuando, sem sair do aplicativo.
+    var callScreenVisible by remember { mutableStateOf(false) }
     // Geração da chamada (v2.6): callback/tarefa de chamada antiga
     // não fala nem age na chamada nova.
     var callGeneration by remember { mutableStateOf(0) }
@@ -637,11 +653,15 @@ fun ChatApp() {
     var pendingTrevorEmail by remember {
         mutableStateOf<Pair<String, String>?>(null)
     }
+    var pendingTrevorEmailAt by remember { mutableStateOf(0L) }
     // Última fala dele na chamada (contexto do e-mail/erro).
     var lastCallSpeech by remember { mutableStateOf("") }
     // Trecho da chamada ao vivo já tratado como comando (a
     // transcrição chega em pedaços; não repetir o comando).
     var handledLiveCommand by remember { mutableStateOf("") }
+    // Fala ao vivo assentada (v2.9): detectores só rodam quando a
+    // transcrição para de crescer, nunca em pedaço parcial.
+    var liveCommandJob by remember { mutableStateOf<Job?>(null) }
     LaunchedEffect(Unit) {
         PhoneControl.onStateChange = { active, action ->
             scope.launch {
@@ -1486,99 +1506,109 @@ fun ChatApp() {
         )
     }
 
-    // ---- Mensagem de voz (v2.0, estilo WhatsApp/Telegram) ----
+    // ---- Ditado pelo microfone (v2.9) ----
+    // Pedido dele: "não quero que apareça mais o áudio. Quero que
+    // só converta o que eu falo, vira só palavra." O microfone da
+    // caixa de digitar transcreve e coloca o texto na caixa, para
+    // ele revisar e enviar. Nenhum balão de áudio novo; mensagens
+    // de voz antigas continuam tocando normalmente.
+
+    /** Junta o texto ditado ao que já estava na caixa. */
+    fun appendDictation(text: String) {
+        val clean = text.trim()
+        if (clean.isBlank()) return
+        val base = dictationBaseInput.trimEnd()
+        input = if (base.isBlank()) clean else "$base $clean"
+    }
+
+    // Reserva sem chave Gemini/Groq: reconhecedor do aparelho,
+    // escrevendo na caixa enquanto ele fala.
+    val dictationRecognizer = remember {
+        VoiceRecognizer(
+            context = context,
+            onPartial = { partial ->
+                val base = dictationBaseInput.trimEnd()
+                input = if (base.isBlank()) partial.trim()
+                    else "$base ${partial.trim()}"
+            },
+            onFinal = { spoken ->
+                appendDictation(spoken)
+                voiceRecording = false
+                dictationUsesDevice = false
+            },
+            onErrorPt = { msg ->
+                if (voiceRecording && dictationUsesDevice) {
+                    toast(msg)
+                }
+                voiceRecording = false
+                dictationUsesDevice = false
+            },
+            onListeningChanged = { }
+        )
+    }
+    DisposableEffect(Unit) {
+        onDispose { dictationRecognizer.stop() }
+    }
 
     fun startVoiceRecording() {
         if (sending) {
-            toast("Espere a resposta terminar para gravar.")
+            toast("Espere a resposta terminar para ditar.")
             return
         }
+        if (dictationTranscribing) return
         withMicPermission {
-            wavRecorder.start()
+            dictationBaseInput = input
+            val hasTranscribeKey =
+                !store.getKey("gemini").isNullOrBlank() ||
+                    !store.getKey("groq").isNullOrBlank()
             voiceRecordingStartedAt = System.currentTimeMillis()
             voiceRecording = true
+            if (hasTranscribeKey) {
+                // Grava e transcreve com Gemini/Groq (qualidade e
+                // ditado longo, ele para quando quiser).
+                dictationUsesDevice = false
+                wavRecorder.start()
+            } else {
+                dictationUsesDevice = true
+                dictationRecognizer.start()
+            }
         }
     }
 
     fun cancelVoiceRecording() {
         voiceRecording = false
-        wavRecorder.cancel()
-        toast("Gravação cancelada.")
+        if (dictationUsesDevice) {
+            dictationUsesDevice = false
+            dictationRecognizer.stop()
+            input = dictationBaseInput
+        } else {
+            wavRecorder.cancel()
+        }
+        toast("Ditado cancelado.")
     }
 
     /**
-     * Para a gravação, salva o áudio na conversa (player na tela, igual
-     * WhatsApp/Telegram) e transcreve POR TRÁS, sem mostrar texto nem
-     * "transcrevendo": a transcrição oculta vai para o provedor/modelo
-     * escolhido, seja ele qual for.
+     * Termina o ditado e coloca SÓ o texto na caixa de digitar.
+     * O áudio não é salvo nem aparece na conversa.
      */
     fun sendVoiceMessage() {
         if (!voiceRecording) return
+        if (dictationUsesDevice) {
+            // O reconhecedor entrega o texto final na caixa.
+            dictationRecognizer.finishListening()
+            return
+        }
         voiceRecording = false
-        val quote = pendingQuote
-        pendingQuote = null
-        sendJob = scope.launch {
+        dictationTranscribing = true
+        scope.launch {
             try {
                 val wav = withContext(Dispatchers.IO) { wavRecorder.stopToWav() }
                 // WAV 16 kHz 16-bit mono: 32.000 bytes por segundo.
                 val durationMs = ((wav.size - 44).coerceAtLeast(0) * 1000L) / 32000L
                 if (durationMs < 400) {
-                    toast("Gravação muito curta. Segure a conversa e grave de novo.")
+                    toast("Ditado muito curto. Toque no microfone e fale de novo.")
                     return@launch
                 }
-                val msgId = java.util.UUID.randomUUID().toString()
-                val fileName = "$msgId.wav"
-                withContext(Dispatchers.IO) {
-                    val dir = java.io.File(context.filesDir, "voice_messages")
-                        .apply { mkdirs() }
-                    java.io.File(dir, fileName).writeBytes(wav)
-                }
-                val conv = ensureConversation()
-                val msg = ChatMessage(
-                    id = msgId,
-                    role = "user",
-                    text = "",
-                    quotedText = quote?.second,
-                    quotedAuthor = quote?.first,
-                    audioFileName = fileName,
-                    audioDurationMs = durationMs
-                )
-                conv.messages.add(msg)
-                if (conv.title == "Nova conversa") conv.title = "Mensagem de voz"
-                conv.updatedAt = System.currentTimeMillis()
-                messagesVersion++
-                persistConversations()
-
-                // O áudio já está na conversa; se faltar modelo/chave, ele
-                // não se perde, só a resposta não vem.
-                if (effectiveModel.isBlank()) {
-                    addErrorMessage(
-                        "Escolha um modelo no seletor Modelo para a IA " +
-                            "responder à mensagem de voz."
-                    )
-                    return@launch
-                }
-                if (provider.needsKey && store.getKey(provider.id).isNullOrBlank()) {
-                    addErrorMessage(
-                        "Falta a chave de API do ${provider.name} para a IA " +
-                            "responder. Abra Configurações → Provedores e cole a chave."
-                    )
-                    return@launch
-                }
-                if (provider.extraFieldLabel != null &&
-                    store.getExtra(provider.id).isNullOrBlank()
-                ) {
-                    addErrorMessage(
-                        "Falta preencher \"${provider.extraFieldLabel}\" " +
-                            "em Configurações → Provedores, no cartão do ${provider.name}."
-                    )
-                    return@launch
-                }
-
-                // Pontinhos de "pensando" enquanto entende o áudio, sem
-                // nenhum texto de transcrição na tela.
-                sending = true
-                streamingText = ""
                 val transcript = withContext(Dispatchers.IO) {
                     GeminiApi.transcribeVoiceMessage(
                         geminiKey = store.getKey("gemini"),
@@ -1586,25 +1616,16 @@ fun ChatApp() {
                         wavBytes = wav
                     )
                 }
-                val idx = conv.messages.indexOfFirst { it.id == msgId }
-                if (idx >= 0) {
-                    conv.messages[idx] =
-                        conv.messages[idx].copy(hiddenTranscript = transcript)
-                    messagesVersion++
-                    persistConversations()
-                }
-                generateResponse(conv)
+                appendDictation(transcript)
             } catch (e: kotlinx.coroutines.CancellationException) {
-                sending = false
-                streamingText = ""
                 throw e
             } catch (e: Exception) {
-                sending = false
-                streamingText = ""
-                addErrorMessage(
-                    e.message ?: "Não consegui entender o áudio. " +
-                        "O áudio ficou na conversa; tente gravar de novo."
+                toast(
+                    e.message ?: "Não consegui converter a fala em texto. " +
+                        "Tente ditar de novo."
                 )
+            } finally {
+                dictationTranscribing = false
             }
         }
     }
@@ -1740,6 +1761,7 @@ fun ChatApp() {
     var pendingCommonControl by remember {
         mutableStateOf<List<ChatMessage>?>(null)
     }
+    var pendingCommonControlAt by remember { mutableStateOf(0L) }
 
     fun runCommonControl(spoken: String, resume: List<ChatMessage>? = null) {
         if (effectiveModel.isBlank() || providerRemoved ||
@@ -1817,13 +1839,11 @@ fun ChatApp() {
                 val action = parsed.optJSONObject("acao")
                 if (action == null || action.optString("nome").isBlank()) {
                     finalSpeech = speech.ifBlank { "Pronto." }
-                    // Pergunta de confirmação: guarda o laço para o "sim".
-                    if (speech.contains("confirm", ignoreCase = true) ||
-                        speech.contains("posso", ignoreCase = true)
-                    ) {
-                        history.add(ChatMessage(role = "assistant", text = reply))
-                        pendingCommonControl = history.toList()
-                    }
+                    // v2.9: "posso/confirmo" na fala do modelo NÃO
+                    // arma pendência (era armadilha que engolia o
+                    // próximo pedido). Pendência só quando o
+                    // aplicativo devolve precisa_confirmacao ou
+                    // precisa_permissao, abaixo.
                     break
                 }
                 if (speech.isNotBlank()) callTranscript = speech
@@ -1845,6 +1865,7 @@ fun ChatApp() {
                 )
                 if (result.optBoolean("precisa_confirmacao", false)) {
                     pendingCommonControl = history.toList()
+                    pendingCommonControlAt = System.currentTimeMillis()
                     finalSpeech = speech.ifBlank {
                         "Isso é uma ação sensível. Você confirma?"
                     }
@@ -1856,6 +1877,7 @@ fun ChatApp() {
                         "celular, e siga o passo a passo para ligar. " +
                         "Quer que eu abra a tela de acessibilidade?"
                     pendingCommonControl = history.toList()
+                    pendingCommonControlAt = System.currentTimeMillis()
                     break
                 }
             }
@@ -1876,25 +1898,43 @@ fun ChatApp() {
 
     // ---- Modos/comandos da chamada (v2.8) ----
 
-    /** Fala um aviso do aplicativo na chamada (ao vivo ou comum). */
-    fun announceInCall(text: String, live: Boolean) {
+    /**
+     * Fala um aviso do aplicativo na chamada (ao vivo ou comum).
+     * Com pedido junto (v2.9), o aviso ao vivo vai sem criar turno
+     * novo (turnComplete=false) para não competir com o pedido, e
+     * na comum o onDone encaminha o restante depois do aviso.
+     */
+    fun announceInCall(
+        text: String,
+        live: Boolean,
+        turnComplete: Boolean = true,
+        onDone: (() -> Unit)? = null
+    ) {
         callTranscript = text
         if (live) {
             val sent = liveCall?.sendTextContext(
                 "[Mensagem do aplicativo: diga exatamente isto, " +
-                    "sem acrescentar nada: \"$text\"]"
+                    "sem acrescentar nada: \"$text\"]",
+                turnComplete = turnComplete
             ) == true
             if (!sent) callStatus = text
+            onDone?.invoke()
         } else {
             callStatus = "Falando..."
             speakReply(text) {
-                if (currentCallActive) startListeningInCall()
+                if (onDone != null) onDone()
+                else if (currentCallActive) startListeningInCall()
             }
         }
     }
 
     /** Aplica um modo: estado, silêncio da voz e anúncio com a saída. */
-    fun applyCallMode(mode: CallModes.Mode, live: Boolean) {
+    fun applyCallMode(
+        mode: CallModes.Mode,
+        live: Boolean,
+        announce: Boolean = true,
+        onDone: (() -> Unit)? = null
+    ) {
         CallModes.set(mode)
         callMode = mode
         if (mode == CallModes.Mode.ESPERA) {
@@ -1903,7 +1943,14 @@ fun ChatApp() {
         if (mode.silencesVoice) {
             // Anuncia primeiro (ele precisa ouvir o que ligou e
             // como desligar); o silêncio vale logo em seguida.
-            announceInCall(CallModes.announcement(mode), live)
+            if (announce) {
+                announceInCall(
+                    CallModes.announcement(mode), live,
+                    turnComplete = onDone == null, onDone = onDone
+                )
+            } else {
+                onDone?.invoke()
+            }
             if (live) {
                 scope.launch {
                     kotlinx.coroutines.delay(6000)
@@ -1914,13 +1961,18 @@ fun ChatApp() {
                     }
                 }
             }
-            // Na comum, o anúncio toca até o fim e ela volta a
-            // ouvir quieta (respostas seguintes não são faladas).
             callStatus = "${mode.label} — fale \"continuar\" " +
                 "para desativar"
         } else {
             liveCall?.setVoiceSilenced(false)
-            announceInCall(CallModes.announcement(mode), live)
+            if (announce) {
+                announceInCall(
+                    CallModes.announcement(mode), live,
+                    turnComplete = onDone == null, onDone = onDone
+                )
+            } else {
+                onDone?.invoke()
+            }
             callStatus = mode.label
         }
         if (mode == CallModes.Mode.LEITURA) {
@@ -1940,13 +1992,29 @@ fun ChatApp() {
         }
     }
 
-    /** Sai de qualquer modo/espera na hora (comando atual vence). */
-    fun exitCallMode(live: Boolean) {
+    /**
+     * Sai de qualquer modo/espera na hora (comando atual vence) e
+     * destrava o controle junto (v2.9: "continuar" limpa modo E
+     * trava de parada).
+     */
+    fun exitCallMode(
+        live: Boolean,
+        announce: Boolean = true,
+        onDone: (() -> Unit)? = null
+    ) {
         CallModes.reset()
         callMode = CallModes.Mode.NENHUM
+        PhoneControl.clearStopped()
         liveCall?.setVoiceSilenced(false)
         callStatus = "Ouvindo... pode falar"
-        announceInCall(CallModes.announcement(CallModes.Mode.NENHUM), live)
+        if (announce) {
+            announceInCall(
+                CallModes.announcement(CallModes.Mode.NENHUM), live,
+                turnComplete = onDone == null, onDone = onDone
+            )
+        } else {
+            onDone?.invoke()
+        }
     }
 
     fun commandsCatalogText(): String = CallModes.commandsCatalog(
@@ -1999,19 +2067,25 @@ fun ChatApp() {
     /**
      * Comandos de modo/e-mail/comandos ativos tratados pelo
      * aplicativo, nas duas chamadas. Devolve true se consumiu a
-     * fala (não manda para o modelo responder).
+     * fala. Pedido junto com o modo/saída NÃO é descartado (v2.9):
+     * aplica o modo e encaminha o restante para executar (na
+     * comum, via forward; ao vivo o modelo já ouviu a fala).
      */
-    fun handleModeCommand(spoken: String, live: Boolean): Boolean {
-        val text = CallModes.normalize(spoken)
-        // E-mail para o Trevor aguardando o sim dele.
+    fun handleModeCommand(
+        spoken: String,
+        live: Boolean,
+        forward: (String) -> Unit = {}
+    ): Boolean {
+        // E-mail para o Trevor aguardando o sim dele (com prazo:
+        // pendência velha não engole pedido novo).
         val pendingEmail = pendingTrevorEmail
         if (pendingEmail != null) {
-            pendingTrevorEmail = null
-            val yes = Regex(
-                "\\b(sim|pode|manda|envia|abre|confirmo|isso)\\b"
-            ).containsMatchIn(text) &&
-                !Regex("\\bnao\\b").containsMatchIn(text)
-            if (yes) {
+            if (System.currentTimeMillis() - pendingTrevorEmailAt >
+                120_000L
+            ) {
+                pendingTrevorEmail = null
+            } else if (PhoneControl.isShortConfirm(spoken)) {
+                pendingTrevorEmail = null
                 val opened = TrevorEmail.open(
                     context, pendingEmail.first, pendingEmail.second
                 )
@@ -2028,22 +2102,84 @@ fun ChatApp() {
                     },
                     live
                 )
+                return true
+            } else if (PhoneControl.isShortRefusal(spoken)) {
+                pendingTrevorEmail = null
+                announceInCall("Tudo bem, não abri o e-mail.", live)
+                return true
+            } else if (CallModes.normalize(spoken)
+                    .split(" ").size >= 3
+            ) {
+                // Pedido novo substitui a pendência e executa.
+                pendingTrevorEmail = null
+                callStatus = "E-mail para o Trevor cancelado."
+                return false
             } else {
                 announceInCall(
-                    "Tudo bem, não abri o e-mail.", live
+                    "Posso abrir o e-mail para o Trevor? " +
+                        "Fale sim ou não.",
+                    live
                 )
+                return true
+            }
+        }
+        // Sair do modo/espera: vence qualquer comando anterior,
+        // destrava o controle e executa o pedido que veio junto.
+        if (CallModes.isExitCommand(spoken)) {
+            val remainder = CallModes.remainderAfterExit(spoken)
+            if (remainder.isBlank()) {
+                exitCallMode(live)
+            } else if (live) {
+                exitCallMode(live, announce = false)
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: ele saiu do modo e " +
+                        "fez um pedido novo. Execute o pedido " +
+                        "agora, sem ficar bloqueada no modo " +
+                        "anterior.]",
+                    turnComplete = false
+                )
+            } else {
+                exitCallMode(live, announce = false)
+                forward(remainder)
             }
             return true
         }
-        // Sair do modo/espera: vence qualquer comando anterior.
-        if (CallModes.isExitCommand(spoken)) {
-            exitCallMode(live)
-            return true
+        // Espera + pedido novo de ação/fala: comando atual vence,
+        // sai da espera e executa (v2.9).
+        if (CallModes.current == CallModes.Mode.ESPERA &&
+            (PhoneControl.isControlRequest(spoken) ||
+                CallModes.isExplicitSpeakRequest(spoken)) &&
+            !PhoneControl.isWaitCommand(spoken)
+        ) {
+            CallModes.reset()
+            callMode = CallModes.Mode.NENHUM
+            PhoneControl.clearStopped()
+            liveCall?.setVoiceSilenced(false)
+            return false
         }
-        // Ativar/trocar de modo na hora, sem bloqueio.
+        // Ativar/trocar de modo na hora, sem bloqueio — e sem
+        // descartar o pedido que veio junto.
         val mode = CallModes.detectMode(spoken)
         if (mode != null) {
-            applyCallMode(mode, live)
+            val remainder = CallModes.remainderAfterMode(spoken)
+            when {
+                remainder.isBlank() -> applyCallMode(mode, live)
+                live -> {
+                    applyCallMode(mode, live, announce = false)
+                    liveCall?.sendTextContext(
+                        "[Mensagem do aplicativo: " +
+                            "${mode.label} ativado. Avise " +
+                            "brevemente o que ativou e como " +
+                            "desativar (falar continuar) e " +
+                            "EXECUTE o pedido que ele fez junto, " +
+                            "sem descartar.]",
+                        turnComplete = false
+                    )
+                }
+                else -> applyCallMode(mode, live) {
+                    forward(remainder)
+                }
+            }
             return true
         }
         // Quais comandos tem/estão ativos e como desativar.
@@ -2059,7 +2195,15 @@ fun ChatApp() {
             // Mesmo quieta, ele perguntou: ela responde falando e
             // depois volta ao silêncio do modo.
             liveCall?.setVoiceSilenced(false)
-            announceInCall(catalog, live)
+            val remainder =
+                CallModes.remainderAfterCommandsQuery(spoken)
+            if (remainder.isBlank() || live) {
+                announceInCall(catalog, live)
+            } else {
+                announceInCall(catalog, live, onDone = {
+                    forward(remainder)
+                })
+            }
             if (live && CallModes.voiceSilenced) {
                 val modeNow = CallModes.current
                 scope.launch {
@@ -2077,6 +2221,7 @@ fun ChatApp() {
         if (CallModes.isTrevorEmailRequest(spoken)) {
             val email = buildTrevorEmail(spoken)
             pendingTrevorEmail = email
+            pendingTrevorEmailAt = System.currentTimeMillis()
             val conv = ensureConversation()
             conv.messages.add(
                 ChatMessage(
@@ -2127,7 +2272,10 @@ fun ChatApp() {
         lastCallSpeech = spoken
         // Modos/e-mail/comandos ativos (v2.8): o aplicativo trata
         // na hora; comando atual vence o anterior.
-        if (handleModeCommand(spoken, live = false)) return
+        if (handleModeCommand(spoken, live = false) { rest ->
+                handleCommonCallSpeech(rest)
+            }
+        ) return
         // Comando "espere" (v2.7): para de falar na hora e aguarda
         // quieta, sem mandar o comando para o modelo responder.
         if (PhoneControl.isWaitCommand(spoken)) {
@@ -2156,29 +2304,39 @@ fun ChatApp() {
         }
         val pending = pendingCommonControl
         if (pending != null) {
-            pendingCommonControl = null
-            val normalized = spoken.lowercase()
-            if (Regex("\\b(sim|pode|confirmo|isso|manda|abre)\\b")
-                    .containsMatchIn(normalized) &&
-                !normalized.contains("não") && !normalized.contains("nao")
-            ) {
-                runCommonControl(
-                    spoken,
-                    resume = pending + ChatMessage(
-                        role = "user",
-                        text = "Sim, eu confirmo. Pode executar a ação " +
-                            "que você perguntou, com confirmado=true. " +
-                            "Se for abrir a tela de acessibilidade, use " +
-                            "pedir_permissao."
+            val expired = System.currentTimeMillis() -
+                pendingCommonControlAt > 120_000L
+            when {
+                expired -> pendingCommonControl = null
+                PhoneControl.isShortConfirm(spoken) -> {
+                    pendingCommonControl = null
+                    runCommonControl(
+                        spoken,
+                        resume = pending + ChatMessage(
+                            role = "user",
+                            text = "Sim, eu confirmo. Pode executar " +
+                                "a ação que você perguntou, com " +
+                                "confirmado=true. Se for abrir a " +
+                                "tela de acessibilidade, use " +
+                                "pedir_permissao."
+                        )
                     )
-                )
-                return
+                    return
+                }
+                PhoneControl.isShortRefusal(spoken) -> {
+                    pendingCommonControl = null
+                    callStatus = "Tudo bem, não fiz."
+                    speakReply("Tudo bem, não fiz.") {
+                        if (currentCallActive) startListeningInCall()
+                    }
+                    return
+                }
+                else -> {
+                    // Pedido novo substitui a pendência e executa
+                    // (v2.9: nada de engolir o pedido).
+                    pendingCommonControl = null
+                }
             }
-            callStatus = "Tudo bem, não fiz."
-            speakReply("Tudo bem, não fiz.") {
-                if (currentCallActive) startListeningInCall()
-            }
-            return
         }
         if (PhoneControl.isControlRequest(spoken)) {
             runCommonControl(spoken)
@@ -2314,9 +2472,9 @@ fun ChatApp() {
             "no", "na", "em", "um", "uma", "o", "a", "se", "quando"
         )
         val isCommand = PhoneControl.isWaitCommand(combined) ||
-            Regex("\\b(para|pare|cancela|sim|nao|não)\\b")
-                .containsMatchIn(combined.lowercase()) &&
-                combined.split(Regex("\\s+")).size <= 3
+            PhoneControl.isStopCommand(combined) ||
+            PhoneControl.isShortConfirm(combined) ||
+            PhoneControl.isShortRefusal(combined)
         if (incomplete && !isCommand) {
             pendingSpeech = combined
             callTranscript = combined
@@ -2365,6 +2523,7 @@ fun ChatApp() {
         speakGeneration++
         val gen = ++callGeneration
         callActive = true
+        callScreenVisible = true
         CallState.active = true
         callTranscript = ""
         liveError = null
@@ -2422,52 +2581,108 @@ fun ChatApp() {
                     scope.launch {
                         if (!callActive || gen != callGeneration) return@launch
                         lastCallSpeech = text
-                        // Modos/e-mail/comandos (v2.8), uma vez por
-                        // turno (a transcrição chega em pedaços).
-                        if (handledLiveCommand.isBlank() ||
-                            !text.startsWith(handledLiveCommand)
+                        // Imediato só o comando curto de verdade
+                        // (v2.9): "para!", "espere" e a saída curta
+                        // do modo. Todo o resto espera a fala
+                        // assentar — pedaço parcial tipo "abre o
+                        // YouTube para" nunca dispara detector.
+                        val shortExit = CallModes.isExitCommand(text) &&
+                            CallModes.normalize(text)
+                                .split(" ").size <= 4
+                        if (PhoneControl.isStopCommand(text) ||
+                            PhoneControl.isWaitCommand(text) ||
+                            shortExit
                         ) {
-                            if (handleModeCommand(text, live = true)) {
-                                handledLiveCommand = text
+                            liveCommandJob?.cancel()
+                            liveCommandJob = null
+                            if (handledLiveCommand == text) {
                                 return@launch
                             }
-                        }
-                        // Comando "espere" (v2.7): corta o áudio dela
-                        // na hora no app e ela aguarda quieta.
-                        if (PhoneControl.isWaitCommand(text)) {
-                            PhoneControl.pauseAutoScroll()
-                            liveCall?.silenceModelAudio()
-                            CallModes.set(CallModes.Mode.ESPERA)
-                            callMode = CallModes.Mode.ESPERA
-                            callStatus = "Modo de espera — fale " +
-                                "\"continuar\" para desativar"
-                            liveCall?.sendTextContext(
-                                "[Mensagem do aplicativo: o usuário " +
-                                    "disse espere. Pare de falar e " +
-                                    "aguarde quieta até ele continuar; " +
-                                    "não responda a esta mensagem.]",
-                                turnComplete = false
-                            )
+                            handledLiveCommand = text
+                            if (shortExit &&
+                                handleModeCommand(text, live = true)
+                            ) {
+                                return@launch
+                            }
+                            if (PhoneControl.isWaitCommand(text)) {
+                                PhoneControl.pauseAutoScroll()
+                                liveCall?.silenceModelAudio()
+                                // Silêncio persistente da espera
+                                // (v2.9): não desmuta no próximo
+                                // trecho; só "continuar" libera.
+                                liveCall?.setVoiceSilenced(true)
+                                CallModes.set(CallModes.Mode.ESPERA)
+                                callMode = CallModes.Mode.ESPERA
+                                callStatus = "Modo de espera — fale " +
+                                    "\"continuar\" para desativar"
+                                liveCall?.sendTextContext(
+                                    "[Mensagem do aplicativo: o " +
+                                        "usuário disse espere. Pare " +
+                                        "de falar e aguarde quieta " +
+                                        "até ele continuar; um " +
+                                        "pedido novo dele você " +
+                                        "executa. Não responda a " +
+                                        "esta mensagem.]",
+                                    turnComplete = false
+                                )
+                                return@launch
+                            }
+                            if (PhoneControl.noteUserSpeech(text)) {
+                                liveCall?.sendTextContext(
+                                    "[Mensagem do aplicativo: o " +
+                                        "usuário mandou parar de " +
+                                        "controlar o celular com o " +
+                                        "comando curto de parar. " +
+                                        "Pare agora e confirme " +
+                                        "falando, uma vez só, que " +
+                                        "parou.]"
+                                )
+                            }
                             return@launch
                         }
-                        // Parar/confirmar o controle do celular (v2.5).
-                        if (PhoneControl.noteUserSpeech(text)) {
-                            liveCall?.sendTextContext(
-                                "[Mensagem do aplicativo: o usuário mandou " +
-                                    "parar de controlar o celular. Pare " +
-                                    "agora e confirme falando que parou.]"
-                            )
-                            return@launch
-                        }
-                        // Pedido de controle não é pesquisa na internet.
-                        if (!PhoneControl.isControlRequest(text)) {
-                            maybeLiveSearch(text)
+                        // Fala assentada: trecho novo reagenda.
+                        liveCommandJob?.cancel()
+                        liveCommandJob = scope.launch {
+                            kotlinx.coroutines.delay(1200)
+                            if (!callActive ||
+                                gen != callGeneration
+                            ) return@launch
+                            if (lastCallSpeech != text) return@launch
+                            if (handledLiveCommand == text) {
+                                return@launch
+                            }
+                            handledLiveCommand = text
+                            if (handleModeCommand(
+                                    text, live = true
+                                )
+                            ) {
+                                return@launch
+                            }
+                            // Parar/confirmar/liberar trava: com
+                            // a fala inteira, "para mim" não para
+                            // nada e o pedido executa.
+                            if (PhoneControl.noteUserSpeech(text)) {
+                                liveCall?.sendTextContext(
+                                    "[Mensagem do aplicativo: o " +
+                                        "usuário mandou parar de " +
+                                        "controlar o celular. Pare " +
+                                        "agora e confirme falando, " +
+                                        "uma vez só, que parou.]"
+                                )
+                                return@launch
+                            }
+                            // Pedido de controle não é pesquisa.
+                            if (!PhoneControl.isControlRequest(text)) {
+                                maybeLiveSearch(text)
+                            }
                         }
                     }
                 },
                 onTurnComplete = { _, modelText ->
                     scope.launch {
                         handledLiveCommand = ""
+                        liveCommandJob?.cancel()
+                        liveCommandJob = null
                         if (callActive && gen == callGeneration && modelText.isNotBlank()) {
                             addCitedCallLinks(modelText)
                         }
@@ -2507,6 +2722,9 @@ fun ChatApp() {
         PhoneControl.stop()
         pendingCommonControl = null
         callActive = false
+        callScreenVisible = false
+        liveCommandJob?.cancel()
+        liveCommandJob = null
         CallState.active = false
         liveError = null
         liveSearchJob?.cancel()
@@ -2812,6 +3030,13 @@ fun ChatApp() {
             if (!callActive) withMicPermission { startCall() }
         }
     }
+    // Toque na bolinha/notificação: mostra a tela da chamada.
+    LaunchedEffect(PendingIntents.showCall) {
+        if (PendingIntents.showCall) {
+            PendingIntents.showCall = false
+            if (callActive) callScreenVisible = true
+        }
+    }
     LaunchedEffect(PendingIntents.endCall) {
         if (PendingIntents.endCall) {
             PendingIntents.endCall = false
@@ -2944,9 +3169,286 @@ fun ChatApp() {
         )
     }
 
+    // ---- Navegação do aplicativo (v2.9) ----
+    // Auditoria: não havia BackHandler nenhum — voltar saía do
+    // aplicativo em qualquer tela (chamada, Configurações,
+    // subpáginas). Agora voltar desce uma etapa por vez.
+    fun handleAppBack(): Boolean {
+        return when {
+            locked -> true // tela bloqueada: voltar não desbloqueia
+            voiceRecording -> {
+                cancelVoiceRecording()
+                true
+            }
+            callActive && callScreenVisible -> {
+                // Volta para a conversa, chamada continua.
+                callScreenVisible = false
+                true
+            }
+            settingsOpen -> {
+                when {
+                    sidebarTab == "personalizacao" &&
+                        personalizacaoTab != "menu" ->
+                        personalizacaoTab = "menu"
+                    sidebarTab == "ideias" ->
+                        sidebarTab = "projetos"
+                    sidebarTab != "configuracoes" ->
+                        sidebarTab = "configuracoes"
+                    else -> settingsOpen = false
+                }
+                true
+            }
+            drawerState.isOpen -> {
+                scope.launch { drawerState.close() }
+                true
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Ela controlando o próprio Chat (ferramenta navegar_app):
+     * barra lateral, Configurações e itens, Comandos, trocar
+     * modelo/agente/provedor, conversa/chamada, voltar uma etapa.
+     */
+    fun navigateAppDestino(rawDestino: String): String {
+        val destino = rawDestino.trim()
+        val lower = destino.lowercase()
+        fun openSettings(tab: String, label: String): String {
+            sidebarTab = tab
+            settingsOpen = true
+            callScreenVisible = false
+            scope.launch { drawerState.close() }
+            return "Abri $label no aplicativo Chat. A chamada " +
+                "continua; voltar desce uma etapa sem sair do app."
+        }
+        return when {
+            lower.startsWith("modelo:") -> {
+                val name = destino.substringAfter(":").trim()
+                val model = provider.models.firstOrNull {
+                    it.equals(name, ignoreCase = true) ||
+                        it.contains(name, ignoreCase = true)
+                }
+                if (model == null) {
+                    "Não achei o modelo \"$name\" no provedor " +
+                        "${provider.name}. Modelos: " +
+                        provider.models.joinToString(", ") + "."
+                } else {
+                    modelByProvider =
+                        modelByProvider + (provider.id to model)
+                    scope.launch { store.setModel(provider.id, model) }
+                    "Troquei o modelo para $model."
+                }
+            }
+            lower.startsWith("agente:") -> {
+                val name = destino.substringAfter(":").trim()
+                val found = allAgents().firstOrNull {
+                    it.name.equals(name, ignoreCase = true) ||
+                        it.name.contains(name, ignoreCase = true)
+                }
+                if (found == null) {
+                    "Não achei o agente \"$name\". Agentes: " +
+                        allAgents().joinToString(", ") { it.name } + "."
+                } else {
+                    agentId = found.id
+                    scope.launch { store.setAgent(found.id) }
+                    "Troquei o agente para ${found.name}."
+                }
+            }
+            lower.startsWith("provedor:") -> {
+                val name = destino.substringAfter(":").trim()
+                val found = PROVIDERS.firstOrNull {
+                    it.name.equals(name, ignoreCase = true) ||
+                        it.id.equals(name, ignoreCase = true) ||
+                        it.name.contains(name, ignoreCase = true)
+                }
+                if (found == null) {
+                    "Não achei o provedor \"$name\". Provedores: " +
+                        PROVIDERS.joinToString(", ") { it.name } + "."
+                } else {
+                    providerId = found.id
+                    scope.launch { store.setProvider(found.id) }
+                    "Troquei o provedor para ${found.name}."
+                }
+            }
+            else -> when (CallModes.normalize(destino)
+                .replace(" ", "_")
+            ) {
+                "conversa", "voltar_conversa" -> {
+                    settingsOpen = false
+                    callScreenVisible = false
+                    scope.launch { drawerState.close() }
+                    "Voltei para a conversa. A chamada continua."
+                }
+                "chamada", "voltar_chamada" -> {
+                    settingsOpen = false
+                    scope.launch { drawerState.close() }
+                    if (callActive) {
+                        callScreenVisible = true
+                        "Mostrei a tela da chamada."
+                    } else {
+                        "Não há chamada ativa agora."
+                    }
+                }
+                "encerrar_chamada" -> {
+                    if (callActive) {
+                        endCall()
+                        "Encerrei a chamada."
+                    } else {
+                        "Não há chamada ativa agora."
+                    }
+                }
+                "barra_lateral", "menu", "conversas" -> {
+                    settingsOpen = false
+                    callScreenVisible = false
+                    scope.launch { drawerState.open() }
+                    "Abri a barra lateral com as conversas."
+                }
+                "fechar_barra" -> {
+                    scope.launch { drawerState.close() }
+                    "Fechei a barra lateral."
+                }
+                "nova_conversa" -> {
+                    pendingQuote = null
+                    val conv = Conversation(
+                        temporary = temporaryMode
+                    )
+                    conversations.add(0, conv)
+                    activeConversationId = conv.id
+                    messagesVersion++
+                    settingsOpen = false
+                    callScreenVisible = false
+                    scope.launch { drawerState.close() }
+                    "Comecei uma conversa nova."
+                }
+                "configuracoes" ->
+                    openSettings("configuracoes", "as Configurações")
+                "provedores" ->
+                    openSettings("provedores", "os Provedores")
+                "personalizacao" -> {
+                    personalizacaoTab = "menu"
+                    openSettings("personalizacao", "a Personalização")
+                }
+                "pasta" -> openSettings(
+                    "pasta", "Salvar conversas numa pasta"
+                )
+                "cerebro" -> openSettings("cerebro", "o Cérebro")
+                "voz" -> openSettings("voz", "a Voz")
+                "controle" -> openSettings(
+                    "controle", "o Controlar o celular"
+                )
+                "comandos" -> openSettings("comandos", "os Comandos")
+                "prompts" -> openSettings(
+                    "prompts", "os Prompts prontos"
+                )
+                "respostas" ->
+                    openSettings("respostas", "as Respostas")
+                "busca" -> openSettings(
+                    "busca", "a Busca no histórico"
+                )
+                "uso" -> openSettings("uso", "o Uso de hoje")
+                "backup" -> openSettings(
+                    "backup", "o Backup e restauração"
+                )
+                "seguranca" ->
+                    openSettings("seguranca", "a Segurança")
+                "projetos" -> openSettings(
+                    "projetos", "os Projetos futuros"
+                )
+                "ideias" -> openSettings("ideias", "as Ideias")
+                "atualizacao" ->
+                    openSettings("atualizacao", "a Atualização")
+                "avisos" -> openSettings("avisos", "os Avisos")
+                "fontes", "temas", "letra", "cor", "papel",
+                "balao", "avatares", "espacamento" -> {
+                    personalizacaoTab =
+                        CallModes.normalize(destino).replace(" ", "_")
+                    openSettings(
+                        "personalizacao", "a Personalização"
+                    )
+                }
+                "busca_internet_ligar" -> {
+                    webSearch = true
+                    scope.launch { store.setWebSearch(true) }
+                    "Liguei a busca na internet."
+                }
+                "busca_internet_desligar" -> {
+                    webSearch = false
+                    scope.launch { store.setWebSearch(false) }
+                    "Desliguei a busca na internet."
+                }
+                "temporario_ligar" -> {
+                    if (!temporaryMode) {
+                        temporaryMode = true
+                        val conv = Conversation(temporary = true)
+                        conversations.add(0, conv)
+                        activeConversationId = conv.id
+                        messagesVersion++
+                    }
+                    settingsOpen = false
+                    callScreenVisible = false
+                    "Liguei o modo temporário."
+                }
+                "temporario_desligar" -> {
+                    temporaryMode = false
+                    "Desliguei o modo temporário."
+                }
+                "voltar" -> {
+                    if (handleAppBack()) {
+                        "Voltei uma etapa dentro do aplicativo, " +
+                            "sem sair dele."
+                    } else {
+                        "Já está na conversa, não há etapa " +
+                            "anterior dentro do aplicativo."
+                    }
+                }
+                else -> "Não conheço o destino \"$destino\" no " +
+                    "aplicativo. Destinos: conversa, barra_lateral, " +
+                    "nova_conversa, configuracoes, comandos, " +
+                    "provedores, personalizacao, cerebro, voz, " +
+                    "controle, avisos, atualizacao, chamada, " +
+                    "voltar, modelo:NOME, agente:NOME, " +
+                    "provedor:NOME."
+            }
+        }
+    }
+
+    // A ferramenta navegar_app chama isto da thread de controle;
+    // o estado da tela muda na thread principal.
+    SideEffect {
+        PhoneControl.onAppNavigation = { destino ->
+            var result = ""
+            val latch = java.util.concurrent.CountDownLatch(1)
+            scope.launch {
+                try {
+                    result = navigateAppDestino(destino)
+                } catch (e: Exception) {
+                    result = "Não consegui fazer isso no " +
+                        "aplicativo: ${e.message ?: "erro"}."
+                } finally {
+                    latch.countDown()
+                }
+            }
+            latch.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            result.ifBlank {
+                "Pedi para o aplicativo fazer isso."
+            }
+        }
+    }
+
     val fontFamily = rememberFontFamily(fontId)
 
     ChatTheme(themeName = themeName, fontFamily = fontFamily, accentHex = accentColor) {
+        // Voltar desce uma etapa (v2.9): chamada -> conversa,
+        // subpágina -> Configurações, Configurações -> conversa,
+        // barra lateral fecha. Na conversa, voltar sai normal.
+        BackHandler(
+            enabled = locked || voiceRecording ||
+                (callActive && callScreenVisible) ||
+                settingsOpen || drawerState.isOpen
+        ) {
+            handleAppBack()
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
@@ -3106,7 +3608,11 @@ fun ChatApp() {
                             )
                         }
                         IconButton(onClick = {
-                            withMicPermission { startCall() }
+                            if (callActive) {
+                                callScreenVisible = true
+                            } else {
+                                withMicPermission { startCall() }
+                            }
                         }) {
                             Icon(
                                 Icons.Filled.Phone,
@@ -3320,6 +3826,7 @@ fun ChatApp() {
                         sending = sending,
                         voiceRecording = voiceRecording,
                         voiceRecordingStartedAt = voiceRecordingStartedAt,
+                        dictationTranscribing = dictationTranscribing,
                         onAttach = { attachSheetOpen = true },
                         onMic = { startVoiceRecording() },
                         onCancelVoice = { cancelVoiceRecording() },
@@ -3889,7 +4396,36 @@ fun ChatApp() {
             }
         }
 
-        if (callActive) {
+        if (callActive && !callScreenVisible && !locked) {
+            // Chamada minimizada dentro do app: bolinha para voltar
+            // para a tela da chamada (a chamada continua).
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(end = 16.dp, bottom = 118.dp),
+                contentAlignment = Alignment.BottomEnd
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    shadowElevation = 6.dp,
+                    modifier = Modifier.size(52.dp).clickable {
+                        callScreenVisible = true
+                    }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Filled.Phone,
+                            contentDescription = "Voltar para a chamada",
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        if (callActive && callScreenVisible) {
             CallOverlay(
                 inPip = CallState.inPip,
                 providerName = if (callUsesLive) "Gemini ao vivo" else provider.name,
@@ -3931,6 +4467,7 @@ fun ChatApp() {
                     callStatus = "Ouvindo... pode falar"
                     startListeningInCall(force = true)
                 },
+                onBack = { callScreenVisible = false },
                 onEnd = { endCall() }
             )
         }
@@ -5179,6 +5716,7 @@ private fun Composer(
     sending: Boolean,
     voiceRecording: Boolean = false,
     voiceRecordingStartedAt: Long = 0L,
+    dictationTranscribing: Boolean = false,
     onAttach: () -> Unit,
     onMic: () -> Unit,
     onCancelVoice: () -> Unit = {},
@@ -5203,7 +5741,8 @@ private fun Composer(
                 // Linha de cima: +, campo de texto, microfone e enviar/parar.
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (voiceRecording) {
-                        // Gravando mensagem de voz: cancelar, tempo, enviar.
+                        // Ditando (v2.9): cancelar, tempo, converter
+                        // em texto na caixa (sem áudio na conversa).
                         var nowMs by remember(voiceRecordingStartedAt) {
                             mutableStateOf(System.currentTimeMillis())
                         }
@@ -5232,7 +5771,7 @@ private fun Composer(
                         )
                         Spacer(Modifier.width(9.dp))
                         Text(
-                            "Gravando mensagem de voz  " +
+                            "Ditando  " +
                                 (elapsedSecs / 60) + ":" +
                                 String.format(
                                     java.util.Locale.US, "%02d", elapsedSecs % 60
@@ -5251,8 +5790,8 @@ private fun Composer(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.Filled.ArrowUpward,
-                                    contentDescription = "Enviar mensagem de voz",
+                                    Icons.Filled.Check,
+                                    contentDescription = "Converter em texto",
                                     modifier = Modifier.size(25.dp)
                                 )
                             }
@@ -5275,13 +5814,21 @@ private fun Composer(
                         ),
                         maxLines = 6
                     )
-                    IconButton(onClick = onMic) {
-                        Icon(
-                            Icons.Filled.Mic,
-                            contentDescription = "Gravar mensagem de voz",
-                            modifier = Modifier.size(27.dp),
-                            tint = MaterialTheme.colorScheme.onSurface
+                    if (dictationTranscribing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(24.dp),
+                            strokeWidth = 2.5.dp
                         )
+                        Spacer(Modifier.width(10.dp))
+                    } else {
+                        IconButton(onClick = onMic) {
+                            Icon(
+                                Icons.Filled.Mic,
+                                contentDescription = "Ditar pelo microfone",
+                                modifier = Modifier.size(27.dp),
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                     when {
                         sending -> {
@@ -5510,6 +6057,7 @@ private fun CallOverlay(
     liveError: String? = null,
     onRetryLive: (() -> Unit)? = null,
     onUseCommonCall: (() -> Unit)? = null,
+    onBack: () -> Unit = {},
     onEnd: () -> Unit
 ) {
     Surface(
@@ -5608,6 +6156,20 @@ private fun CallOverlay(
                         .fillMaxWidth()
                         .padding(horizontal = 60.dp)
                 )
+                // Voltar (v2.9): retorna à conversa com a chamada
+                // continuando, sem sair do aplicativo.
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .size(42.dp)
+                ) {
+                    Icon(
+                        Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Voltar para a conversa",
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFFE03131),
@@ -5965,6 +6527,7 @@ private fun SidebarContent(
                         "respostas" -> "Respostas"
                         "voz" -> "Voz"
                         "controle" -> "Controlar o celular"
+                        "comandos" -> "Comandos"
                         "projetos" -> "Projetos futuros"
                         "ideias" -> "Ideias"
                         "seguranca" -> "Segurança"
@@ -6213,6 +6776,10 @@ private fun SidebarContent(
                         ) "Ligado" else "Desligado"
                     ) { onTabChange("controle") }
                     SidebarTab(
+                        label = "Comandos", icon = Icons.Filled.Terminal,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("comandos") }
+                    SidebarTab(
                         label = "Prompts prontos", icon = Icons.Filled.Bolt,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("prompts") }
@@ -6264,6 +6831,10 @@ private fun SidebarContent(
 
                 "controle" -> {
                     PhoneControlSettingsSection()
+                }
+
+                "comandos" -> {
+                    CommandsSection()
                 }
 
                 "projetos" -> {
@@ -6592,6 +7163,126 @@ private fun SidebarContent(
                 ) { onOpenSettings() }
             }
         }
+    }
+}
+
+/**
+ * Aba Comandos (v2.9): todos os comandos separados por tipo —
+ * Android, YouTube, modos/chamada, aplicativo Chat e atalhos —
+ * no padrão das Configurações: linhas limpas sem bloco/cartão,
+ * categoria expansível ao tocar, sem texto sobrando.
+ */
+@Composable
+private fun CommandsSection() {
+    var query by remember { mutableStateOf("") }
+    var expandedCategory by remember {
+        mutableStateOf<String?>("Comandos do Android")
+    }
+    OutlinedTextField(
+        value = query,
+        onValueChange = { query = it },
+        placeholder = { Text("Pesquisar comando") },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(onClick = { query = "" }) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Limpar pesquisa"
+                    )
+                }
+            }
+        },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(999.dp)
+    )
+    Spacer(Modifier.height(8.dp))
+    val normalizedQuery = normalizeForSearch(query.trim())
+    val categories = CallModes.commandCategories()
+        .map { (category, commands) ->
+            category to commands.filter { (phrase, description) ->
+                normalizedQuery.isBlank() ||
+                    normalizeForSearch(phrase)
+                        .contains(normalizedQuery) ||
+                    normalizeForSearch(description)
+                        .contains(normalizedQuery) ||
+                    normalizeForSearch(category)
+                        .contains(normalizedQuery)
+            }
+        }
+        .filter { it.second.isNotEmpty() }
+    if (categories.isEmpty()) {
+        Text(
+            "Nenhum comando encontrado para \"${query.trim()}\".",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp)
+        )
+    }
+    categories.forEach { (category, commands) ->
+        val expanded = normalizedQuery.isNotBlank() ||
+            expandedCategory == category
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable {
+                    expandedCategory =
+                        if (expandedCategory == category) null
+                        else category
+                }
+                .padding(horizontal = 6.dp, vertical = 12.dp)
+        ) {
+            Text(
+                category,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.SemiBold, fontSize = 17.sp
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowUp
+                else Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (expanded) {
+                    "Recolher $category"
+                } else {
+                    "Expandir $category"
+                },
+                modifier = Modifier.size(22.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (expanded) {
+            commands.forEach { (phrase, description) ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 6.dp, end = 6.dp,
+                            top = 5.dp, bottom = 5.dp
+                        )
+                ) {
+                    Text(
+                        "\"$phrase\"",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 15.5.sp
+                        )
+                    )
+                    Text(
+                        description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+        }
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+        )
     }
 }
 
@@ -8281,17 +8972,18 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "novo → Marcar → Desmarcar) e aparece como ==destaque== na nota da pasta."
     )
     Aviso(
-        "Voz e mensagem de voz",
+        "Voz e ditado pelo microfone",
         "Em Configurações → Voz você escolhe a voz do Gemini para ouvir " +
             "as mensagens e para a chamada de voz; sem chave do Gemini, o " +
             "app usa a voz do aparelho. O microfone da caixa de digitar " +
-            "grava uma mensagem de voz: o áudio aparece na conversa com " +
-            "player, igual WhatsApp/Telegram, e a transcrição fica oculta " +
-            "(nunca aparece na tela) só para a IA entender e responder, " +
-            "com qualquer provedor e modelo. Para transcrever, o app usa " +
-            "a chave salva do Gemini ou, sem ela, a da Groq. Os áudios " +
-            "ficam guardados neste aparelho; o arquivo de backup não " +
-            "inclui os áudios das mensagens de voz."
+            "agora é ditado: ele converte o que você fala em palavra " +
+            "escrita na caixa de digitar, para você revisar e enviar — " +
+            "não aparece áudio na conversa. Para transcrever, o app usa " +
+            "a chave salva do Gemini ou a da Groq; sem nenhuma das duas, " +
+            "usa o reconhecimento de voz do aparelho. Mensagens de voz " +
+            "antigas, de antes desta mudança, continuam na conversa " +
+            "tocando normalmente, e o arquivo de backup não inclui os " +
+            "áudios delas."
     )
     Aviso(
         "Projetos futuros",
@@ -8385,7 +9077,7 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "cortar, abrir links e voltar, e \"volta para a " +
             "chamada\". Autorrolagem lenta: peça \"rola " +
             "devagarzinho\", \"mais devagar\", \"mais rápido\", " +
-            "\"para\" ou \"espere\" para pausar, \"rola até " +
+            "\"para!\" ou \"espere\" para pausar, \"rola até " +
             "aparecer\" tal texto, \"volta ao topo\", \"vai até o " +
             "fim\" e \"modo leitura\" (rola devagar lendo em voz " +
             "alta, sem repetir). Tocar na tela também pausa a " +
@@ -8444,8 +9136,8 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "pausa ou o modo na hora: o que você fala agora vale " +
             "mais que qualquer comando anterior, sem bloqueio. " +
             "No modo quieta e no modo vídeo ela não fala, mas " +
-            "continua fazendo as coisas; só \"para\" ou " +
-            "\"cancela\" para as ações. Os modos são por momento: " +
+            "continua fazendo as coisas; só o comando curto " +
+            "\"para!\" para as ações. Os modos são por momento: " +
             "assistindo vídeo ela fica quieta, querendo " +
             "explicação ela fala mais, e mesmo no YouTube, se " +
             "você pedir para ela falar algo, ela fala. O modo " +
@@ -8504,6 +9196,34 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "para nunca duplicar a voz."
     )
     Aviso(
+        "Correção do \"entendido, parei\" (v2.9)",
+        "Ela falava \"entendido, parei\" e não executava porque o " +
+            "\"para\" de \"abre o YouTube para mim\" era entendido " +
+            "como comando de parar. Corrigido: parar é só o comando " +
+            "curto \"para!\" ou \"cancela isso\"; \"para mim\" é " +
+            "só preposição e o pedido executa. Pedido novo sempre " +
+            "destrava, \"continuar\" sai do modo e destrava junto, " +
+            "\"espera\" no meio da frase não consome o pedido, e " +
+            "pedido falado junto com um modo é executado, não " +
+            "descartado."
+    )
+    Aviso(
+        "Voltar sem sair do aplicativo e aba Comandos (v2.9)",
+        "Na chamada tem um botão de voltar: ele retorna para a " +
+            "conversa com a chamada continuando (bolinha na tela para " +
+            "voltar para a chamada), sem desligar e sem sair do " +
+            "aplicativo. O botão voltar do celular agora desce uma " +
+            "etapa por vez em todo o aplicativo: subpágina volta para " +
+            "Configurações, Configurações volta para a conversa e a " +
+            "barra lateral fecha. Em Configurações → Comandos ficam " +
+            "todos os comandos separados por tipo: Android, YouTube, " +
+            "modos e chamada, aplicativo Chat e atalhos. Ela também " +
+            "controla o próprio Chat falando: abrir a barra lateral, " +
+            "Configurações e cada item, Comandos, trocar modelo, " +
+            "agente e provedor, nova conversa e voltar para a " +
+            "conversa ou para a chamada."
+    )
+    Aviso(
         "Controlar o celular por voz",
         "Em Configurações → Controlar o celular você liga a permissão " +
             "de acessibilidade do Android (o passo a passo está lá). " +
@@ -8520,7 +9240,7 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "você pedir falando — fora disso, a tela não é lida. Para " +
             "desligar, Configurações → Controlar o celular → abrir a " +
             "acessibilidade do Android e desligar a chavinha. " +
-            "Segurança: diga \"para\" ou \"cancela\" na chamada e ela " +
+            "Segurança: diga o comando curto \"para!\" na chamada e ela " +
             "para na hora; senha e código ela nunca digita; pagar, " +
             "comprar, apagar e enviar mensagem ou e-mail só depois de " +
             "perguntar e você confirmar falando; se não achar o item " +

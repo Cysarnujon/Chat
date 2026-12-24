@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Assistente padrão "Ei, Chat" (v2.8): segurar o botão/deslizar
+     o canto abre a chamada do Chat, se o usuário escolher o Chat
+     como assistente do Android. -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:recognitionService="com.cysarnujon.chat.voice.ChatRecognitionService"
+    android:sessionService="com.cysarnujon.chat.voice.ChatVoiceInteractionSessionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="true" />

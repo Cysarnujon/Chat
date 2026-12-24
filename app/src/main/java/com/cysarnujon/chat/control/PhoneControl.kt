@@ -16,6 +16,7 @@ import android.provider.Settings
 import android.view.Display
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
+import com.cysarnujon.chat.voice.CallModes
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -81,6 +82,10 @@ object PhoneControl {
     /** Captura de tela salva (v2.7): caminho do PNG p/ a conversa. */
     @Volatile
     var onScreenshot: ((String) -> Unit)? = null
+
+    /** Ideia anotada falando (v2.8): texto p/ aparecer na conversa. */
+    @Volatile
+    var onIdea: ((String) -> Unit)? = null
 
     // Autorrolagem lenta (v2.7): roda em segundo plano enquanto a
     // chamada continua; "para"/"espere"/toque do usuário pausa.
@@ -170,6 +175,16 @@ object PhoneControl {
 
     fun noteUserSpeech(spoken: String): Boolean {
         val text = normalize(spoken)
+        // Comando atual vence anterior (v2.8): um pedido novo ou
+        // "continuar" depois do "para" libera o controle de novo,
+        // sem ficar bloqueado no estado anterior.
+        if (stopped.get() && !stopPattern.containsMatchIn(text) &&
+            (isControlRequest(spoken) ||
+                Regex("\\b(continuar|continua|prosseguir|prossegue)\\b")
+                    .containsMatchIn(text))
+        ) {
+            stopped.set(false)
+        }
         if (isWaitCommand(spoken)) {
             pauseAutoScroll()
         }
@@ -219,7 +234,16 @@ object PhoneControl {
                 "desliga o bluetooth|modo aviao|aumenta o brilho|" +
                 "diminui o brilho|traduz a tela|traduz o que esta na tela|" +
                 "compara o preco|manda mensagem|manda uma mensagem)\\b|" +
-                "\\brola ate (aparecer|achar)\\b"
+                "\\brola ate (aparecer|achar)\\b|" +
+                // v2.8: notificações, YouTube, ideias, lembrete.
+                "\\b(le|ler|mostra) (as )?notificacoes\\b|" +
+                "\\b(responde|dispensa) (a )?notificacao\\b|" +
+                "\\b(assistir mais tarde|salva (o|esse|este) video|" +
+                "pausa o video|continua o video|volta dez segundos|" +
+                "avanca dez segundos|proximo video|tela cheia|" +
+                "resume o video|resumir o video|fila de videos)\\b|" +
+                "\\b(anota (uma )?ideia|guarda (essa|esta) ideia)\\b|" +
+                "\\b(me lembra|lembrete)\\b.*\\b(as|daqui)\\b"
         ).containsMatchIn(text)
     }
 
@@ -538,6 +562,82 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "ler_notificacoes",
+                    "Lê as notificações atuais do celular em voz " +
+                        "alta (número, aplicativo, título e texto). " +
+                        "Precisa do acesso a notificações liberado " +
+                        "em Configurações, Controlar o celular.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "responder_notificacao",
+                    "Responde uma notificação pelo número da lista " +
+                        "de ler_notificacoes. Só depois da " +
+                        "confirmação falada do usuário.",
+                    JSONObject()
+                        .put("numero", numProp("Número da notificação"))
+                        .put("texto", strProp("Texto da resposta"))
+                        .put("confirmado", confirmed),
+                    listOf("numero", "texto")
+                )
+            )
+            .put(
+                tool(
+                    "dispensar_notificacao",
+                    "Dispensa uma notificação pelo número, ou " +
+                        "todas com numero 0 (confirmar antes se " +
+                        "forem todas).",
+                    JSONObject()
+                        .put("numero", numProp("Número, ou 0 para todas"))
+                        .put("confirmado", confirmed),
+                    listOf("numero")
+                )
+            )
+            .put(
+                tool(
+                    "criar_lembrete",
+                    "Cria lembrete por hora: minutos (daqui a X " +
+                        "minutos) ou hora/minuto do relógio. " +
+                        "Lembrete por lugar depende de permissão " +
+                        "de localização; sem ela, ofereça por hora.",
+                    JSONObject()
+                        .put("texto", strProp("Do que lembrar"))
+                        .put("minutos", numProp("Daqui a quantos minutos"))
+                        .put("hora", numProp("Hora (0-23)"))
+                        .put("minuto", numProp("Minuto (0-59)")),
+                    listOf("texto")
+                )
+            )
+            .put(
+                tool(
+                    "anotar_ideia",
+                    "Anota uma ideia falada, guardada nas notas " +
+                        "dele e mostrada na conversa.",
+                    JSONObject()
+                        .put("texto", strProp("Texto da ideia")),
+                    listOf("texto")
+                )
+            )
+            .put(
+                tool(
+                    "mandar_email_trevor",
+                    "Monta e-mail preenchido para o Trevor " +
+                        "(trevor56@muse.ai) com o erro/contexto e " +
+                        "abre no aplicativo de e-mail do usuário. " +
+                        "Só depois da confirmação falada dele; " +
+                        "nunca inclua chave de API nem senha. " +
+                        "Enviar é o toque dele na tela do e-mail.",
+                    JSONObject()
+                        .put("assunto", strProp("Assunto do e-mail"))
+                        .put("texto", strProp("Texto do e-mail"))
+                        .put("confirmado", confirmed),
+                    listOf("texto")
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -611,7 +711,8 @@ object PhoneControl {
             "Formulário: preencha campo por campo com escrever " +
             "(argumento campo), confira os valores com o usuário e " +
             "só envie depois do sim dele. Se algo não for possível " +
-            "numa tela, diga de forma breve e ofereça alternativa."
+            "numa tela, diga de forma breve e ofereça alternativa." +
+            CallModes.instruction()
 
     /** Instrução equivalente para a chamada comum (ações estruturadas). */
     fun commonCallInstruction(): String =
@@ -624,6 +725,9 @@ object PhoneControl {
             "topo_fim|arrastar|pinca|texto_campo|trocar_aplicativo|" +
             "fechar_aplicativo|limpar_notificacoes|captura_tela|" +
             "bloquear_tela|abrir_link|voltar_chamada|atalho|" +
+            "ler_notificacoes|responder_notificacao|" +
+            "dispensar_notificacao|criar_lembrete|anotar_ideia|" +
+            "mandar_email_trevor|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -656,12 +760,18 @@ object PhoneControl {
             "preço sem comprar, fechar aplicativos/limpar " +
             "notificações (confirmar), traduzir a tela lendo em voz " +
             "alta. Formulário campo a campo com escrever {campo}, " +
-            "conferindo antes de enviar. Seja direto e breve, sem " +
+            "conferindo antes de enviar. ler_notificacoes {}; " +
+            "responder_notificacao {numero, texto, confirmado}; " +
+            "dispensar_notificacao {numero, confirmado}; " +
+            "criar_lembrete {texto, minutos} ou {texto, hora, " +
+            "minuto}; anotar_ideia {texto}; mandar_email_trevor " +
+            "{assunto, texto, confirmado} (só após o sim dele). " +
+            "Seja direto e breve, sem " +
             "muitas explicações, salvo ele pedir. Primeiro use ver_tela. Nunca digite " +
             "senha/código. Antes de pagar, comprar, apagar ou enviar " +
             "mensagem/e-mail, responda com acao null perguntando a " +
             "confirmação em \"falar\" e só execute depois do sim dele, " +
-            "com confirmado=true."
+            "com confirmado=true." + CallModes.instruction()
 
     // ---- Execução ----
 
@@ -759,6 +869,93 @@ object PhoneControl {
                 "abrir_link" -> openLink(context, args.optString("url"))
                 "voltar_chamada" -> backToCall(context)
                 "atalho" -> shortcut(context, args)
+                "ler_notificacoes" -> result(
+                    ChatNotificationListener.instance != null,
+                    ChatNotificationListener.summary(context)
+                )
+                "responder_notificacao" -> {
+                    sensitiveGate(
+                        key = "responder notificacao",
+                        description = "responder notificacao",
+                        confirmedArg = args.optBoolean(
+                            "confirmado", false
+                        )
+                    )?.let { return it }
+                    result(
+                        true,
+                        ChatNotificationListener.reply(
+                            context,
+                            args.optInt("numero", 0),
+                            args.optString("texto")
+                        ),
+                        screenSummary()
+                    )
+                }
+                "dispensar_notificacao" -> {
+                    val numero = args.optInt("numero", 0)
+                    if (numero <= 0) {
+                        sensitiveGate(
+                            key = "dispensar todas",
+                            description = "dispensar todas as notificacoes",
+                            confirmedArg = args.optBoolean(
+                                "confirmado", false
+                            )
+                        )?.let { return it }
+                    }
+                    result(
+                        true,
+                        ChatNotificationListener.dismiss(numero),
+                        screenSummary()
+                    )
+                }
+                "criar_lembrete" -> result(
+                    true,
+                    ReminderReceiver.schedule(
+                        context,
+                        args.optString("texto"),
+                        args.optInt("minutos", 0),
+                        args.optInt("hora", -1),
+                        args.optInt("minuto", 0)
+                    )
+                )
+                "anotar_ideia" -> {
+                    val saved = Ideas.append(
+                        context, args.optString("texto")
+                    )
+                    try {
+                        onIdea?.invoke(args.optString("texto").trim())
+                    } catch (_: Exception) {
+                    }
+                    result(true, saved)
+                }
+                "mandar_email_trevor" -> {
+                    sensitiveGate(
+                        key = "enviar email trevor",
+                        description = "enviar e-mail para o Trevor",
+                        confirmedArg = args.optBoolean(
+                            "confirmado", false
+                        )
+                    )?.let { return it }
+                    val opened = TrevorEmail.open(
+                        context,
+                        args.optString("assunto")
+                            .ifBlank { "Relato do aplicativo Chat" },
+                        args.optString("texto")
+                    )
+                    result(
+                        opened,
+                        if (opened) {
+                            "Abri o e-mail preenchido para o Trevor " +
+                                "no aplicativo de e-mail dele. Ele " +
+                                "confere e toca em enviar."
+                        } else {
+                            "Não consegui abrir o aplicativo de " +
+                                "e-mail. Diga para ele abrir o Gmail " +
+                                "e escrever para trevor56@muse.ai."
+                        },
+                        screenSummary()
+                    )
+                }
                 "escrever" -> typeText(args)
                 "acao_global" -> globalAction(args.optString("acao"))
                 "esperar" -> {
@@ -796,6 +993,10 @@ object PhoneControl {
             "autorrolagem" -> "Autorrolagem lenta..."
             "captura_tela" -> "Tirando captura da tela..."
             "atalho" -> "Fazendo o atalho..."
+            "ler_notificacoes" -> "Lendo as notificações..."
+            "criar_lembrete" -> "Criando o lembrete..."
+            "anotar_ideia" -> "Anotando a ideia..."
+            "mandar_email_trevor" -> "Montando o e-mail para o Trevor..."
             "fechar_aplicativo" -> "Fechando aplicativo..."
             "trocar_aplicativo" -> "Trocando de aplicativo..."
             "escrever" -> "Escrevendo na tela..."
@@ -905,7 +1106,10 @@ object PhoneControl {
             "transferir|transferencia|apagar|excluir|deletar|remover|" +
             "enviar|mandar|assinar|confirmar pedido|fazer pedido|" +
             "fechar aplicativo|fechar aplicativos|limpar notificacoes|" +
-            "modo aviao|desligar wifi|desligar bluetooth)\\b"
+            "modo aviao|desligar wifi|desligar bluetooth|" +
+            "comentar|inscrever|inscreva|gostei|nao gostei|" +
+            "responder notificacao|dispensar todas|" +
+            "limpar todas as notificacoes)\\b"
     )
 
     /**

@@ -254,6 +254,10 @@ class GeminiLiveCall(
     // Comando "espere" (v2.7): corta o áudio dela na hora e não
     // retoma sozinha; volta a tocar quando o usuário falar de novo.
     @Volatile private var modelAudioMuted = false
+    // Modo quieta/vídeo/espera (v2.8): silêncio persistente da voz
+    // dela — ela continua agindo (ferramentas), só não fala. Só
+    // sai quando o usuário falar "continuar" (comando atual vence).
+    @Volatile private var voiceSilenced = false
     private val cancelledToolIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private val cleanModel = model.trim().ifBlank { "gemini-4-live" }
@@ -526,7 +530,7 @@ class GeminiLiveCall(
                 // Usuário voltou a falar depois do "espere": libera
                 // o áudio dela para a próxima resposta.
                 val normalizedChunk = chunk.lowercase()
-                if (modelAudioMuted &&
+                if (modelAudioMuted && !voiceSilenced &&
                     !normalizedChunk.contains("espere") &&
                     !normalizedChunk.contains("espera") &&
                     !normalizedChunk.contains("pera")
@@ -549,7 +553,9 @@ class GeminiLiveCall(
             val part = parts.getJSONObject(i)
             val inline = part.optJSONObject("inlineData")
             val data = inline?.optString("data").orEmpty()
-            if (data.isNotBlank() && !modelAudioMuted) {
+            if (data.isNotBlank() && !modelAudioMuted &&
+                !voiceSilenced
+            ) {
                 onStatus("Falando...")
                 player.write(Base64.decode(data, Base64.DEFAULT))
             }
@@ -687,6 +693,17 @@ class GeminiLiveCall(
         modelAudioMuted = true
         player.flush()
         onStatus("Aguardando você continuar...")
+    }
+
+    /** Liga/desliga o silêncio do modo quieta/vídeo/espera (v2.8). */
+    fun setVoiceSilenced(silenced: Boolean) {
+        voiceSilenced = silenced
+        if (silenced) {
+            modelAudioMuted = true
+            player.flush()
+        } else {
+            modelAudioMuted = false
+        }
     }
 
     fun sendTextContext(text: String, turnComplete: Boolean = true): Boolean {

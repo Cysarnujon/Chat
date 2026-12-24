@@ -137,11 +137,15 @@ class CallBubbleService : Service() {
             size,
             type,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = resources.displayMetrics.widthPixels - size - dp(12)
+            // Inteira e nítida dentro da tela (v2.8: antes ficava
+            // cortada/apagada na borda na captura do usuário).
+            alpha = 1f
+            x = resources.displayMetrics.widthPixels - size - dp(10)
             y = dp(140)
         }
         params = layoutParams
@@ -171,6 +175,8 @@ class CallBubbleService : Service() {
     /** Anel discreto: ouvindo/falando/controlando. */
     fun updateRing() {
         val color = when {
+            // Modo quieta/vídeo/espera: anel roxo discreto (v2.8).
+            stateModeSilenced -> "#C084FC"
             stateControlling -> "#FB923C"
             stateSpeaking -> "#38BDF8"
             stateListening -> "#4ADE80"
@@ -299,8 +305,17 @@ class CallBubbleService : Service() {
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > dp(8) || abs(dy) > dp(8)) {
                         moved = true
-                        layoutParams.x = startX + dx
-                        layoutParams.y = startY + dy
+                        val size = dp(BUBBLE_DP)
+                        layoutParams.x = (startX + dx).coerceIn(
+                            dp(4),
+                            resources.displayMetrics.widthPixels -
+                                size - dp(4)
+                        )
+                        layoutParams.y = (startY + dy).coerceIn(
+                            dp(24),
+                            resources.displayMetrics.heightPixels -
+                                size - dp(24)
+                        )
                         try {
                             wm.updateViewLayout(view, layoutParams)
                         } catch (_: Exception) {
@@ -361,7 +376,9 @@ class CallBubbleService : Service() {
     }
 
     companion object {
-        private const val BUBBLE_DP = 60
+        // Quase o tamanho do ícone do aplicativo na tela inicial
+        // (pedido do usuário, v2.8) — não maior que isso.
+        private const val BUBBLE_DP = 52
 
         @Volatile
         private var instance: CallBubbleService? = null
@@ -370,6 +387,7 @@ class CallBubbleService : Service() {
         @Volatile var stateListening = false
         @Volatile var stateSpeaking = false
         @Volatile var stateControlling = false
+        @Volatile var stateModeSilenced = false
 
         /** O usuário liberou exibir sobre outros aplicativos? */
         fun canShow(context: Context): Boolean =
@@ -423,11 +441,13 @@ class CallBubbleService : Service() {
         fun updateState(
             listening: Boolean,
             speaking: Boolean,
-            controlling: Boolean
+            controlling: Boolean,
+            modeSilenced: Boolean = false
         ) {
             stateListening = listening
             stateSpeaking = speaking
             stateControlling = controlling
+            stateModeSilenced = modeSilenced
             instance?.updateRing()
         }
 

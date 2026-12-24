@@ -199,6 +199,7 @@ object CommandToggles {
         "captura_tela", "bloquear_tela", "abrir_link" ->
             "controlar_celular"
         "autorrolagem" -> "autorrolagem"
+        "controlar_midia" -> "controlar_celular"
         "ler_notificacoes", "responder_notificacao",
         "dispensar_notificacao" -> "notificacoes"
         "navegar_app" -> "navegar_app"
@@ -274,6 +275,147 @@ object FailureLog {
         .trim()
         .take(300)
 
+    /**
+     * Motivo curto e humano (v3.1 — captura do usuário: a lista
+     * mostrava texto técnico de exceção/intent e instrução interna
+     * para o modelo, tipo "Veja os itens abaixo, diga ao
+     * usuário..."). Mapeia as falhas reais para uma frase curta em
+     * linguagem normal. Vale na gravação E na leitura, então os
+     * itens antigos dele também ficam legíveis na tela, no
+     * e-mail e na cópia.
+     */
+    fun humanReason(raw: String): String {
+        val text = sanitize(raw)
+        if (text.isBlank()) return "Não conseguiu fazer esse pedido."
+        val lower = text.lowercase()
+        // Comando desligado nas chavinhas: mantém o nome dele.
+        Regex("^(.{2,60}?) está desligado").find(text)?.let {
+            return "${it.groupValues[1].trim()} está desligado " +
+                "nas chavinhas."
+        }
+        if ("desligado" in lower && "comandos ativos" in lower) {
+            return "Comando desligado nas chavinhas."
+        }
+        if ("set_alarm" in lower || "permission denial" in lower ||
+            "atalho alarme" in lower || "relógio recusou" in lower ||
+            "relogio recusou" in lower
+        ) {
+            return "O relógio recusou criar o alarme."
+        }
+        if ("pausar vídeo" in lower || "pausar video" in lower ||
+            "como pausar" in lower
+        ) {
+            return "Não achei como pausar o vídeo."
+        }
+        if ("continuar o vídeo" in lower ||
+            "continuar o video" in lower ||
+            "vídeo para continuar" in lower ||
+            "video para continuar" in lower
+        ) {
+            return "Não achei vídeo para continuar."
+        }
+        if ("não há vídeo tocando" in lower ||
+            "nao ha video tocando" in lower ||
+            "nenhum vídeo tocando" in lower
+        ) {
+            return "Não havia vídeo tocando."
+        }
+        if ("controle do celular ainda não está ligado" in lower ||
+            "sem permissão para controlar" in lower ||
+            "sem permissao para controlar" in lower ||
+            "precisa ligar em configurações" in lower &&
+            "controlar o celular" in lower
+        ) {
+            return "Sem permissão para controlar a tela."
+        }
+        if ("notificações ainda não está liberada" in lower ||
+            "notificacoes ainda nao esta liberada" in lower ||
+            "leitura de notificações não liberada" in lower ||
+            "acesso a notificações" in lower
+        ) {
+            return "Sem permissão para ler as notificações."
+        }
+        if ("pesquisa na internet falhou" in lower ||
+            "não consegui pesquisar" in lower
+        ) {
+            return "A pesquisa na internet falhou."
+        }
+        if ("conectar na voz ao vivo" in lower ||
+            "conectar na chamada ao vivo" in lower
+        ) {
+            return "Não consegui conectar na chamada ao vivo."
+        }
+        if ("limite de" in lower && "passos" in lower) {
+            return "Parei no limite de passos da tarefa."
+        }
+        if ("lista está vazia" in lower ||
+            "lista esta vazia" in lower
+        ) {
+            return "A lista do Não consegui estava vazia."
+        }
+        // "Não achei X na tela. <instrução interna>" -> só a 1ª parte.
+        Regex(
+            "(?i)não achei (?:o |a )?\"?([^\".]{2,60}?)\"? na tela"
+        ).find(text)?.let {
+            val what = it.groupValues[1].trim()
+            return "Não achei \"$what\" na tela."
+        }
+        Regex(
+            "(?i)não achei aplicativo chamado \"([^\"]{1,40})\""
+        ).find(text)?.let {
+            return "Não achei o aplicativo \"${it.groupValues[1]}\" " +
+                "neste celular."
+        }
+        // Genérico: corta instrução interna e lixo técnico, fica
+        // com a primeira frase curta.
+        var clean = text
+        for (marker in listOf(
+            "Veja os itens", "Diga ao usuário", "diga ao usuário",
+            "Explique ao usuário", "Explique falando", "Explique:",
+            "Ofereça", "Pergunte", "Conte ao usuário",
+            "Conte falando", "sem tocar aleatório",
+            "não insista", "NÃO execute", "Não execute mais",
+            "Mensagem do aplicativo"
+        )) {
+            val idx = clean.indexOf(marker)
+            if (idx > 0) clean = clean.substring(0, idx)
+        }
+        clean = clean
+            .replace(Regex("(?i)intent\\s*\\{[^}]*\\}"), "")
+            .replace(Regex("(?i)processrecord\\{[^}]*\\}"), "")
+            .replace(
+                Regex("\\b[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*){2,}\\b"),
+                ""
+            )
+            .replace(Regex("(?i)\\b(pid|uid)\\s*=\\s*\\d+"), "")
+            .replace(
+                Regex(
+                    "(?i)\\b(permission denial|securityexception|" +
+                        "activitynotfoundexception|exception|erro:)\\b"
+                ),
+                ""
+            )
+            .replace(Regex("\\s+"), " ")
+            .trim(' ', '.', ':', '-', '(', ')')
+        // Primeira frase, curta.
+        val firstSentence = clean
+            .split(Regex("(?<=[.!?])\\s+"))
+            .firstOrNull().orEmpty().trim()
+        val short = firstSentence.ifBlank { clean }.take(120).trim()
+        if (short.length < 8 ||
+            short.count { it.isLetter() } < short.length / 2
+        ) {
+            return "Não conseguiu fazer esse pedido."
+        }
+        return if (short.endsWith(".") || short.endsWith("!") ||
+            short.endsWith("?")
+        ) {
+            short
+        } else {
+            "$short."
+        }
+    }
+
     fun items(context: Context): List<Item> {
         val raw = context
             .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -286,7 +428,9 @@ object FailureLog {
                     id = o.optLong("id"),
                     at = o.optLong("at"),
                     request = o.optString("request"),
-                    reason = o.optString("reason")
+                    // v3.1: item antigo também aparece com motivo
+                    // curto e humano, sem texto técnico.
+                    reason = humanReason(o.optString("reason"))
                 )
             }.sortedByDescending { it.at }
         } catch (_: Exception) {
@@ -316,8 +460,7 @@ object FailureLog {
     fun record(context: Context, request: String, reason: String) {
         val cleanRequest = sanitize(request)
             .ifBlank { "(pedido na chamada)" }
-        val cleanReason = sanitize(reason)
-            .ifBlank { "Não conseguiu fazer." }
+        val cleanReason = humanReason(reason)
         val now = System.currentTimeMillis()
         val current = items(context)
         val duplicate = current.any {
@@ -340,6 +483,14 @@ object FailureLog {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().remove(KEY).apply()
     }
+
+    /**
+     * Texto completo da lista para copiar e colar (v3.1 — pedido
+     * dele: botão que copia todos os textos para colar no corpo
+     * do e-mail). Mesmo texto curto do e-mail.
+     */
+    fun copyText(context: Context, appVersion: String): String =
+        emailBody(context, appVersion)
 
     /** Texto da lista para o e-mail ao Trevor. */
     fun emailBody(context: Context, appVersion: String): String {

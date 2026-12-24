@@ -410,7 +410,10 @@ object CallModes {
             "bloquear a tela, atalhos (alarme, lembrete, anotação, " +
             "câmera, galeria, mapa, Wi-Fi, Bluetooth, brilho), ler " +
             "notificações, anotar ideia, criar lembrete, resumir " +
-            "vídeo, salvar em Assistir mais tarde e \"manda isso " +
+            "vídeo, pausar e continuar o vídeo (\"pausa\", " +
+            "\"continua o vídeo\"), salvar em Assistir mais " +
+            "tarde, \"manda a lista pro Trevor\" (abre o " +
+            "e-mail com a lista do Não consegui) e \"manda isso " +
             "pro Trevor\" para ela montar um e-mail para o Trevor " +
             "com o erro. Se me disser o que você quer fazer, eu " +
             "digo qual comando resolve."
@@ -462,7 +465,7 @@ object CallModes {
                 "Cancela isso" to "Cancela a ação em andamento"
             ),
             "Comandos do YouTube" to listOf(
-                "Pausa / continua o vídeo" to "Pausar e continuar",
+                "Pausa / continua o vídeo" to "Pelo comando de mídia, sem procurar botão na tela",
                 "Volta dez segundos" to "Dois toques do lado esquerdo",
                 "Avança dez segundos" to "Dois toques do lado direito",
                 "Segura para acelerar" to "Segurar acelera o vídeo",
@@ -520,6 +523,8 @@ object CallModes {
                 "Abre os Comandos" to "Esta lista de comandos",
                 "Abre os Comandos ativos" to "Chavinhas de liga e desliga dos comandos",
                 "Abre o Não consegui" to "Registro do que ela não conseguiu fazer",
+                "Manda a lista pro Trevor" to "Abre o e-mail preenchido com a lista (você confirma o envio)",
+                "Copia a lista do Não consegui" to "Copia todos os textos para colar no e-mail",
                 "Abre os Provedores" to "Chaves dos provedores",
                 "Abre a Personalização" to "Fontes, temas e aparência",
                 "Abre o Cérebro" to "Memória, instruções e habilidades",
@@ -582,7 +587,11 @@ object CallModes {
             "tiver, denunciar e não recomendar o canal. Ao vivo e " +
             "fila — entrar/sair da live, chat ao vivo, adicionar à " +
             "fila, tocar a seguir, repetir e aleatório nas " +
-            "playlists. Comandos curtos do modo vídeo: \"pausa\", " +
+            "playlists. Pausar/continuar o vídeo é SEMPRE pela " +
+            "ferramenta controlar_midia (comando de mídia do " +
+            "Android), nunca procurando um botão escrito " +
+            "\"Pausar vídeo\" na tela. " +
+            "Comandos curtos do modo vídeo: \"pausa\", " +
             "\"continua o vídeo\", \"volta dez segundos\", \"avança " +
             "dez segundos\", \"salva pra assistir mais tarde\", " +
             "\"próximo\", \"tela cheia\", \"legendas\". Comentar, " +
@@ -637,8 +646,12 @@ object CallModes {
             "estiver desligado você não executa — diga curto que " +
             "está desligado e como ligar. Em Configurações, em " +
             "\"Não consegui\", fica o registro do que você não " +
-            "conseguiu fazer, com botão para mandar a lista para " +
-            "o Trevor. " +
+            "conseguiu fazer, com motivo curto; se ele falar " +
+            "\"manda a lista pro Trevor\", o aplicativo abre a " +
+            "página e o e-mail preenchido para ele confirmar o " +
+            "envio (ou use navegar_app com destino " +
+            "mandar_lista_trevor); \"copia a lista\" copia " +
+            "todos os textos para colar no e-mail. " +
             "Possibilidades que ele pode pedir (todas aprovadas " +
             "por ele): modo vídeo no YouTube com comandos curtos; " +
             "resumir o vídeo pelo título/descrição/legenda; fila " +

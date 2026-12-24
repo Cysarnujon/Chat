@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.IntentFilter
 import android.graphics.drawable.Icon
@@ -2123,6 +2124,121 @@ fun ChatApp() {
         return subject to body
     }
 
+    fun appVersionName(): String = try {
+        context.packageManager
+            .getPackageInfo(context.packageName, 0).versionName ?: "?"
+    } catch (_: Exception) {
+        "?"
+    }
+
+    /**
+     * Mandar a lista do "Não consegui" pro Trevor (v3.1 — relato
+     * dele: ela não conseguiu tocar no botão "Mandar pro
+     * Trevor"). Abre a página e o e-mail preenchido para ELE
+     * confirmar o envio; nunca envia escondido. Devolve a frase
+     * do que aconteceu (sucesso ou o motivo curto).
+     */
+    fun sendFailureListToTrevor(): String {
+        sidebarTab = "nao_consegui"
+        settingsOpen = true
+        callScreenVisible = false
+        if (!toggleOn("email_trevor")) {
+            return CommandToggles.disabledSpeech(
+                CommandToggles.toggle("email_trevor")!!
+            )
+        }
+        if (FailureLog.items(context).isEmpty()) {
+            return "A lista está vazia, nada para mandar."
+        }
+        val version = appVersionName()
+        val opened = TrevorEmail.open(
+            context,
+            "Coisas que ela não conseguiu fazer (Chat v$version)",
+            FailureLog.emailBody(context, version)
+        )
+        return if (opened) {
+            "Abri o Não consegui e o e-mail preenchido para o " +
+                "Trevor com a lista. Confira e toque em enviar."
+        } else {
+            "Não consegui abrir o aplicativo de e-mail. Abra o " +
+                "Gmail e escreva para trevor56@muse.ai, ou use " +
+                "o botão de copiar todos os textos."
+        }
+    }
+
+    /** Copia a lista inteira do Não consegui (v3.1). */
+    fun copyFailureList(): String {
+        if (FailureLog.items(context).isEmpty()) {
+            return "A lista está vazia, nada para copiar."
+        }
+        val clipboard = context.getSystemService(
+            android.content.ClipboardManager::class.java
+        ) ?: return "Não consegui copiar agora."
+        clipboard.setPrimaryClip(
+            ClipData.newPlainText(
+                "Não consegui",
+                FailureLog.copyText(context, appVersionName())
+            )
+        )
+        return "Copiei todos os textos da lista. Agora é só " +
+            "colar no corpo do e-mail."
+    }
+
+    /** Ele pediu para mandar a LISTA do Não consegui pro Trevor? */
+    fun isFailureListSendRequest(spoken: String): Boolean {
+        val text = CallModes.normalize(spoken)
+        return Regex(
+            "\\b(manda|mandar|envia|enviar|toca|tocar|aperta|" +
+                "clica)\\b.{0,40}\\b(lista|nao consegui|mandar " +
+                "pro trevor)\\b.{0,30}\\btrevor\\b|" +
+                "\\btoca (em |no |na )?mandar pro trevor\\b|" +
+                "\\bmanda (a lista|isso) (pro|para o) trevor\\b" +
+                ".{0,20}\\b(lista|nao consegui)\\b"
+        ).containsMatchIn(text) ||
+            text in setOf(
+                "manda a lista pro trevor",
+                "manda a lista para o trevor",
+                "toca em mandar pro trevor",
+                "toca no mandar pro trevor"
+            )
+    }
+
+    /** Ele pediu para copiar os textos da lista do Não consegui? */
+    fun isFailureListCopyRequest(spoken: String): Boolean {
+        val text = CallModes.normalize(spoken)
+        return Regex(
+            "\\bcopia(r)?\\b.{0,30}\\b(lista|textos|nao " +
+                "consegui)\\b"
+        ).containsMatchIn(text)
+    }
+
+    /**
+     * Comando curto de vídeo (v3.1): "pausa", "pausa o vídeo",
+     * "continua o vídeo", "play". Devolve pausar/continuar ou
+     * null. "Continua" sozinho continua sendo sair do modo —
+     * só vira mídia no modo vídeo ou falando do vídeo.
+     */
+    fun mediaActionFor(spoken: String): String? {
+        val text = CallModes.normalize(spoken)
+            .removeSuffix(" por favor").trim()
+        return when {
+            text in setOf(
+                "pausa", "pausar", "pause", "pausa o video",
+                "pausa esse video", "pausa ai o video",
+                "para o video"
+            ) -> "pausar"
+            text in setOf(
+                "continua o video", "continuar o video",
+                "continua esse video", "play", "da play",
+                "retoma o video", "volta o video"
+            ) -> "continuar"
+            text == "continua" &&
+                CallModes.current == CallModes.Mode.VIDEO ->
+                "continuar"
+            else -> null
+        }
+    }
+
     /**
      * Comandos de modo/e-mail/comandos ativos tratados pelo
      * aplicativo, nas duas chamadas. Devolve true se consumiu a
@@ -2181,6 +2297,58 @@ fun ChatApp() {
                 )
                 return true
             }
+        }
+        // Mandar a lista do Não consegui pro Trevor (v3.1):
+        // abre a página e o e-mail preenchido para ele confirmar
+        // o envio — sem pedir um segundo sim para abrir, e sem
+        // enviar escondido. Antes do e-mail genérico pro Trevor.
+        if (isFailureListSendRequest(spoken)) {
+            val msg = sendFailureListToTrevor()
+            if (!msg.startsWith("Abri")) {
+                FailureLog.record(context, spoken, msg)
+            }
+            callStatus = msg
+            announceInCall(msg, live)
+            return true
+        }
+        if (isFailureListCopyRequest(spoken)) {
+            val msg = copyFailureList()
+            callStatus = msg
+            announceInCall(msg, live)
+            return true
+        }
+        // Pausar/continuar o vídeo (v3.1): executa direto pelo
+        // comando de mídia, sem procurar botão na tela. No modo
+        // vídeo/quieta ela faz sem falar; só avisa se falhar
+        // fora do silêncio.
+        val mediaAction = mediaActionFor(spoken)
+        if (mediaAction != null) {
+            if (!toggleOn("controlar_celular")) {
+                announceDisabled("controlar_celular", spoken, live)
+                return true
+            }
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context, "controlar_midia",
+                        JSONObject().put("acao", mediaAction)
+                    )
+                }
+                PhoneControl.finishTask()
+                if (!currentCallActive) return@launch
+                val msg = result.optString("mensagem").ifBlank {
+                    if (mediaAction == "pausar") {
+                        "Pausei o vídeo."
+                    } else {
+                        "Continuei o vídeo."
+                    }
+                }
+                callStatus = msg
+                if (!CallModes.voiceSilenced) {
+                    announceInCall(msg, live)
+                }
+            }
+            return true
         }
         // Sair do modo/espera: vence qualquer comando anterior,
         // destrava o controle e executa o pedido que veio junto.
@@ -3528,6 +3696,17 @@ fun ChatApp() {
                 "nao_consegui" -> openSettings(
                     "nao_consegui", "o Não consegui"
                 )
+                // v3.1: ela toca em "Mandar pro Trevor" de
+                // verdade — abre a página e o e-mail preenchido
+                // para ele confirmar o envio.
+                "mandar_lista_trevor", "mandar_pro_trevor" ->
+                    sendFailureListToTrevor()
+                "copiar_lista_nao_consegui", "copiar_lista" -> {
+                    sidebarTab = "nao_consegui"
+                    settingsOpen = true
+                    callScreenVisible = false
+                    copyFailureList()
+                }
                 "prompts" -> openSettings(
                     "prompts", "os Prompts prontos"
                 )
@@ -3596,6 +3775,8 @@ fun ChatApp() {
                     "aplicativo. Destinos: conversa, barra_lateral, " +
                     "nova_conversa, configuracoes, comandos, " +
                     "comandos_ativos, nao_consegui, " +
+                    "mandar_lista_trevor, " +
+                    "copiar_lista_nao_consegui, " +
                     "provedores, personalizacao, cerebro, voz, " +
                     "controle, avisos, atualizacao, chamada, " +
                     "voltar, modelo:NOME, agente:NOME, " +
@@ -7743,6 +7924,42 @@ private fun FailureLogSection() {
             Text("Mandar pro Trevor")
         }
         Spacer(Modifier.height(10.dp))
+        // Copiar todos os textos (v3.1): lista inteira para a
+        // área de transferência, para colar no corpo do e-mail.
+        OutlinedButton(
+            onClick = {
+                if (items.isEmpty()) {
+                    status = "A lista está vazia, nada para copiar."
+                } else {
+                    val version = try {
+                        context.packageManager.getPackageInfo(
+                            context.packageName, 0
+                        ).versionName ?: "?"
+                    } catch (_: Exception) {
+                        "?"
+                    }
+                    val clipboard = context.getSystemService(
+                        android.content.ClipboardManager::class.java
+                    )
+                    if (clipboard == null) {
+                        status = "Não consegui copiar agora."
+                    } else {
+                        clipboard.setPrimaryClip(
+                            ClipData.newPlainText(
+                                "Não consegui",
+                                FailureLog.copyText(context, version)
+                            )
+                        )
+                        status = "Copiei todos os textos. " +
+                            "Agora é só colar no corpo do e-mail."
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text("Copiar todos os textos")
+        }
+        Spacer(Modifier.height(10.dp))
         OutlinedButton(
             onClick = { confirmClear = true },
             modifier = Modifier.fillMaxWidth().height(46.dp)
@@ -9757,6 +9974,25 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "aplicativo de e-mail para você conferir e enviar — " +
             "sem envio escondido. O Trevor não vê essa lista " +
             "sozinho: ela só chega nele se você mandar."
+    )
+    Aviso(
+        "Alarme, pausar vídeo e lista do Não consegui (v3.1)",
+        "Criar alarme falando agora cria direto no relógio do " +
+            "celular (a permissão que faltava foi declarada); se " +
+            "o relógio recusar, ela cria um lembrete do Chat na " +
+            "mesma hora, abre a tela de alarmes e avisa que o " +
+            "alarme do relógio não foi criado. \"Pausa\" e " +
+            "\"continua o vídeo\" pausam e retomam pelo comando " +
+            "de mídia do Android, sem procurar botão escrito na " +
+            "tela; sem nada tocando, ela diz que não há vídeo " +
+            "tocando. No Não consegui, o motivo agora é curto e " +
+            "em linguagem normal (também nos registros antigos), " +
+            "sem texto técnico. Falando \"manda a lista pro " +
+            "Trevor\", ela abre o Não consegui e o e-mail " +
+            "preenchido para você confirmar o envio — nunca " +
+            "envia escondido. E o botão \"Copiar todos os " +
+            "textos\" copia a lista inteira para colar no corpo " +
+            "do e-mail."
     )
     Aviso(
         "Autorrolagem sem ler (v3.0)",

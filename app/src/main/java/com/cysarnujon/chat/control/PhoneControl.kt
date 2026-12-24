@@ -2,11 +2,15 @@ package com.cysarnujon.chat.control
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
+import android.media.AudioManager
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -14,6 +18,7 @@ import android.provider.AlarmClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.view.Display
+import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import com.cysarnujon.chat.voice.CallModes
@@ -698,6 +703,23 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "controlar_midia",
+                    "Pausa ou continua o vídeo/música que está " +
+                        "tocando (YouTube e outros), pelo comando " +
+                        "de mídia do Android — NUNCA procure um " +
+                        "botão escrito \"Pausar vídeo\" na tela " +
+                        "para isso. acao: pausar, continuar ou " +
+                        "alternar. Use para \"pausa\", \"pausa o " +
+                        "vídeo\", \"continua o vídeo\" e \"play\".",
+                    JSONObject().put(
+                        "acao",
+                        strProp("pausar, continuar ou alternar")
+                    ),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
                     "atalho",
                     "Atalho pronto: alarme (hora/minuto/texto), " +
                         "lembrete, anotacao (texto), camera, galeria, " +
@@ -800,6 +822,10 @@ object PhoneControl {
                         "e cada item dela (provedores, personalização, " +
                         "pasta, cérebro, voz, controle, comandos, " +
                         "comandos_ativos, nao_consegui, " +
+                        "mandar_lista_trevor (abre o Não consegui " +
+                        "e toca em Mandar pro Trevor, abrindo o " +
+                        "e-mail preenchido para ele confirmar), " +
+                        "copiar_lista_nao_consegui, " +
                         "prompts, respostas, busca, uso, backup, " +
                         "segurança, projetos, ideias, atualização, " +
                         "avisos), fontes/temas/letra/cor/papel/balão/" +
@@ -819,6 +845,8 @@ object PhoneControl {
                                 "provedores|personalizacao|pasta|" +
                                 "cerebro|voz|controle|comandos|" +
                                 "comandos_ativos|nao_consegui|" +
+                                "mandar_lista_trevor|" +
+                                "copiar_lista_nao_consegui|" +
                                 "prompts|respostas|busca|uso|backup|" +
                                 "seguranca|projetos|ideias|" +
                                 "atualizacao|avisos|fontes|temas|" +
@@ -868,7 +896,10 @@ object PhoneControl {
             "voltar/início), dentro de outros aplicativos também, usando " +
             "as ferramentas ver_tela, abrir_aplicativo, abrir_gaveta, " +
             "tocar, tocar_longo, deslizar, escrever, acao_global, " +
-            "esperar, navegar_app e pedir_permissao. PRIORIDADE: o " +
+            "esperar, controlar_midia (pausar/continuar o vídeo " +
+            "pelo comando de mídia, nunca procurando botão " +
+            "\"Pausar vídeo\" na tela), navegar_app e " +
+            "pedir_permissao. PRIORIDADE: o " +
             "pedido de ação que ele fala agora vence tudo e você " +
             "EXECUTA; o \"para\" de \"para mim/para o YouTube/" +
             "para assistir mais tarde\" é preposição, nunca é " +
@@ -923,7 +954,10 @@ object PhoneControl {
             "(zoom), texto_campo (apagar/selecionar/copiar/colar), " +
             "trocar_aplicativo, fechar_aplicativo, " +
             "limpar_notificacoes, captura_tela, bloquear_tela, " +
-            "abrir_link, voltar_chamada e atalho. \"Modo leitura\" = " +
+            "abrir_link, voltar_chamada, controlar_midia (pausar/" +
+            "continuar o vídeo pelo comando de mídia do " +
+            "Android, sem procurar botão \"Pausar vídeo\") e " +
+            "atalho. \"Modo leitura\" = " +
             "autorrolagem lenta com ler=true; \"autorrolagem pra " +
             "baixo\", \"rola devagar sem ler\" e \"só rola\" = " +
             "autorrolagem com ler=false, sem modo leitura. " +
@@ -959,6 +993,7 @@ object PhoneControl {
             "topo_fim|arrastar|pinca|texto_campo|trocar_aplicativo|" +
             "fechar_aplicativo|limpar_notificacoes|captura_tela|" +
             "bloquear_tela|abrir_link|voltar_chamada|atalho|" +
+            "controlar_midia|" +
             "ler_notificacoes|responder_notificacao|" +
             "dispensar_notificacao|criar_lembrete|anotar_ideia|" +
             "mandar_email_trevor|navegar_app|" +
@@ -986,7 +1021,10 @@ object PhoneControl {
             "trocar_aplicativo {}; fechar_aplicativo {nome, " +
             "confirmado}; limpar_notificacoes {confirmado}; " +
             "captura_tela {}; bloquear_tela {}; abrir_link {url}; " +
-            "voltar_chamada {}; atalho {nome: alarme|lembrete|" +
+            "voltar_chamada {}; controlar_midia {acao: pausar|" +
+            "continuar|alternar} pausa/continua o vídeo pelo " +
+            "comando de mídia, nunca procurando botão " +
+            "\"Pausar vídeo\"; atalho {nome: alarme|lembrete|" +
             "anotacao|camera|galeria|mapa|wifi|bluetooth|" +
             "modo_aviao|brilho|configuracoes, texto, hora, minuto, " +
             "confirmado}. Atalhos: WhatsApp ditando (confirmar " +
@@ -1008,6 +1046,9 @@ object PhoneControl {
             "nova_conversa, configuracoes, provedores, " +
             "personalizacao, pasta, cerebro, voz, controle, " +
             "comandos, comandos_ativos, nao_consegui, " +
+            "mandar_lista_trevor (abre o Não consegui e o " +
+            "e-mail preenchido com a lista para ele confirmar " +
+            "o envio), copiar_lista_nao_consegui, " +
             "prompts, respostas, busca, uso, backup, " +
             "seguranca, projetos, ideias, atualizacao, avisos, " +
             "fontes, temas, letra, cor, papel, balao, avatares, " +
@@ -1165,6 +1206,9 @@ object PhoneControl {
                 "navegar_app" -> navigateApp(
                     context, args.optString("destino")
                 )
+                "controlar_midia" -> mediaControl(
+                    context, args.optString("acao")
+                )
                 "atalho" -> shortcut(context, args)
                 "ler_notificacoes" -> result(
                     ChatNotificationListener.instance != null,
@@ -1314,6 +1358,7 @@ object PhoneControl {
                         "deslizar" -> "Rolando a tela..."
             "autorrolagem" -> "Autorrolagem lenta..."
             "captura_tela" -> "Tirando captura da tela..."
+            "controlar_midia" -> "Pausando/continuando o vídeo..."
             "atalho" -> "Fazendo o atalho..."
             "ler_notificacoes" -> "Lendo as notificações..."
             "criar_lembrete" -> "Criando o lembrete..."
@@ -1576,6 +1621,36 @@ object PhoneControl {
                 else "Não consegui tocar nas coordenadas pedidas.",
                 screenSummary()
             )
+        }
+        // v3.1: pausar/continuar vídeo nunca é procurar botão
+        // com esse texto na tela (era a falha da v3.0) — vai
+        // para o comando de mídia do Android.
+        val normalizedLabel = normalize(label)
+        if (!longPress && normalizedLabel in setOf(
+                "pausar video", "pausa o video", "pausa", "pause",
+                "continuar video", "continua o video", "play",
+                "retomar video"
+            )
+        ) {
+            val ctx = appContext ?: return notEnabledResult()
+            return mediaControl(
+                ctx,
+                if (normalizedLabel.startsWith("paus") ||
+                    normalizedLabel == "pause"
+                ) {
+                    "pausar"
+                } else {
+                    "continuar"
+                }
+            )
+        }
+        // v3.1: tocar em "Mandar pro Trevor" no próprio Chat é
+        // abrir o e-mail preenchido para ELE confirmar o envio
+        // (não é enviar) — vai pela navegação do aplicativo,
+        // sem cair na trava de ação sensível do toque genérico.
+        if (!longPress && normalizedLabel == "mandar pro trevor") {
+            val ctx = appContext ?: return notEnabledResult()
+            return navigateApp(ctx, "mandar_lista_trevor")
         }
         sensitiveGate(
             key = "tocar:$label",
@@ -2899,6 +2974,8 @@ object PhoneControl {
         val failed = done.startsWith("Não achei") ||
             done.startsWith("Não conheço") ||
             done.startsWith("Não há chamada") ||
+            done.startsWith("A lista está vazia") ||
+            done.contains("está desligado") ||
             done.startsWith("Não consegui")
         return result(!failed, done, screenSummary())
     }
@@ -2928,6 +3005,195 @@ object PhoneControl {
         }
     }
 
+
+    /**
+     * Pausar/continuar o vídeo (v3.1 — relato dele testando a
+     * v3.0: "pausa"/"pausa o vídeo" falhava procurando um botão
+     * escrito "Pausar vídeo" na tela, com o vídeo aberto).
+     * Caminho real, sem depender de texto na tela:
+     * 1) sessão de mídia ativa (via acesso a notificações, que
+     *    ele já pode ter liberado) — pausa/play e confere o
+     *    estado;
+     * 2) tecla de mídia do Android (MEDIA_PAUSE/MEDIA_PLAY);
+     * 3) só no YouTube e só se ainda não mudou: toque no centro
+     *    do vídeo, conferindo depois de cada toque.
+     * Sem nada tocando, diz curto que não há vídeo tocando —
+     * sem tocar aleatório em outro item.
+     */
+    private fun mediaControl(
+        context: Context, acaoRaw: String
+    ): JSONObject {
+        val acao = normalize(acaoRaw).replace(' ', '_')
+        val audio = context.getSystemService(AudioManager::class.java)
+        fun musicActive(): Boolean = try {
+            audio?.isMusicActive == true
+        } catch (_: Exception) {
+            false
+        }
+        fun controllers(): List<android.media.session.MediaController> =
+            try {
+                val manager = context.getSystemService(
+                    MediaSessionManager::class.java
+                )
+                manager?.getActiveSessions(
+                    ComponentName(
+                        context, ChatNotificationListener::class.java
+                    )
+                ).orEmpty()
+            } catch (_: Exception) {
+                emptyList()
+            }
+        fun stateOf(
+            c: android.media.session.MediaController
+        ): Int = try {
+            c.playbackState?.state ?: PlaybackState.STATE_NONE
+        } catch (_: Exception) {
+            PlaybackState.STATE_NONE
+        }
+        fun isPlayingState(state: Int): Boolean =
+            state == PlaybackState.STATE_PLAYING ||
+                state == PlaybackState.STATE_BUFFERING ||
+                state == PlaybackState.STATE_FAST_FORWARDING ||
+                state == PlaybackState.STATE_REWINDING
+        fun dispatchKey(keyCode: Int) {
+            try {
+                audio?.dispatchMediaKeyEvent(
+                    KeyEvent(KeyEvent.ACTION_DOWN, keyCode)
+                )
+                audio?.dispatchMediaKeyEvent(
+                    KeyEvent(KeyEvent.ACTION_UP, keyCode)
+                )
+            } catch (_: Exception) {
+            }
+        }
+        fun foregroundPackage(): String = try {
+            service()?.rootInActiveWindow?.packageName
+                ?.toString().orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        // Toque reserva no centro do vídeo do YouTube: em retrato
+        // o vídeo fica no topo (16:9 na largura toda); em
+        // paisagem, no centro da tela. Confere depois do toque.
+        fun tapVideoCenter(): Boolean {
+            if ("youtube" !in foregroundPackage()) return false
+            val (w, h) = screenSize()
+            if (w <= 0 || h <= 0) return false
+            val x = w / 2
+            val y = if (w > h) h / 2 else (w * 9 / 32).coerceAtLeast(120)
+            return tapAt(x, y, longPress = false)
+        }
+        val sessions = controllers()
+        val playing = sessions.firstOrNull { isPlayingState(stateOf(it)) }
+        val paused = sessions.firstOrNull {
+            stateOf(it) == PlaybackState.STATE_PAUSED
+        }
+        val wantPause = when (acao) {
+            "pausar", "pausa", "pause", "parar_video" -> true
+            "continuar", "continua", "play", "retomar",
+            "continuar_video" -> false
+            "alternar", "pausar_continuar" ->
+                playing != null || musicActive()
+            else -> return result(
+                false,
+                "Ação de mídia desconhecida: $acaoRaw. Use " +
+                    "pausar, continuar ou alternar.",
+                screenSummary()
+            )
+        }
+        if (wantPause) {
+            if (playing == null && !musicActive()) {
+                return if (paused != null) {
+                    result(
+                        true, "O vídeo já está pausado.",
+                        screenSummary()
+                    )
+                } else {
+                    result(
+                        false, "Não há vídeo tocando agora.",
+                        screenSummary()
+                    )
+                }
+            }
+            try {
+                playing?.transportControls?.pause()
+            } catch (_: Exception) {
+            }
+            Thread.sleep(700)
+            if (playing != null && !isPlayingState(stateOf(playing))) {
+                return result(true, "Pausei o vídeo.", screenSummary())
+            }
+            if (!musicActive()) {
+                return result(true, "Pausei o vídeo.", screenSummary())
+            }
+            dispatchKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            Thread.sleep(700)
+            if (!musicActive() ||
+                (playing != null && !isPlayingState(stateOf(playing)))
+            ) {
+                return result(true, "Pausei o vídeo.", screenSummary())
+            }
+            repeat(2) {
+                if (!tapVideoCenter()) return@repeat
+                Thread.sleep(800)
+                if (!musicActive()) {
+                    return result(
+                        true, "Pausei o vídeo.", screenSummary()
+                    )
+                }
+            }
+            return result(
+                false, "Não achei como pausar o vídeo.",
+                screenSummary()
+            )
+        }
+        // Continuar.
+        val target = paused ?: sessions.firstOrNull {
+            stateOf(it) != PlaybackState.STATE_NONE &&
+                stateOf(it) != PlaybackState.STATE_STOPPED
+        }
+        if (playing != null || (target == null && musicActive())) {
+            return result(
+                true, "O vídeo já está tocando.", screenSummary()
+            )
+        }
+        try {
+            target?.transportControls?.play()
+        } catch (_: Exception) {
+        }
+        Thread.sleep(700)
+        if ((target != null && isPlayingState(stateOf(target))) ||
+            musicActive()
+        ) {
+            return result(
+                true, "Continuei o vídeo.", screenSummary()
+            )
+        }
+        dispatchKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+        Thread.sleep(800)
+        if (musicActive() ||
+            controllers().any { isPlayingState(stateOf(it)) }
+        ) {
+            return result(
+                true, "Continuei o vídeo.", screenSummary()
+            )
+        }
+        if (tapVideoCenter()) {
+            Thread.sleep(900)
+            if (musicActive() ||
+                controllers().any { isPlayingState(stateOf(it)) }
+            ) {
+                return result(
+                    true, "Continuei o vídeo.", screenSummary()
+                )
+            }
+        }
+        return result(
+            false, "Não achei vídeo para continuar.",
+            screenSummary()
+        )
+    }
+
     /** Atalhos prontos (v2.7): intenções diretas do Android. */
     private fun shortcut(context: Context, args: JSONObject): JSONObject {
         val name = normalize(args.optString("nome").trim())
@@ -2941,9 +3207,8 @@ object PhoneControl {
         } catch (e: Exception) {
             result(
                 false,
-                "Não consegui fazer o atalho $name: " +
-                    (e.message ?: "erro") +
-                    ". Ofereça fazer tocando na tela.",
+                "Não consegui fazer o atalho $name. " +
+                    "Ofereça fazer tocando na tela.",
                 screenSummary()
             )
         }
@@ -2951,6 +3216,7 @@ object PhoneControl {
             "alarme" -> {
                 val hour = args.optInt("hora", -1)
                 val minute = args.optInt("minuto", 0)
+                    .coerceIn(0, 59)
                 if (hour !in 0..23) {
                     result(
                         false,
@@ -2958,19 +3224,96 @@ object PhoneControl {
                         screenSummary()
                     )
                 } else {
-                    launch(
-                        Intent(AlarmClock.ACTION_SET_ALARM)
+                    // v3.1: permissão SET_ALARM declarada no
+                    // manifesto e SKIP_UI=true para criar direto
+                    // no relógio (antes: Permission Denial do
+                    // DeskClock, relato dele na v3.0).
+                    val label = text.ifBlank { "Alarme" }
+                    val time = "%02d:%02d".format(hour, minute)
+                    try {
+                        val intent = Intent(
+                            AlarmClock.ACTION_SET_ALARM
+                        )
                             .putExtra(AlarmClock.EXTRA_HOUR, hour)
-                            .putExtra(AlarmClock.EXTRA_MINUTES, minute)
                             .putExtra(
-                                AlarmClock.EXTRA_MESSAGE,
-                                text.ifBlank { "Alarme" }
+                                AlarmClock.EXTRA_MINUTES, minute
                             )
-                            .putExtra(AlarmClock.EXTRA_SKIP_UI, false),
-                        "Abri o relógio com o alarme das " +
-                            "%02d:%02d pronto para confirmar na tela."
-                                .format(hour, minute)
-                    )
+                            .putExtra(
+                                AlarmClock.EXTRA_MESSAGE, label
+                            )
+                            .putExtra(
+                                AlarmClock.EXTRA_SKIP_UI, true
+                            )
+                            .addFlags(
+                                Intent.FLAG_ACTIVITY_NEW_TASK
+                            )
+                        context.startActivity(intent)
+                        Thread.sleep(1200)
+                        result(
+                            true,
+                            "Alarme criado no relógio para as " +
+                                "$time" +
+                                if (text.isNotBlank()) {
+                                    ": $label."
+                                } else {
+                                    "."
+                                },
+                            screenSummary()
+                        )
+                    } catch (_: Exception) {
+                        // Reserva honesta: o relógio recusou —
+                        // cria lembrete interno na mesma hora e
+                        // abre a tela de alarmes, dizendo claro
+                        // que o alarme do relógio NÃO foi criado.
+                        val reminder = ReminderReceiver.schedule(
+                            context, label, 0, hour, minute
+                        )
+                        val openedClock = try {
+                            context.startActivity(
+                                Intent(
+                                    AlarmClock.ACTION_SHOW_ALARMS
+                                ).addFlags(
+                                    Intent.FLAG_ACTIVITY_NEW_TASK
+                                )
+                            )
+                            Thread.sleep(1000)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                        val reminderOk =
+                            reminder.startsWith("Lembrete criado")
+                        if (reminderOk || openedClock) {
+                            result(
+                                true,
+                                "O relógio recusou criar o " +
+                                    "alarme direto, então o " +
+                                    "alarme do relógio não foi " +
+                                    "criado. " +
+                                    if (reminderOk) {
+                                        "Criei um lembrete do " +
+                                            "Chat para as $time " +
+                                            "no lugar. "
+                                    } else {
+                                        ""
+                                    } +
+                                    if (openedClock) {
+                                        "Abri a tela de alarmes " +
+                                            "do relógio para você " +
+                                            "criar lá se quiser."
+                                    } else {
+                                        ""
+                                    },
+                                screenSummary()
+                            )
+                        } else {
+                            result(
+                                false,
+                                "O relógio recusou criar o alarme.",
+                                screenSummary()
+                            )
+                        }
+                    }
                 }
             }
             "lembrete", "anotacao", "nota" -> launch(

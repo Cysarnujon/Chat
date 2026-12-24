@@ -16,6 +16,10 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Lembrete por hora falado na chamada (v2.8). -->
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
+    <!-- Criar alarme no relógio falando (v3.1): sem esta permissão
+         o relógio recusava o intent SET_ALARM com Permission
+         Denial (relato do usuário testando a v3.0). -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <uses-feature android:name="android.hardware.fingerprint" android:required="false" />
 
     <queries>
@@ -30,6 +34,13 @@
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <!-- Atalho de alarme (v3.1): enxergar o relógio do aparelho. -->
+        <intent>
+            <action android:name="android.intent.action.SET_ALARM" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
         </intent>
     </queries>
 

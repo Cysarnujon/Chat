@@ -87,8 +87,14 @@ class CallBubbleService : Service() {
             // atual do serviço podia vir maior que a área
             // visível e a bolinha ficava cortada na borda.
             val bounds = wm.maximumWindowMetrics.bounds
+            val metrics = resources.displayMetrics
             if (bounds.width() > 0 && bounds.height() > 0) {
-                return bounds.width() to bounds.height()
+                // v3.10: nunca maior que a tela de verdade do
+                // aparelho — em alguns aparelhos a janela
+                // máxima passa da área visível e a bolinha
+                // ficava cortada na borda direita.
+                return minOf(bounds.width(), metrics.widthPixels) to
+                    minOf(bounds.height(), metrics.heightPixels)
             }
         }
         val metrics = resources.displayMetrics
@@ -100,11 +106,13 @@ class CallBubbleService : Service() {
         val layoutParams = params ?: return
         val (screenW, screenH) = screenSize()
         val size = dp(BUBBLE_DP)
+        // Margem de 16dp (v3.10): inteira e longe da borda
+        // curva do aparelho, nunca cortada.
         layoutParams.x = layoutParams.x.coerceIn(
-            dp(8), (screenW - size - dp(8)).coerceAtLeast(dp(8))
+            dp(16), (screenW - size - dp(16)).coerceAtLeast(dp(16))
         )
         layoutParams.y = layoutParams.y.coerceIn(
-            dp(8), (screenH - size - dp(8)).coerceAtLeast(dp(8))
+            dp(16), (screenH - size - dp(16)).coerceAtLeast(dp(16))
         )
     }
 
@@ -193,10 +201,10 @@ class CallBubbleService : Service() {
             // limitada: inteira dentro da tela, nunca cortada
             // na borda (v3.7, captura dele).
             val (screenW, screenH) = screenSize()
-            x = prefs.getInt("x", screenW - size - dp(10))
-                .coerceIn(dp(8), (screenW - size - dp(8)).coerceAtLeast(dp(8)))
+            x = prefs.getInt("x", screenW - size - dp(16))
+                .coerceIn(dp(16), (screenW - size - dp(16)).coerceAtLeast(dp(16)))
             y = prefs.getInt("y", dp(140))
-                .coerceIn(dp(8), (screenH - size - dp(8)).coerceAtLeast(dp(8)))
+                .coerceIn(dp(16), (screenH - size - dp(16)).coerceAtLeast(dp(16)))
         }
         params = layoutParams
         root.setOnTouchListener(BubbleTouchListener())
@@ -485,6 +493,13 @@ class CallBubbleService : Service() {
         }
 
         fun hide(context: Context) {
+            // v3.10: some na hora, sem esperar o serviço
+            // parar — a flutuante aparecia cortada por cima
+            // da tela do que ela está fazendo.
+            try {
+                instance?.hideBubble()
+            } catch (_: Exception) {
+            }
             try {
                 context.stopService(
                     Intent(context, CallBubbleService::class.java)

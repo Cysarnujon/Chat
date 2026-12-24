@@ -42,7 +42,7 @@ $ErrorActionPreference = 'Continue'
 # Constantes e estado
 # ------------------------------------------------------------------
 $script:NomeServico     = 'Chat Notebook'
-$script:VersaoServico   = '1'
+$script:VersaoServico   = '2'
 $script:LimiteCorpo     = 2 * 1024 * 1024   # 2 MB
 $script:MaxTentativas   = 5
 $script:ValidadeCodigoMin = 10
@@ -988,10 +988,30 @@ function Tratar-Mouse {
 
         $posicao = [System.Windows.Forms.Cursor]::Position
         Registrar ("Mouse: " + $acao + ".")
+        # x1000/y1000: posição relativa 0..1000 (v3.10, o
+        # aplicativo desenha a seta grande na prévia).
+        $x1000 = 500
+        $y1000 = 500
+        if ($limites.Width -gt 1) {
+            $x1000 = [int][Math]::Round(
+                ($posicao.X - $limites.X) * 1000.0 /
+                ($limites.Width - 1))
+        }
+        if ($limites.Height -gt 1) {
+            $y1000 = [int][Math]::Round(
+                ($posicao.Y - $limites.Y) * 1000.0 /
+                ($limites.Height - 1))
+        }
+        if ($x1000 -lt 0) { $x1000 = 0 }
+        if ($x1000 -gt 1000) { $x1000 = 1000 }
+        if ($y1000 -lt 0) { $y1000 = 0 }
+        if ($y1000 -gt 1000) { $y1000 = 1000 }
         Enviar-Json $Resposta 200 ([ordered]@{
-            ok = $true
-            x  = $posicao.X
-            y  = $posicao.Y
+            ok    = $true
+            x     = $posicao.X
+            y     = $posicao.Y
+            x1000 = $x1000
+            y1000 = $y1000
         })
     } catch {
         Enviar-Erro $Resposta 500 'não consegui mexer no mouse'
@@ -1094,6 +1114,30 @@ function Tratar-Tela {
         $imagem.Save($memoria, [System.Drawing.Imaging.ImageFormat]::Png)
         $bytes = $memoria.ToArray()
 
+        # Posição do cursor nos cabeçalhos (v3.10): o
+        # aplicativo desenha a seta grande por cima da
+        # imagem, no lugar real do cursor.
+        try {
+            $cursor = [System.Windows.Forms.Cursor]::Position
+            $cx = 500
+            $cy = 500
+            if ($limites.Width -gt 1) {
+                $cx = [int][Math]::Round(
+                    ($cursor.X - $limites.X) * 1000.0 /
+                    ($limites.Width - 1))
+            }
+            if ($limites.Height -gt 1) {
+                $cy = [int][Math]::Round(
+                    ($cursor.Y - $limites.Y) * 1000.0 /
+                    ($limites.Height - 1))
+            }
+            if ($cx -lt 0) { $cx = 0 }
+            if ($cx -gt 1000) { $cx = 1000 }
+            if ($cy -lt 0) { $cy = 0 }
+            if ($cy -gt 1000) { $cy = 1000 }
+            $Resposta.Headers.Add('X-Cursor-X', "$cx")
+            $Resposta.Headers.Add('X-Cursor-Y', "$cy")
+        } catch { }
         Registrar 'Tela capturada.'
         Enviar-Bytes $Resposta 200 $bytes 'image/png'
     } catch {

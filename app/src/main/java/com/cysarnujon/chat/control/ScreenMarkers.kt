@@ -226,11 +226,44 @@ object ScreenMarkers {
             py > 66 -> ", embaixo"
             else -> ""
         }
-        val label = cursorLabel
-            .takeIf { it.isNotBlank() && it != "cursor-sempre" }
-        return "Cursor $where ($px% × $py%)" +
-            if (label != null) " em $label" else ""
+        // v3.10: o rótulo interno (pacote do aplicativo ou
+        // "cursor") não entra na frase — saía torto, tipo
+        // "Cursor no meio (50% × 50%) em cursor".
+        return "Cursor $where ($px% × $py%)"
     }
+    /**
+     * Posição do cursor como fração da tela (0..1), para
+     * desenhar o cursor por cima da prévia do celular na
+     * tela do que ela está fazendo (v3.10). Null se o
+     * cursor ainda não tem posição conhecida.
+     */
+    fun cursorFraction(context: Context): Pair<Float, Float>? {
+        if (cursorX < 0 || cursorY < 0) return null
+        val metrics = context.applicationContext
+            .resources.displayMetrics
+        if (metrics.widthPixels <= 0 ||
+            metrics.heightPixels <= 0
+        ) return null
+        return (cursorX.toFloat() / metrics.widthPixels)
+            .coerceIn(0f, 1f) to
+            (cursorY.toFloat() / metrics.heightPixels)
+                .coerceIn(0f, 1f)
+    }
+
+    /** Move o cursor para uma fração da tela (touchpad dele). */
+    fun moveCursorToFraction(
+        context: Context, fx: Float, fy: Float
+    ): Boolean {
+        val metrics = context.applicationContext
+            .resources.displayMetrics
+        val x = (fx.coerceIn(0f, 1f) * metrics.widthPixels).toInt()
+        val y = (fy.coerceIn(0f, 1f) * metrics.heightPixels).toInt()
+        return showCursor(
+            context, "cursor", Rect(x, y, x + 1, y + 1),
+            allowOwnPackage = true
+        )
+    }
+
     private var highlightView: View? = null
     private var cursorHideRunnable: Runnable? = null
 

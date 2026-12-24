@@ -2,7 +2,11 @@ package com.cysarnujon.chat.control
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
+import android.util.Base64
+import java.io.ByteArrayOutputStream
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import okhttp3.MediaType.Companion.toMediaType
@@ -284,6 +288,23 @@ object Notebook {
     }
 
     /**
+     * Posição conhecida do cursor do notebook, 0..1000
+     * (v3.10: seta grande desenhada por cima da prévia).
+     * Vem dos cabeçalhos da captura e das respostas do
+     * mouse; companheiro antigo não manda — fica a última
+     * posição que o aplicativo mandou.
+     */
+    @Volatile var cursorX1000: Int = 500
+        private set
+    @Volatile var cursorY1000: Int = 500
+        private set
+
+    private fun noteCursor(x: Int?, y: Int?) {
+        if (x != null && x in 0..1000) cursorX1000 = x
+        if (y != null && y in 0..1000) cursorY1000 = y
+    }
+
+    /**
      * PNG atual da tela do notebook (v3.9, tela da
      * bolinha). Bloqueante, timeout curto; null se não
      * der (quem chama mostra a última captura).
@@ -297,11 +318,91 @@ object Notebook {
                 .get()
                 .build()
             client(8).newCall(request).execute().use { response ->
+                noteCursor(
+                    response.header("X-Cursor-X")?.toIntOrNull(),
+                    response.header("X-Cursor-Y")?.toIntOrNull()
+                )
                 val bytes = response.body?.bytes()
                 if (response.isSuccessful && bytes != null &&
                     bytes.isNotEmpty()
                 ) bytes else null
             }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Move/clica o cursor do notebook pelo touchpad dele
+     * (v3.10). Bloqueante: chamar fora da thread
+     * principal. x/y de 0 a 1000.
+     */
+    fun userMouse(
+        context: Context, action: String, x: Int, y: Int
+    ): Boolean {
+        if (!isPaired(context)) return false
+        noteCursor(x.coerceIn(0, 1000), y.coerceIn(0, 1000))
+        val result = request(
+            context, "/mouse",
+            JSONObject()
+                .put("acao", action)
+                .put("x", x.coerceIn(0, 1000))
+                .put("y", y.coerceIn(0, 1000)),
+            timeoutSec = 8
+        )
+        noteCursor(
+            result.optInt("x1000", -1).takeIf { it >= 0 },
+            result.optInt("y1000", -1).takeIf { it >= 0 }
+        )
+        return result.optBoolean("ok", false)
+    }
+
+    /** Última tela do notebook em JPEG p/ visão dela. */
+    @Volatile
+    private var lastVisionJpeg: String? = null
+    @Volatile
+    private var lastVisionAt: Long = 0L
+
+    /**
+     * Captura a tela do notebook e devolve em JPEG
+     * base64 para ENTRAR NA VISÃO dela (v3.10 — antes a
+     * captura só aparecia para ele e ela não enxergava).
+     * Bloqueante; null se não der. Reaproveita captura de
+     * até 1,5 s para não pesar na rede local.
+     */
+    fun captureVisionJpegBase64(context: Context): String? {
+        if (!isPaired(context)) return null
+        val cached = lastVisionJpeg
+        if (cached != null &&
+            System.currentTimeMillis() - lastVisionAt < 1500
+        ) {
+            return cached
+        }
+        val png = fetchScreenPng(context) ?: return null
+        return try {
+            val bitmap = BitmapFactory.decodeByteArray(
+                png, 0, png.size
+            ) ?: return null
+            val scaled = if (bitmap.width > 1024) {
+                Bitmap.createScaledBitmap(
+                    bitmap, 1024,
+                    (bitmap.height * 1024f / bitmap.width)
+                        .toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                bitmap
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 60, out)
+            if (scaled !== bitmap) scaled.recycle()
+            bitmap.recycle()
+            val encoded = Base64.encodeToString(
+                out.toByteArray(), Base64.NO_WRAP
+            )
+            lastVisionJpeg = encoded
+            lastVisionAt = System.currentTimeMillis()
+            encoded
         } catch (_: Exception) {
             null
         }
@@ -329,12 +430,19 @@ object Notebook {
                         onScreenCaptured?.invoke(file.absolutePath)
                     } catch (_: Exception) {
                     }
+                    // v3.10: a imagem também entra na visão
+                    // dela (quem chama injeta na sessão/
+                    // requisição); aqui só guarda o quadro.
+                    captureVisionJpegBase64(context)
                     JSONObject().put("ok", true).put(
                         "mensagem",
-                        "Capturei a tela do notebook e coloquei a " +
-                            "imagem na conversa para ele ver. " +
-                            "Descreva só o que ele pedir; você " +
-                            "não enxerga essa imagem diretamente."
+                        "Capturei a tela do notebook: a imagem " +
+                            "foi colocada na conversa para ele " +
+                            "ver E enviada para você enxergar. " +
+                            "Olhe a imagem, ache o item e aja " +
+                            "pelo notebook_mouse com x/y de 0 " +
+                            "a 1000; depois capture de novo " +
+                            "para conferir se deu certo."
                     )
             }
         } catch (e: Exception) {
@@ -491,6 +599,16 @@ object Notebook {
             "notebook_tela" -> return captureScreen(context)
             else -> JSONObject().put("ok", false)
                 .put("erro", "Ferramenta do notebook desconhecida: $name")
+        }
+        if (name == "notebook_mouse") {
+            noteCursor(
+                args.optInt("x", -1).takeIf { it in 0..1000 },
+                args.optInt("y", -1).takeIf { it in 0..1000 }
+            )
+            noteCursor(
+                result.optInt("x1000", -1).takeIf { it >= 0 },
+                result.optInt("y1000", -1).takeIf { it >= 0 }
+            )
         }
         // Normaliza para o formato das outras ferramentas.
         if (!result.has("mensagem")) {

@@ -71,21 +71,29 @@ object ScreenVision {
         else -> ""
     }
 
+    /** Último quadro capturado (v3.10): prévia do celular
+     * na tela do que ela está fazendo. Só em memória. */
+    @Volatile
+    var lastFrameBitmap: Bitmap? = null
+        private set
+
+    @Volatile
+    var lastFrameAt: Long = 0L
+        private set
+
     /**
-     * Um quadro da tela em JPEG base64 (bloqueante, chamar fora
-     * da thread principal). Null se não der (tela protegida,
-     * serviço desligado, tempo esgotado) — quem chama continua
-     * pela leitura numerada, sem quebrar.
+     * Um quadro da tela como Bitmap reduzido (bloqueante,
+     * chamar fora da thread principal). Null se não der.
+     * Guarda o quadro como último visto (prévia v3.10).
      */
-    fun captureJpegBase64(
+    fun captureBitmap(
         context: Context,
-        maxWidth: Int = 768,
-        quality: Int = 55
-    ): String? {
+        maxWidth: Int = 768
+    ): Bitmap? {
         val svc = PhoneControlService.instance ?: return null
         if (Build.VERSION.SDK_INT < 30) return null
         val latch = CountDownLatch(1)
-        var encoded: String? = null
+        var result: Bitmap? = null
         try {
             svc.takeScreenshot(
                 Display.DEFAULT_DISPLAY,
@@ -101,30 +109,23 @@ object ScreenVision {
                             )?.copy(Bitmap.Config.ARGB_8888, false)
                             screenshot.hardwareBuffer.close()
                             if (bitmap != null) {
-                                val scaled = if (bitmap.width > maxWidth) {
-                                    Bitmap.createScaledBitmap(
-                                        bitmap,
-                                        maxWidth,
-                                        (bitmap.height *
-                                            maxWidth.toFloat() /
-                                            bitmap.width)
-                                            .toInt().coerceAtLeast(1),
-                                        true
-                                    )
+                                result = if (bitmap.width > maxWidth) {
+                                    val scaled =
+                                        Bitmap.createScaledBitmap(
+                                            bitmap,
+                                            maxWidth,
+                                            (bitmap.height *
+                                                maxWidth.toFloat() /
+                                                bitmap.width)
+                                                .toInt()
+                                                .coerceAtLeast(1),
+                                            true
+                                        )
+                                    bitmap.recycle()
+                                    scaled
                                 } else {
                                     bitmap
                                 }
-                                val out = ByteArrayOutputStream()
-                                scaled.compress(
-                                    Bitmap.CompressFormat.JPEG,
-                                    quality,
-                                    out
-                                )
-                                encoded = Base64.encodeToString(
-                                    out.toByteArray(), Base64.NO_WRAP
-                                )
-                                if (scaled !== bitmap) scaled.recycle()
-                                bitmap.recycle()
                             }
                         } catch (_: Exception) {
                         } finally {
@@ -141,7 +142,38 @@ object ScreenVision {
             return null
         }
         latch.await(3, TimeUnit.SECONDS)
-        return encoded
+        val frame = result
+        if (frame != null) {
+            lastFrameBitmap = frame
+            lastFrameAt = System.currentTimeMillis()
+        }
+        return frame
+    }
+
+    /**
+     * Um quadro da tela em JPEG base64 (bloqueante, chamar fora
+     * da thread principal). Null se não der (tela protegida,
+     * serviço desligado, tempo esgotado) — quem chama continua
+     * pela leitura numerada, sem quebrar.
+     */
+    fun captureJpegBase64(
+        context: Context,
+        maxWidth: Int = 768,
+        quality: Int = 55
+    ): String? {
+        val bitmap = captureBitmap(context, maxWidth)
+            ?: return null
+        return try {
+            val out = ByteArrayOutputStream()
+            bitmap.compress(
+                Bitmap.CompressFormat.JPEG, quality, out
+            )
+            Base64.encodeToString(
+                out.toByteArray(), Base64.NO_WRAP
+            )
+        } catch (_: Exception) {
+            null
+        }
     }
 
     // ---- Indicador visível "Enxergando a tela" ----

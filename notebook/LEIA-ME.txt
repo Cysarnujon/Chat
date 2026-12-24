@@ -13,6 +13,15 @@ na mesma pasta:
   - chat-notebook.bat   (o que você abre)
   - chat-notebook.ps1   (o programa em si)
 
+VERSÃO NOVA (v3.10 do aplicativo)
+--------------------------------
+Esta versão do programinha manda também a posição do cursor
+para o aplicativo desenhar a seta grande na tela dele e ela
+enxergar a tela do notebook. Se você já tinha a versão
+antiga, feche a janela dela, extraia esta por cima (ou numa
+pasta nova) e abra de novo. O pareamento continua valendo:
+não precisa parear de novo.
+
 COMO RODAR
 ----------
 1) Conecte o notebook e o celular no MESMO Wi-Fi, o da sua casa.

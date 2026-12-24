@@ -680,6 +680,31 @@ object PhoneControl {
         }
     }
 
+    /**
+     * Ele assumiu pelo touchpad da tela do que ela está
+     * fazendo (v3.10): pausa ela igual ao toque na tela,
+     * para os dois não brigarem pelo cursor. Só pausa se
+     * ela estava controlando/agindo agora.
+     */
+    fun userTookControl() {
+        val taskRecent = steps.get() > 0 &&
+            System.currentTimeMillis() - lastActionAt < 45_000L
+        if (!executing.get() && !controlling && !taskRecent) {
+            return
+        }
+        if (touchPaused.compareAndSet(false, true)) {
+            ScreenVision.hideIndicator()
+            setUnderstanding(
+                "Pausado: você assumiu o cursor no touchpad"
+            )
+            setControlling(false, "Pausado por você")
+            try {
+                onTouchPause?.invoke()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     /** Libera a trava de parada (ex.: "continuar" saiu do modo). */
     fun clearStopped() {
         stopped.set(false)
@@ -2912,6 +2937,21 @@ object PhoneControl {
             )
         )
         return completed
+    }
+
+    /**
+     * Toque DELE pelo touchpad da tela do que ela está
+     * fazendo (v3.10): toca onde o cursor está. Quem chama
+     * garante que o aplicativo alvo está na frente (a tela
+     * da bolinha fecha antes), senão o toque cairia no
+     * próprio Chat. Bloqueante.
+     */
+    fun userTapAtFraction(fx: Float, fy: Float): Boolean {
+        val (width, height) = screenSize()
+        if (width <= 0 || height <= 0) return false
+        val x = (fx.coerceIn(0f, 1f) * width).toInt()
+        val y = (fy.coerceIn(0f, 1f) * height).toInt()
+        return tapAt(x, y, longPress = false)
     }
 
     private fun tapAt(x: Int, y: Int, longPress: Boolean): Boolean {

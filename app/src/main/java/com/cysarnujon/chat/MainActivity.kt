@@ -27,8 +27,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -930,6 +932,10 @@ fun ChatApp() {
         saveFolderEnabled = prefs.saveFolderEnabled
         saveFolderUri = prefs.saveFolderUri
         saveFolderName = prefs.saveFolderName
+        PhoneControl.rememberVaultFolder(
+            context, prefs.saveFolderEnabled,
+            prefs.saveFolderUri, prefs.saveFolderName
+        )
         liveModel = prefs.liveModel
         modelByProvider = prefs.models
         customModelByProvider = prefs.customModels
@@ -3471,7 +3477,8 @@ fun ChatApp() {
                 voiceName = geminiVoice,
                 systemInstruction = ChatApi.systemInstruction(
                     provider, liveModel, freshAgent(),
-                    memoryText = memoryText, brainText = brainText()
+                    memoryText = memoryText, brainText = brainText(),
+                    vaultKnown = true
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
                     "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta." +
                     PhoneControl.systemInstruction(context) +
@@ -3487,6 +3494,9 @@ fun ChatApp() {
                         callListening = false
                         callStatus = "Não consegui conectar na voz ao vivo."
                         liveError = msg
+                        // Sem barra (v3.7): erro abre o painel
+                        // mínimo para ele ver e tentar de novo.
+                        callScreenVisible = true
                         if (appInBackground) {
                             notifyCallEvent(
                                 context, "A chamada deu erro", msg,
@@ -3810,6 +3820,9 @@ fun ChatApp() {
     }
 
     fun startCall() {
+        PhoneControl.rememberVaultFolder(
+            context, saveFolderEnabled, saveFolderUri, saveFolderName
+        )
         // Agentes/Habilidades do Obsidian na chamada (v3.6):
         // relê as notas das subpastas Agentes/Habilidades da
         // pasta escolhida AGORA (nome do arquivo = nome,
@@ -4102,6 +4115,18 @@ fun ChatApp() {
                 context,
                 callStatus.ifBlank { "Chamada de voz em andamento" }
             )
+        }
+    }
+    // Sem barra (v3.7): dentro do app fica só a bolinha do
+    // ícone sobre a conversa; fora do app, a bolinha flutuante
+    // do sistema. Nunca as duas juntas.
+    LaunchedEffect(callActive, appInBackground) {
+        if (callActive && !appInBackground) {
+            CallBubbleService.hide(context)
+        } else if (callActive && appInBackground &&
+            !CallState.inPip && CallBubbleService.isEnabled(context)
+        ) {
+            CallBubbleService.show(context)
         }
     }
     // Anel da bolinha: ouvindo/falando/controlando (v2.7).
@@ -4896,6 +4921,24 @@ fun ChatApp() {
                             }
                         )
                     }
+                    // Sem barra (v3.7): só o ícone flutuante
+                    // sobre a conversa, arrastável para cima,
+                    // para baixo e para os lados, inteiro na
+                    // tela. Toque abre o painel mínimo da
+                    // chamada; telefone do topo também alterna.
+                    if (callActive && !CallState.inPip) {
+                        InAppCallBubble(
+                            listening = callListening,
+                            speaking = callStatus.contains(
+                                "Falando", ignoreCase = true
+                            ),
+                            controlling = controllingPhone,
+                            silenced = callMode.silencesVoice,
+                            onTap = {
+                                callScreenVisible = !callScreenVisible
+                            }
+                        )
+                    }
                     }
 
                     // Pastas de trabalho anexadas a esta conversa
@@ -5015,11 +5058,15 @@ fun ChatApp() {
                         }
                     }
 
-                    // Uma coisa só (v3.6): chamada dentro da
-                    // conversa — status, Agora:, modo, erro,
-                    // links/player, modelo e desligar aqui,
-                    // composer utilizável logo abaixo.
-                    if (callActive) {
+                    // Sem barra (v3.7, pedido dele igual ao
+                    // OpenCode): durante a chamada fica só a
+                    // bolinha do ícone. Este painel mínimo só
+                    // aparece quando ele toca na bolinha ou no
+                    // telefone do topo, e ele fecha no X —
+                    // status, Agora:, modo, erro, links/player,
+                    // modelo e desligar continuam aqui, nada
+                    // perdido, sem ocupar a conversa.
+                    if (callActive && callScreenVisible) {
                         Column(
                             modifier = Modifier.fillMaxWidth()
                                 .padding(horizontal = 14.dp, vertical = 4.dp)
@@ -5097,6 +5144,15 @@ fun ChatApp() {
                                     }
                                     Spacer(Modifier.width(6.dp))
                                 }
+                                IconButton(
+                                    onClick = { callScreenVisible = false },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Close,
+                                        contentDescription = "Fechar painel da chamada"
+                                    )
+                                }
                                 Surface(
                                     shape = CircleShape,
                                     color = Color(0xFFE03131),
@@ -5108,7 +5164,7 @@ fun ChatApp() {
                                     }
                                 }
                             }
-                            if (callScreenVisible && callTranscript.isNotBlank()) {
+                            if (callTranscript.isNotBlank()) {
                                 Spacer(Modifier.height(6.dp))
                                 Text(callTranscript, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                             }
@@ -5128,7 +5184,7 @@ fun ChatApp() {
                                     }) { Text("Usar chamada comum") }
                                 }
                             }
-                            if (callScreenVisible) {
+                            run {
                                 callLinkItems.forEach { (title, url) ->
                                     val videos = extractYouTubeVideos(url)
                                     if (title.isNotBlank() && videos.isEmpty()) {
@@ -5336,6 +5392,9 @@ fun ChatApp() {
                     saveFolderName = saveFolderName,
                     onSaveFolderToggle = { enabled ->
                         saveFolderEnabled = enabled
+                        PhoneControl.rememberVaultFolder(
+                            context, enabled, saveFolderUri, saveFolderName
+                        )
                         scope.launch {
                             store.setSaveFolder(enabled, saveFolderUri, saveFolderName)
                         }
@@ -5347,6 +5406,9 @@ fun ChatApp() {
                         saveFolderUri = uri
                         saveFolderName = name
                         saveFolderEnabled = true
+                        PhoneControl.rememberVaultFolder(
+                            context, true, uri, name
+                        )
                         scope.launch { store.setSaveFolder(true, uri, name) }
                         toast("Conversas serão salvas em: $name")
                         refreshNoteAgents()
@@ -5835,6 +5897,132 @@ fun ChatApp() {
                 onBack = { callScreenVisible = false },
                 onEnd = { endCall() }
             )
+        }
+    }
+}
+
+/**
+ * Bolinha da chamada dentro do app (v3.7): só o ícone do
+ * aplicativo sobre a conversa, sem barra. Arrastável para
+ * cima, para baixo e para os lados; fica onde soltar, sempre
+ * inteira dentro da área (nunca cortada na borda), posição
+ * lembrada na mesma preferência da bolinha flutuante.
+ * Toque abre/fecha o painel mínimo da chamada.
+ */
+@Composable
+private fun InAppCallBubble(
+    listening: Boolean,
+    speaking: Boolean,
+    controlling: Boolean,
+    silenced: Boolean,
+    onTap: () -> Unit
+) {
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val sizePx = with(density) { 52.dp.roundToPx() }
+    val marginPx = with(density) { 4.dp.roundToPx() }
+    var containerW by remember { mutableStateOf(0) }
+    var containerH by remember { mutableStateOf(0) }
+    var offsetX by remember { mutableStateOf(-1f) }
+    var offsetY by remember { mutableStateOf(-1f) }
+    fun clampX(v: Float): Float =
+        if (containerW <= 0) v
+        else v.coerceIn(
+            marginPx.toFloat(),
+            (containerW - sizePx - marginPx).coerceAtLeast(marginPx).toFloat()
+        )
+    fun clampY(v: Float): Float =
+        if (containerH <= 0) v
+        else v.coerceIn(
+            marginPx.toFloat(),
+            (containerH - sizePx - marginPx).coerceAtLeast(marginPx).toFloat()
+        )
+    val iconBitmap = remember {
+        CallBubbleService.loadIconBitmap(context)
+    }
+    val ringColor = when {
+        silenced -> Color(0xFFC084FC)
+        controlling -> Color(0xFFFB923C)
+        speaking -> Color(0xFF38BDF8)
+        listening -> Color(0xFF4ADE80)
+        else -> Color(0xFF9CA3AF)
+    }
+    Box(
+        modifier = Modifier.fillMaxSize()
+            .onSizeChanged { size ->
+                containerW = size.width
+                containerH = size.height
+                if (offsetX < 0f) {
+                    val prefs = context.getSharedPreferences(
+                        "bolinha", Context.MODE_PRIVATE
+                    )
+                    val savedX = prefs.getInt("x", -1)
+                    val savedY = prefs.getInt("y", -1)
+                    offsetX = if (savedX >= 0) savedX.toFloat()
+                    else (size.width - sizePx - marginPx * 3).toFloat()
+                    offsetY = if (savedY >= 0) {
+                        // A posição salva é da tela inteira; aqui
+                        // a área é a conversa, então limita.
+                        savedY.toFloat() * 0.6f
+                    } else with(density) { 140.dp.toPx() }
+                }
+                // Girar/redimensionar: nunca cortada na borda.
+                offsetX = clampX(offsetX)
+                offsetY = clampY(offsetY)
+            }
+    ) {
+        if (offsetX >= 0f) {
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            clampX(offsetX).toInt(),
+                            clampY(offsetY).toInt()
+                        )
+                    }
+                    .size(52.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black)
+                    .border(3.dp, ringColor, CircleShape)
+                    .pointerInput(Unit) {
+                        detectDragGestures(
+                            onDragEnd = {
+                                offsetX = clampX(offsetX)
+                                offsetY = clampY(offsetY)
+                                context.getSharedPreferences(
+                                    "bolinha", Context.MODE_PRIVATE
+                                ).edit()
+                                    .putInt("x", offsetX.toInt())
+                                    .putInt("y", offsetY.toInt())
+                                    .apply()
+                            }
+                        ) { change, drag ->
+                            change.consume()
+                            offsetX = clampX(offsetX + drag.x)
+                            offsetY = clampY(offsetY + drag.y)
+                        }
+                    }
+                    .clickable { onTap() },
+                contentAlignment = Alignment.Center
+            ) {
+                if (iconBitmap != null) {
+                    Image(
+                        bitmap = iconBitmap.asImageBitmap(),
+                        contentDescription = "Bolinha da chamada. " +
+                            "Toque para abrir o painel, arraste " +
+                            "para mover.",
+                        modifier = Modifier.size(46.dp)
+                            .clip(CircleShape)
+                    )
+                } else {
+                    Icon(
+                        Icons.Filled.Phone,
+                        contentDescription = "Bolinha da chamada",
+                        tint = Color.White,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -10790,6 +10978,27 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Chamada sem barra, só a bolinha (v3.7)",
+        "Durante a chamada não tem mais barra ocupando a " +
+            "conversa: fica só a bolinha com o ícone do " +
+            "aplicativo, igual à janela flutuante. Você pode " +
+            "arrastar a bolinha para cima, para baixo e para " +
+            "os lados, dentro e fora do aplicativo, e ela " +
+            "fica onde você soltar, inteira na tela, sem " +
+            "ficar cortada na borda. Dá para mexer no " +
+            "aplicativo normalmente enquanto ela está ali. " +
+            "Tocando na bolinha (ou no telefone do topo) abre " +
+            "um painel mínimo com status, modelo, links e o " +
+            "botão de desligar; o X fecha o painel e volta " +
+            "só a bolinha. Arrastar a bolinha para baixo, " +
+            "fora do aplicativo, também encerra. E ela sabe " +
+            "que tem acesso à pasta escolhida do Obsidian " +
+            "pelo aplicativo: perguntando da pasta ou de uma " +
+            "nota, ela lista e lê as notas (Agentes, " +
+            "Habilidades, Conversas IA) e responde com o que " +
+            "está escrito, sem dizer que não tem permissão."
+    )
     Aviso(
         "Uma coisa só: conversa e chamada juntas (v3.6)",
         "A chamada agora vive na própria conversa: o telefone " +

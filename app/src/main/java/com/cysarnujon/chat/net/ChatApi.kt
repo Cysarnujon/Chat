@@ -41,7 +41,8 @@ object ChatApi {
         folderContext: String = "",
         webContext: String = "",
         memoryText: String = "",
-        brainText: String = ""
+        brainText: String = "",
+        vaultKnown: Boolean = false
     ): String {
         val hoje = java.text.SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", java.util.Locale("pt", "BR"))
             .format(java.util.Date())
@@ -59,9 +60,23 @@ object ChatApi {
         if (brainText.isNotBlank()) sb.append("\n\n").append(brainText.trim())
         if (agent != null) sb.append("\n\n").append(agent.systemPrompt)
         if (folderContext.isNotBlank()) {
-            sb.append("\n\nPastas de trabalho anexadas pelo usuário (material lido das pastas; ")
-                .append("use como referência e cite o nome do arquivo quando usar):\n")
+            sb.append("\n\nPASTA ESCOLHIDA / OBSIDIAN (acesso real): ")
+                .append("você TEM acesso, pelo aplicativo, à pasta que o usuário escolheu ")
+                .append("(incluindo Agentes, Habilidades e Conversas IA); o material ")
+                .append("abaixo foi lido dela agora. NUNCA diga que não tem acesso, ")
+                .append("que não tem permissão ou que só pode abrir o aplicativo do ")
+                .append("Obsidian. Responda sobre notas/agentes/habilidades com o que ")
+                .append("está escrito abaixo e cite o nome do arquivo; se a nota pedida ")
+                .append("não estiver no material, diga que não achou no que foi lido ")
+                .append("e peça o nome exato, sem inventar.\n")
                 .append(folderContext)
+        } else if (!vaultKnown && !webContext.contains("PASTA DO OBSIDIAN")) {
+            sb.append("\n\nPASTA DO OBSIDIAN: nenhuma pasta foi escolhida ainda ")
+                .append("no aplicativo (ou a conversa é temporária). Se ele perguntar ")
+                .append("de acesso à pasta/notas/agentes, diga curto que falta escolher ")
+                .append("a pasta em Configurações, em Salvar conversas numa pasta; ")
+                .append("depois de escolhida, você lê as notas pelo aplicativo. ")
+                .append("Não invente conteúdo de nota.")
         }
         return sb.toString()
     }

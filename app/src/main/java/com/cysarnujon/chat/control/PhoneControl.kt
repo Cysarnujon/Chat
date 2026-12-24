@@ -21,6 +21,7 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
+import com.cysarnujon.chat.data.VaultAccess
 import com.cysarnujon.chat.voice.CallModes
 import org.json.JSONObject
 import java.io.File
@@ -1349,6 +1350,42 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "listar_pasta",
+                    "Lista as notas da pasta escolhida pelo usuário " +
+                        "(ex.: cofre do Obsidian), incluindo as " +
+                        "subpastas Agentes, Habilidades e Conversas " +
+                        "IA. Você TEM acesso a essa pasta pelo " +
+                        "aplicativo: use esta ferramenta quando ele " +
+                        "perguntar da pasta/notas/agentes, em vez de " +
+                        "dizer que não tem acesso ou permissão.",
+                    JSONObject().put(
+                        "subpasta",
+                        strProp(
+                            "Subpasta opcional: Agentes, " +
+                                "Habilidades, Conversas IA ou outra; " +
+                                "vazio lista tudo"
+                        )
+                    )
+                )
+            )
+            .put(
+                tool(
+                    "ler_nota",
+                    "Lê o conteúdo escrito de uma nota da pasta " +
+                        "escolhida (Obsidian) pelo nome, aceita nome " +
+                        "parcial e caminho (ex.: Agentes/Nome). Use " +
+                        "para responder com o que está escrito na " +
+                        "nota, sem depender de memória e sem dizer " +
+                        "que não tem acesso/permissão.",
+                    JSONObject().put(
+                        "nome",
+                        strProp("Nome da nota (ou Agentes/Nome)")
+                    ),
+                    listOf("nome")
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -1356,6 +1393,153 @@ object PhoneControl {
                     JSONObject()
                 )
             )
+    }
+
+    /**
+     * Pasta escolhida (Obsidian) espelhada em SharedPreferences
+     * pela tela principal, para a chamada saber e usar o acesso
+     * real (v3.7). Sem isto ela dizia "não tenho permissão".
+     */
+    fun rememberVaultFolder(
+        context: Context, enabled: Boolean, uri: String, name: String
+    ) {
+        try {
+            context.getSharedPreferences("pasta_obsidian", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("enabled", enabled)
+                .putString("uri", uri)
+                .putString("name", name)
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun vaultFolder(context: Context?): Triple<Boolean, String, String> {
+        if (context == null) return Triple(false, "", "")
+        val prefs = context.getSharedPreferences(
+            "pasta_obsidian", Context.MODE_PRIVATE
+        )
+        return Triple(
+            prefs.getBoolean("enabled", false),
+            prefs.getString("uri", "").orEmpty(),
+            prefs.getString("name", "").orEmpty()
+        )
+    }
+
+    /** Instrução da pasta do Obsidian para conversa e chamada. */
+    fun vaultInstruction(context: Context?): String {
+        val (enabled, uri, name) = vaultFolder(context)
+        return if (enabled && uri.isNotBlank()) {
+            "\nPASTA DO OBSIDIAN (acesso real): você TEM acesso, " +
+                "pelo aplicativo, à pasta que ele escolheu" +
+                (if (name.isNotBlank()) " (\"$name\")" else "") +
+                ", incluindo as subpastas Agentes, Habilidades e " +
+                "Conversas IA e as notas dela. NUNCA diga que não " +
+                "tem acesso, que não tem permissão ou que só pode " +
+                "abrir o aplicativo do Obsidian: isso é falso aqui. " +
+                "Quando ele perguntar da pasta, de uma nota, de um " +
+                "agente ou de uma habilidade, use as ferramentas " +
+                "listar_pasta e ler_nota e responda com o que está " +
+                "ESCRITO na nota, sem depender de memória. Se a " +
+                "ferramenta disser que a pasta não respondeu, aí " +
+                "sim diga curto que a pasta escolhida não " +
+                "respondeu e que ele pode conferir em " +
+                "Configurações, em Salvar conversas numa pasta."
+        } else {
+            "\nPASTA DO OBSIDIAN: nenhuma pasta foi escolhida " +
+                "ainda no aplicativo. Se ele perguntar de acesso " +
+                "à pasta/notas/agentes, diga curto que falta " +
+                "escolher a pasta em Configurações, em Salvar " +
+                "conversas numa pasta; depois de escolhida, você " +
+                "lê as notas (Agentes, Habilidades, Conversas IA) " +
+                "pelo aplicativo. Não invente conteúdo de nota."
+        }
+    }
+
+    private fun listVaultFolder(context: Context, args: JSONObject): JSONObject {
+        val (enabled, uri, name) = vaultFolder(context)
+        if (!enabled || uri.isBlank()) {
+            return result(
+                false,
+                "Nenhuma pasta foi escolhida ainda. Diga curto " +
+                    "que falta escolher a pasta em Configurações, " +
+                    "em Salvar conversas numa pasta."
+            )
+        }
+        if (!VaultAccess.isAccessible(context, uri)) {
+            return result(
+                false,
+                "A pasta escolhida não respondeu agora (talvez a " +
+                    "permissão tenha sido removida). Diga isso " +
+                    "curto e que ele pode escolher de novo em " +
+                    "Configurações, em Salvar conversas numa pasta."
+            )
+        }
+        val sub = args.optString("subpasta").trim()
+        val notes = VaultAccess.listNotes(context, uri, sub)
+        val agents = VaultAccess.listNotes(context, uri, "Agentes")
+            .map { it.path.substringAfterLast('/').removeSuffix(".md") }
+        val skills = VaultAccess.listNotes(context, uri, "Habilidades")
+            .map { it.path.substringAfterLast('/').removeSuffix(".md") }
+        val listing = notes.take(80).joinToString("\n") { "- " + it.path }
+        return result(
+            true,
+            "Você TEM acesso à pasta" +
+                (if (name.isNotBlank()) " \"$name\"" else "") +
+                " pelo aplicativo. Notas" +
+                (if (sub.isNotBlank()) " em $sub" else "") +
+                " (" + notes.size + "):\n" +
+                listing.ifBlank { "(nenhuma nota encontrada)" } +
+                "\nAgentes: " + agents.joinToString(", ").ifBlank { "nenhum" } +
+                "\nHabilidades: " + skills.joinToString(", ").ifBlank { "nenhuma" } +
+                "\nResponda com base nisto; para o conteúdo de " +
+                "uma nota, use ler_nota. Nunca diga que não tem " +
+                "acesso/permissão a esta pasta."
+        )
+    }
+
+    private fun readVaultNote(context: Context, args: JSONObject): JSONObject {
+        val (enabled, uri, _) = vaultFolder(context)
+        if (!enabled || uri.isBlank()) {
+            return result(
+                false,
+                "Nenhuma pasta foi escolhida ainda. Diga curto " +
+                    "que falta escolher a pasta em Configurações, " +
+                    "em Salvar conversas numa pasta."
+            )
+        }
+        if (!VaultAccess.isAccessible(context, uri)) {
+            return result(
+                false,
+                "A pasta escolhida não respondeu agora. Diga " +
+                    "curto e que ele pode conferir em " +
+                    "Configurações, em Salvar conversas numa pasta."
+            )
+        }
+        val nome = args.optString("nome").trim()
+        if (nome.isBlank()) {
+            return result(false, "Faltou o nome da nota para ler.")
+        }
+        val candidates = mutableListOf<String>()
+        val found = VaultAccess.readNote(context, uri, nome, candidates)
+            ?: return result(
+                false,
+                "Não achei nota com esse nome na pasta. Use " +
+                    "listar_pasta para ver os nomes e pergunte " +
+                    "qual, sem inventar conteúdo."
+            )
+        val (path, content) = found
+        return result(
+            true,
+            "Nota \"$path\" da pasta escolhida. Conteúdo " +
+                "escrito:\n" + content.ifBlank { "(nota vazia)" } +
+                (if (candidates.size > 1)
+                    "\nTambém havia notas parecidas: " +
+                        candidates.joinToString(", ") +
+                        ". Se não era esta, pergunte qual."
+                 else "") +
+                "\nResponda com base no que está escrito acima."
+        )
     }
 
     /**
@@ -1511,6 +1695,7 @@ object PhoneControl {
             "frase acabar, mas nunca interrompa o raciocínio " +
             "dele nem comece ação sensível sem o sim." +
             interpretationInstruction() +
+            vaultInstruction(context) +
             disabledInstruction(context)
 
 
@@ -1579,7 +1764,7 @@ object PhoneControl {
             "controlar_midia|" +
             "ler_notificacoes|responder_notificacao|" +
             "dispensar_notificacao|criar_lembrete|anotar_ideia|" +
-            "mandar_email_trevor|navegar_app|" +
+            "mandar_email_trevor|navegar_app|listar_pasta|ler_nota|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -1651,6 +1836,13 @@ object PhoneControl {
             "(apaga a conversa pedida; confirme qual UMA vez " +
             "só e, depois do sim dele, repita o mesmo destino " +
             "para apagar de verdade, sem loop), " +
+            "listar_pasta {subpasta} lista as notas da pasta " +
+            "escolhida (Obsidian: Agentes, Habilidades, " +
+            "Conversas IA) e ler_nota {nome} lê o conteúdo " +
+            "escrito de uma nota pelo nome: você TEM acesso a " +
+            "essa pasta pelo aplicativo, nunca diga que não " +
+            "tem acesso/permissão; responda com o que está " +
+            "escrito na nota. " +
             "encerrar_chamada (só se ele pedir), voltar (uma " +
             "etapa dentro do app, sem sair dele). PRIORIDADE: " +
             "pedido de ação atual vence tudo e é executado; " +
@@ -1669,6 +1861,7 @@ object PhoneControl {
             "mensagem/e-mail, responda com acao null perguntando a " +
             "confirmação em \"falar\" e só execute depois do sim dele, " +
             "com confirmado=true." + interpretationInstruction() +
+            vaultInstruction(context) +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -1736,7 +1929,7 @@ object PhoneControl {
         // onde ele está quando ele mandar voltar.
         if (touchPaused.get() && name !in setOf(
                 "ver_tela", "esperar", "pedir_permissao",
-                "voltar_chamada"
+                "voltar_chamada", "listar_pasta", "ler_nota"
             )
         ) {
             return result(
@@ -1771,6 +1964,7 @@ object PhoneControl {
         // e diz ao modelo o que foi confirmado — ela só pode
         // afirmar o que a verificação confirmar.
         if (name != "ver_tela" && name != "esperar" &&
+            name != "listar_pasta" && name != "ler_nota" &&
             !outcome.has("verificado") &&
             !outcome.optBoolean("ensinando", false)
         ) {
@@ -1885,7 +2079,8 @@ object PhoneControl {
         if (CallModes.current == CallModes.Mode.ENSINAR &&
             name !in setOf(
                 "ver_tela", "esperar", "pedir_permissao",
-                "tocar", "tocar_longo", "voltar_chamada"
+                "tocar", "tocar_longo", "voltar_chamada",
+                "listar_pasta", "ler_nota"
             )
         ) {
             setUnderstanding("Ensinando: esperando você fazer o passo")
@@ -1930,6 +2125,8 @@ object PhoneControl {
                         }
                     )
                 }
+                "listar_pasta" -> listVaultFolder(context, args)
+                "ler_nota" -> readVaultNote(context, args)
                 "abrir_aplicativo" -> openApp(context, args.optString("nome"))
                 "abrir_gaveta" -> openAppDrawer()
                 "tocar" -> tap(args, longPress = false)
@@ -2132,6 +2329,9 @@ object PhoneControl {
             "escrever" -> "Escrevendo na tela..."
             "escrever_nota" ->
                 "Escrevendo a nota \"${args.optString("titulo")}\"..."
+            "listar_pasta" -> "Olhando as notas da pasta..."
+            "ler_nota" ->
+                "Lendo a nota \"${args.optString("nome")}\" da pasta..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."

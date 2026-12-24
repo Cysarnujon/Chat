@@ -528,3 +528,142 @@ private fun readNotes(
     return notes.distinctBy { it.first.lowercase() }
         .sortedBy { it.first.lowercase() }
 }
+
+/**
+ * Acesso real à pasta escolhida (ex.: cofre do Obsidian) para a
+ * conversa e para a chamada (v3.7): listar e ler notas pelo
+ * aplicativo, com a permissão persistente que ele deu ao escolher
+ * a pasta. Só lê dentro da pasta escolhida; nunca chaves/senhas
+ * (elas nem ficam na pasta). Bloqueante: fora da thread principal.
+ */
+object VaultAccess {
+
+    data class NoteRef(val path: String, val docId: String)
+
+    /** A pasta responde de verdade? (permissão ainda valendo) */
+    fun isAccessible(context: Context, folderUri: String): Boolean {
+        if (folderUri.isBlank()) return false
+        return try {
+            val treeUri = Uri.parse(folderUri)
+            val rootId = DocumentsContract.getTreeDocumentId(treeUri)
+            val childrenUri =
+                DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, rootId)
+            context.contentResolver.query(
+                childrenUri,
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+                null, null, null
+            )?.use { true } ?: false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Todas as notas/textos da pasta (caminho relativo), até 300. */
+    fun listNotes(
+        context: Context,
+        folderUri: String,
+        subfolder: String = ""
+    ): List<NoteRef> {
+        if (folderUri.isBlank()) return emptyList()
+        val out = mutableListOf<NoteRef>()
+        try {
+            val treeUri = Uri.parse(folderUri)
+            fun walk(docId: String, prefix: String, depth: Int) {
+                if (depth > 4 || out.size >= 300) return
+                val childrenUri =
+                    DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                val entries = mutableListOf<Triple<String, String, String>>()
+                context.contentResolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE
+                    ),
+                    null, null, null
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: continue
+                        entries.add(Triple(id, name, cursor.getString(2) ?: ""))
+                    }
+                }
+                for ((id, name, mime) in entries) {
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (!name.startsWith(".")) {
+                            walk(id, prefix + name + "/", depth + 1)
+                        }
+                    } else {
+                        val lower = name.lowercase()
+                        if (lower.endsWith(".md") || lower.endsWith(".markdown") ||
+                            lower.endsWith(".txt")
+                        ) {
+                            out.add(NoteRef(prefix + name, id))
+                        }
+                    }
+                }
+            }
+            walk(DocumentsContract.getTreeDocumentId(treeUri), "", 0)
+        } catch (_: Exception) {
+            return emptyList()
+        }
+        val wanted = subfolder.trim().trim('/').lowercase()
+        val filtered = if (wanted.isBlank()) out else out.filter {
+            it.path.lowercase().startsWith("$wanted/")
+        }
+        return filtered.sortedBy { it.path.lowercase() }
+    }
+
+    private fun normalizeName(name: String): String =
+        name.lowercase()
+            .removeSuffix(".md").removeSuffix(".markdown")
+            .removeSuffix(".txt")
+            .replace(Regex("[^a-z0-9à-ÿ ]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+
+    /**
+     * Lê uma nota pelo nome (aceita nome parcial e caminho com
+     * subpasta, ex.: "Agentes/Pesquisador"). Devolve
+     * (caminho, conteúdo) ou null se não achar. Se houver várias
+     * parecidas, devolve a de nome mais próximo; a lista de
+     * candidatas vai em [candidates] quando ambíguo.
+     */
+    fun readNote(
+        context: Context,
+        folderUri: String,
+        name: String,
+        candidates: MutableList<String>? = null
+    ): Pair<String, String>? {
+        val notes = listNotes(context, folderUri)
+        if (notes.isEmpty()) return null
+        val wantedPath = name.trim().trim('/').lowercase()
+        val wanted = normalizeName(name.substringAfterLast('/'))
+        if (wanted.isBlank()) return null
+        fun base(path: String) = normalizeName(path.substringAfterLast('/'))
+        val exact = notes.filter {
+            it.path.lowercase().removeSuffix(".md") == wantedPath.removeSuffix(".md") ||
+                base(it.path) == wanted
+        }
+        val partial = if (exact.isNotEmpty()) exact else notes.filter {
+            base(it.path).contains(wanted) || wanted.contains(base(it.path))
+        }
+        if (partial.isEmpty()) return null
+        if (partial.size > 1 && exact.isEmpty()) {
+            candidates?.addAll(partial.take(8).map { it.path })
+        }
+        val chosen = partial.minByOrNull { base(it.path).length } ?: return null
+        val content = try {
+            val treeUri = Uri.parse(folderUri)
+            val docUri = DocumentsContract.buildDocumentUriUsingTree(
+                treeUri, chosen.docId
+            )
+            context.contentResolver.openInputStream(docUri)?.use {
+                String(it.readBytes(), Charsets.UTF_8)
+            }.orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        if (content.isBlank()) return chosen.path to ""
+        return chosen.path to stripNoteFrontmatter(content).take(8_000)
+    }
+}

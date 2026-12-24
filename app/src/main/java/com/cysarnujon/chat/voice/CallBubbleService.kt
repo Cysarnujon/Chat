@@ -2,6 +2,7 @@ package com.cysarnujon.chat.voice
 
 import android.app.Service
 import android.content.Context
+import android.content.res.Configuration
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -78,6 +79,44 @@ class CallBubbleService : Service() {
     private fun dp(value: Int): Int =
         (value * resources.displayMetrics.density).toInt()
 
+    /** Tamanho real da tela (janela atual), para nunca cortar. */
+    private fun screenSize(): Pair<Int, Int> {
+        val wm = windowManager
+        if (Build.VERSION.SDK_INT >= 30 && wm != null) {
+            val bounds = wm.currentWindowMetrics.bounds
+            if (bounds.width() > 0 && bounds.height() > 0) {
+                return bounds.width() to bounds.height()
+            }
+        }
+        val metrics = resources.displayMetrics
+        return metrics.widthPixels to metrics.heightPixels
+    }
+
+    /** Posição sempre inteira dentro da tela (v3.7). */
+    private fun clampToScreen() {
+        val layoutParams = params ?: return
+        val (screenW, screenH) = screenSize()
+        val size = dp(BUBBLE_DP)
+        layoutParams.x = layoutParams.x.coerceIn(
+            dp(4), (screenW - size - dp(4)).coerceAtLeast(dp(4))
+        )
+        layoutParams.y = layoutParams.y.coerceIn(
+            dp(4), (screenH - size - dp(4)).coerceAtLeast(dp(4))
+        )
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // Girar/redimensionar: bolinha volta inteira para a tela.
+        clampToScreen()
+        val view = bubbleView ?: return
+        val layoutParams = params ?: return
+        try {
+            windowManager?.updateViewLayout(view, layoutParams)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun showBubble() {
         if (!canShow(this)) {
             stopSelf()
@@ -147,10 +186,14 @@ class CallBubbleService : Service() {
             alpha = 1f
             // Posição lembrada (v3.6): ela fica onde ele deixar.
             val prefs = getSharedPreferences("bolinha", MODE_PRIVATE)
-            x = prefs.getInt("x", resources.displayMetrics.widthPixels - size - dp(10))
-                .coerceIn(dp(4), resources.displayMetrics.widthPixels - size - dp(4))
+            // Posição restaurada de versão anterior também é
+            // limitada: inteira dentro da tela, nunca cortada
+            // na borda (v3.7, captura dele).
+            val (screenW, screenH) = screenSize()
+            x = prefs.getInt("x", screenW - size - dp(10))
+                .coerceIn(dp(4), (screenW - size - dp(4)).coerceAtLeast(dp(4)))
             y = prefs.getInt("y", dp(140))
-                .coerceIn(dp(24), resources.displayMetrics.heightPixels - size - dp(24))
+                .coerceIn(dp(4), (screenH - size - dp(4)).coerceAtLeast(dp(4)))
         }
         params = layoutParams
         root.setOnTouchListener(BubbleTouchListener())
@@ -178,6 +221,15 @@ class CallBubbleService : Service() {
 
     /** Anel discreto: ouvindo/falando/controlando. */
     fun updateRing() {
+        clampToScreen()
+        bubbleView?.let { view ->
+            params?.let { layoutParams ->
+                try {
+                    windowManager?.updateViewLayout(view, layoutParams)
+                } catch (_: Exception) {
+                }
+            }
+        }
         val color = when {
             // Modo quieta/vídeo/espera: anel roxo discreto (v2.8).
             stateModeSilenced -> "#C084FC"
@@ -310,23 +362,14 @@ class CallBubbleService : Service() {
                     val dy = (event.rawY - touchY).toInt()
                     if (abs(dx) > dp(8) || abs(dy) > dp(8)) {
                         moved = true
-                        val size = dp(BUBBLE_DP)
-                        layoutParams.x = (startX + dx).coerceIn(
-                            dp(4),
-                            resources.displayMetrics.widthPixels -
-                                size - dp(4)
-                        )
-                        layoutParams.y = (startY + dy).coerceIn(
-                            dp(24),
-                            resources.displayMetrics.heightPixels -
-                                size - dp(24)
-                        )
+                        layoutParams.x = startX + dx
+                        layoutParams.y = startY + dy
+                        clampToScreen()
                         try {
                             wm.updateViewLayout(view, layoutParams)
                         } catch (_: Exception) {
                         }
-                        val screenH =
-                            resources.displayMetrics.heightPixels
+                        val screenH = screenSize().second
                         if (event.rawY > screenH * 0.78f) {
                             showCloseTarget()
                         } else if (!longPressShown) {
@@ -336,8 +379,7 @@ class CallBubbleService : Service() {
                     return true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val screenH = resources.displayMetrics.heightPixels
-                    val screenW = resources.displayMetrics.widthPixels
+                    val screenH = screenSize().second
                     val overClose = closeTarget != null &&
                         event.rawY > screenH * 0.78f
                     hideCloseTarget()
@@ -359,13 +401,7 @@ class CallBubbleService : Service() {
                     // Livre (v3.6, pedido dele): fica exatamente
                     // onde ele soltar, em qualquer lado/tela, sem
                     // grudar no canto; só nunca cortada na borda.
-                    val size = dp(BUBBLE_DP)
-                    layoutParams.x = layoutParams.x.coerceIn(
-                        dp(4), screenW - size - dp(4)
-                    )
-                    layoutParams.y = layoutParams.y.coerceIn(
-                        dp(24), screenH - size - dp(24)
-                    )
+                    clampToScreen()
                     getSharedPreferences("bolinha", MODE_PRIVATE)
                         .edit()
                         .putInt("x", layoutParams.x)

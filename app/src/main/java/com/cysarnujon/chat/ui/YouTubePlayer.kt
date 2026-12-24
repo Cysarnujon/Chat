@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -111,20 +112,29 @@ fun extractYouTubeVideos(text: String): List<YouTubeVideo> {
 private val thumbnailCache = ConcurrentHashMap<String, Bitmap>()
 private val titleCache = ConcurrentHashMap<String, String>()
 
-private suspend fun loadThumbnail(id: String): Bitmap? {
+private suspend fun loadThumbnail(id: String, isShort: Boolean = false): Bitmap? {
     thumbnailCache[id]?.let { return it }
     return withContext(Dispatchers.IO) {
-        try {
-            val conn = URL("https://i.ytimg.com/vi/$id/hqdefault.jpg")
-                .openConnection() as HttpURLConnection
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.inputStream.use { input ->
-                BitmapFactory.decodeStream(input)?.also { thumbnailCache[id] = it }
+        // Shorts: miniatura na proporção original (retrato); a comum
+        // (hqdefault, 4:3 com barras) esticava/zoomava no bloco 9:16.
+        val names = if (isShort) listOf("oardefault.jpg", "hqdefault.jpg")
+        else listOf("hqdefault.jpg")
+        var bitmap: Bitmap? = null
+        for (name in names) {
+            try {
+                val conn = URL("https://i.ytimg.com/vi/$id/$name")
+                    .openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 8000
+                bitmap = conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                // 120x90 é o placeholder de miniatura inexistente.
+                if (bitmap != null && bitmap.width > 120) break
+                bitmap = null
+            } catch (e: Exception) {
+                bitmap = null
             }
-        } catch (e: Exception) {
-            null
         }
+        bitmap?.also { thumbnailCache[id] = it }
     }
 }
 
@@ -172,14 +182,19 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
     var title by remember(video.id) { mutableStateOf(titleCache[video.id]) }
 
     LaunchedEffect(video.id) {
-        if (thumbnail == null) thumbnail = loadThumbnail(video.id)
+        if (thumbnail == null) thumbnail = loadThumbnail(video.id, video.isShort)
         if (title == null) title = loadTitle(video)
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
+                // Mesmo tamanho do YouTube: vídeo normal largura total
+                // 16:9; Shorts 9:16 com largura contida (largura total
+                // virava um bloco altíssimo/esticado na conversa).
+                .fillMaxWidth(if (video.isShort) 0.78f else 1f)
+                .widthIn(max = if (video.isShort) 300.dp else 560.dp)
                 .aspectRatio(if (video.isShort) 9f / 16f else 16f / 9f)
                 .then(if (playing) Modifier else Modifier.clip(RoundedCornerShape(14.dp)))
                 .background(Color.Black)

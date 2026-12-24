@@ -1403,12 +1403,23 @@ fun ChatApp() {
     // Links da chamada (v2.3): URLs já colocadas na conversa nesta
     // chamada, para nunca duplicar player/cartão.
     val seenCallUrls = remember { mutableSetOf<String>() }
+    // Links mostrados NA TELA da chamada (v2.4), além de caírem na
+    // conversa: título -> URL, sem duplicar.
+    var callLinkItems by remember {
+        mutableStateOf<List<Pair<String, String>>>(emptyList())
+    }
+    fun showCallLinks(items: List<Pair<String, String>>) {
+        val known = callLinkItems.map { it.second }.toSet()
+        val fresh = items.filter { it.second !in known }
+        if (fresh.isNotEmpty()) callLinkItems = callLinkItems + fresh
+    }
     var liveSearchJob by remember { mutableStateOf<Job?>(null) }
     var lastLiveSearchQuery by remember { mutableStateOf("") }
     var lastLiveSearchAt by remember { mutableStateOf(0L) }
 
     /** Coloca os links da pesquisa na conversa (sem duplicar URL). */
     fun addCallLinksMessage(query: String, results: List<WebResult>) {
+        showCallLinks(results.map { it.title to it.url })
         val conv = ensureConversation()
         val alreadyThere = conv.messages
             .flatMap { CallSearch.extractUrls(it.text) }.toSet() + seenCallUrls
@@ -1428,8 +1439,10 @@ fun ChatApp() {
 
     /** URLs citadas na transcrição da IA caem na conversa (player/cartão). */
     fun addCitedCallLinks(modelText: String) {
-        val urls = CallSearch.extractUrls(modelText)
-            .filter { it !in seenCallUrls }
+        val urls = CallSearch.prepareCitedUrls(
+            CallSearch.extractUrls(modelText)
+        ).filter { it !in seenCallUrls }
+        showCallLinks(urls.map { "" to it })
         if (urls.isEmpty()) return
         val conv = ensureConversation()
         val alreadyThere = conv.messages
@@ -1464,6 +1477,10 @@ fun ChatApp() {
         } else {
             callStatus = "Falando..."
             callTranscript = reply.take(280)
+            showCallLinks(
+                CallSearch.prepareCitedUrls(CallSearch.extractUrls(reply))
+                    .map { "" to it }
+            )
             speakReply(reply) {
                 if (currentCallActive) startListeningInCall()
             }
@@ -1487,9 +1504,12 @@ fun ChatApp() {
         scope.launch {
             try {
                 val results = withContext(Dispatchers.IO) {
-                    WebSearch.search(query, maxResults = 5)
+                    CallSearch.searchForCall(
+                        query, CallSearch.wantsVideo(spoken)
+                    )
                 }
                 seenCallUrls.addAll(results.map { it.url })
+                showCallLinks(results.map { it.title to it.url })
                 if (!currentCallActive) return@launch
                 callStatus = "Pensando..."
                 sendMessage(
@@ -1541,14 +1561,16 @@ fun ChatApp() {
             callStatus = "Pesquisando na internet..."
             try {
                 val results = withContext(Dispatchers.IO) {
-                    WebSearch.search(query, maxResults = 5)
+                    CallSearch.searchForCall(
+                        query, CallSearch.wantsVideo(userText)
+                    )
                 }
                 if (!currentCallActive) return@launch
                 addCallLinksMessage(query, results)
                 val injected = liveCall?.sendTextContext(
                     "[Mensagem do aplicativo: resultados da pesquisa que o " +
-                        "usuário pediu falando. Os links já estão na " +
-                        "conversa. Responda falando sobre o que achou, sem " +
+                        "usuário pediu falando. Os links já estão na tela " +
+                        "da chamada e na conversa. Responda falando sobre o que achou, sem " +
                         "ler as URLs.]\n" +
                         ChatApi.webResultsContext(query, results, spokenCall = true)
                 ) == true
@@ -1597,6 +1619,7 @@ fun ChatApp() {
         callTranscript = ""
         liveError = null
         seenCallUrls.clear()
+        callLinkItems = emptyList()
         activeConversation()?.let { conv ->
             seenCallUrls.addAll(
                 conv.messages.flatMap { CallSearch.extractUrls(it.text) }
@@ -1617,7 +1640,7 @@ fun ChatApp() {
                     provider, liveModel, agent,
                     memoryText = memoryText, brainText = brainText()
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
-                    "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, coloca os links na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta.",
+                    "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta.",
                 onStatus = { status -> scope.launch { if (callActive) callStatus = status } },
                 onTranscript = { text -> scope.launch { if (callActive) callTranscript = text } },
                 onError = { msg ->
@@ -3008,6 +3031,7 @@ fun ChatApp() {
                     callActive = false
                     startCall()
                 },
+                callLinks = callLinkItems,
                 liveError = liveError,
                 onRetryLive = {
                     liveCall?.stop(); liveCall = null
@@ -4592,6 +4616,7 @@ private fun CallOverlay(
     listening: Boolean,
     liveModel: String? = null,
     onLiveModelChange: ((String) -> Unit)? = null,
+    callLinks: List<Pair<String, String>> = emptyList(),
     liveError: String? = null,
     onRetryLive: (() -> Unit)? = null,
     onUseCommonCall: (() -> Unit)? = null,
@@ -4601,133 +4626,254 @@ private fun CallOverlay(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        // Na janelinha flutuante a tela é compacta: ícone, estado e
-        // transcrição curta. Tocar na janelinha volta para o app; o
-        // botão Encerrar da janelinha fica nos controles do PiP.
+        if (inPip) {
+            // Janelinha flutuante compacta: título, estado e transcrição
+            // curta, sem carinha de robô. Tocar volta para o app; o
+            // Encerrar fica nos controles do PiP/notificação.
+            Column(
+                modifier = Modifier.fillMaxSize().padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (listening) Color(0xFF4ADE80)
+                                else MaterialTheme.colorScheme.outline
+                            )
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        providerName,
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (transcript.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        transcript,
+                        style = MaterialTheme.typography.bodyMedium,
+                        textAlign = TextAlign.Center,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            return@Surface
+        }
+
+        // Tela da chamada organizada (v2.4): título centralizado no
+        // topo, desligar em cima no canto do botão de chamar, modelos
+        // num seletor só e área rolável com texto e links (player do
+        // YouTube/cartão de site) aparecendo durante a chamada.
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    if (inPip) Modifier.padding(12.dp)
-                    else Modifier
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .padding(28.dp)
-                ),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Box(
-                modifier = Modifier
-                    .size(if (inPip) 56.dp else 122.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surface)
-                    .border(
-                        width = if (listening) 2.dp else 1.dp,
-                        color = if (listening) Color(0xFF4ADE80) else MaterialTheme.colorScheme.outline,
-                        shape = CircleShape
-                    ),
+                modifier = Modifier.fillMaxWidth().height(56.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    Icons.Filled.SmartToy,
-                    contentDescription = null,
-                    modifier = Modifier.size(if (inPip) 28.dp else 56.dp)
-                )
-            }
-            Spacer(Modifier.height(if (inPip) 8.dp else 24.dp))
-            Text(
-                providerName,
-                style = if (inPip) MaterialTheme.typography.titleMedium
-                else MaterialTheme.typography.titleLarge,
-                textAlign = TextAlign.Center,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                status,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(if (inPip) 8.dp else 16.dp))
-            Text(
-                transcript,
-                style = if (inPip) MaterialTheme.typography.bodyMedium
-                else MaterialTheme.typography.bodyLarge,
-                textAlign = TextAlign.Center,
-                maxLines = if (inPip) 3 else Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.heightIn(min = if (inPip) 0.dp else 52.dp)
-            )
-            if (liveError != null) {
                 Text(
-                    liveError,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center
+                    providerName,
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 60.dp)
                 )
-                Spacer(Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (onRetryLive != null) {
-                        Button(onClick = onRetryLive) { Text("Tentar de novo") }
-                    }
-                    if (onUseCommonCall != null) {
-                        OutlinedButton(onClick = onUseCommonCall) { Text("Usar chamada comum") }
-                    }
-                }
-            }
-            if (!inPip && liveModel != null && onLiveModelChange != null) {
-                Spacer(Modifier.height(18.dp))
-                Text(
-                    "Modelo de voz ao vivo",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.height(8.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    GEMINI_LIVE_MODELS.chunked(2).forEach { rowModels ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            rowModels.forEach { model ->
-                                val selected = model == liveModel
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .background(
-                                            if (selected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceVariant
-                                        )
-                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(999.dp))
-                                        .clickable { if (!selected) onLiveModelChange(model) }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
-                                ) {
-                                    Text(
-                                        model,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = FontWeight.SemiBold, fontSize = 13.sp
-                                        ),
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                        Spacer(Modifier.height(8.dp))
-                    }
-                }
-            }
-            if (!inPip) {
-                Spacer(Modifier.height(26.dp))
                 Surface(
                     shape = CircleShape,
                     color = Color(0xFFE03131),
                     contentColor = Color.White,
-                    modifier = Modifier.size(70.dp).clickable { onEnd() }
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .size(48.dp)
+                        .clickable { onEnd() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Filled.CallEnd, contentDescription = "Encerrar chamada", modifier = Modifier.size(30.dp))
+                        Icon(
+                            Icons.Filled.CallEnd,
+                            contentDescription = "Encerrar chamada",
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (listening) Color(0xFF4ADE80)
+                            else MaterialTheme.colorScheme.outline
+                        )
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    status,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (liveModel != null && onLiveModelChange != null) {
+                Spacer(Modifier.height(10.dp))
+                var modelMenuOpen by remember { mutableStateOf(false) }
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.outline,
+                                RoundedCornerShape(999.dp)
+                            )
+                            .clickable { modelMenuOpen = true }
+                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            liveModel,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.SemiBold, fontSize = 14.sp
+                            ),
+                            maxLines = 1
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            Icons.Filled.KeyboardArrowDown,
+                            contentDescription = "Escolher modelo de voz ao vivo",
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = modelMenuOpen,
+                        onDismissRequest = { modelMenuOpen = false }
+                    ) {
+                        GEMINI_LIVE_MODELS.forEach { model ->
+                            DropdownMenuItem(
+                                text = { Text(model) },
+                                trailingIcon = if (model == liveModel) {
+                                    {
+                                        Icon(
+                                            Icons.Filled.Check,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else null,
+                                onClick = {
+                                    modelMenuOpen = false
+                                    if (model != liveModel) {
+                                        onLiveModelChange(model)
+                                    }
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            val listState = rememberLazyListState()
+            LaunchedEffect(callLinks.size) {
+                if (callLinks.isNotEmpty()) {
+                    listState.animateScrollToItem(
+                        listState.layoutInfo.totalItemsCount - 1
+                    )
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (transcript.isNotBlank()) {
+                    item(key = "transcript") {
+                        Text(
+                            transcript,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+                if (liveError != null) {
+                    item(key = "live-error") {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                liveError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (onRetryLive != null) {
+                                    Button(onClick = onRetryLive) {
+                                        Text("Tentar de novo")
+                                    }
+                                }
+                                if (onUseCommonCall != null) {
+                                    OutlinedButton(onClick = onUseCommonCall) {
+                                        Text("Usar chamada comum")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                items(callLinks, key = { it.second }) { (title, url) ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (title.isNotBlank()) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        val videos = extractYouTubeVideos(url)
+                        if (videos.isNotEmpty()) {
+                            videos.forEach { video ->
+                                YouTubeEmbed(video, Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            LinkPreviewCard(url, Modifier.fillMaxWidth())
+                        }
                     }
                 }
             }
@@ -6931,10 +7077,14 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         "Links na chamada de voz",
         "Na chamada (ao vivo ou comum), peça falando para pesquisar " +
             "algo, procurar um vídeo ou mandar um link: o aplicativo " +
-            "pesquisa na internet, coloca os links na conversa igual " +
-            "ao chat (vídeo do YouTube vira player e site vira cartão " +
+            "pesquisa na internet e mostra os links na tela da " +
+            "chamada e na conversa igual ao chat (vídeo do YouTube " +
+            "vira player no tamanho do YouTube e site vira cartão " +
             "de prévia) e a IA responde falando sobre o que achou, " +
-            "sem ler os endereços em voz alta."
+            "sem ler os endereços em voz alta. Na tela da chamada, o " +
+            "botão de desligar fica em cima, no canto onde fica o " +
+            "botão de chamar, e os modelos da voz ao vivo ficam num " +
+            "seletor."
     )
     Aviso(
         "Janelinha flutuante da chamada",

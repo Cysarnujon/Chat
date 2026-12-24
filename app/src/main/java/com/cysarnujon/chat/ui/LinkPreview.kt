@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Language
@@ -87,6 +88,12 @@ fun extractPreviewLinks(text: String): List<String> {
         var url = match.value.trimEnd('.', ',', ';', ':', '!', '?')
         if (url.endsWith(")") && !url.contains("(")) url = url.dropLast(1)
         if (url.isEmpty() || !seen.add(url)) continue
+        // YouTube nunca vira cartão de página: vídeo vira player e
+        // página de busca/canal/playlist não vira bloco grande.
+        val host = domainOf(url)
+        if (host == "youtu.be" || host.endsWith("youtube.com") ||
+            host.endsWith("youtube-nocookie.com")
+        ) continue
         if (extractYouTubeVideos(url).isNotEmpty()) continue
         links.add(url)
         if (links.size >= 3) break
@@ -365,9 +372,11 @@ fun LinkPreviewCard(url: String, modifier: Modifier = Modifier) {
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = data.title ?: "Imagem do link",
                     modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
                         .fillMaxWidth()
-                        .aspectRatio(1.91f)
-                        .heightIn(max = 260.dp),
+                        .widthIn(max = 560.dp)
+                        .heightIn(max = 220.dp)
+                        .aspectRatio(1.91f),
                     contentScale = ContentScale.Crop
                 )
             }

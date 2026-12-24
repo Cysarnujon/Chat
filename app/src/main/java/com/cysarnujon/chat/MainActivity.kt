@@ -249,6 +249,7 @@ import com.cysarnujon.chat.voice.GeminiLiveCall
 import com.cysarnujon.chat.voice.PcmPlayer
 import com.cysarnujon.chat.voice.VoiceRecognizer
 import com.cysarnujon.chat.voice.WavRecorder
+import com.cysarnujon.chat.voice.VoiceSessions
 import com.cysarnujon.chat.voice.VoiceSpeaker
 import kotlinx.coroutines.Job
 import androidx.lifecycle.Lifecycle
@@ -283,6 +284,11 @@ class MainActivity : ComponentActivity() {
     // Encerrar vindo do botão da janelinha flutuante ou da notificação.
     private val endCallReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            // v2.6: encerrar pela janelinha/notificação mata a sessão
+            // na hora, mesmo se a tela tiver sido recriada e não
+            // conhecer mais a chamada (voz órfã).
+            VoiceSessions.stopAll(context ?: this@MainActivity)
+            CallState.active = false
             PendingIntents.endCall = true
         }
     }
@@ -301,6 +307,15 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         try { unregisterReceiver(endCallReceiver) } catch (_: Exception) {}
+        // v2.6: tela destruída/recriada (troca de navegação botão/
+        // gesto, tema, fonte...) encerra a chamada limpa em vez de
+        // deixar a sessão falando órfã e duplicar na reabertura.
+        // Entrar na janelinha (PiP) não destrói a tela.
+        if (!isInPictureInPictureMode) {
+            VoiceSessions.stopAll(this)
+            CallState.active = false
+            CallState.inPip = false
+        }
         super.onDestroy()
     }
 
@@ -552,6 +567,11 @@ fun ChatApp() {
 
     // Voz
     var callActive by remember { mutableStateOf(false) }
+    // Geração da chamada (v2.6): callback/tarefa de chamada antiga
+    // não fala nem age na chamada nova.
+    var callGeneration by remember { mutableStateOf(0) }
+    var speakGeneration by remember { mutableStateOf(0) }
+    var commonControlJob by remember { mutableStateOf<Job?>(null) }
     var callStatus by remember { mutableStateOf("") }
     var callTranscript by remember { mutableStateOf("") }
     var callListening by remember { mutableStateOf(false) }
@@ -577,7 +597,14 @@ fun ChatApp() {
         }
     }
     val speaker = remember { VoiceSpeaker(context) }
-    DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
+    DisposableEffect(Unit) {
+        onDispose {
+            // Tela recriada/fechada: nenhuma voz sobrevive órfã (v2.6).
+            VoiceSessions.stopAll(context)
+            CallState.active = false
+            speaker.shutdown()
+        }
+    }
 
     fun toast(msg: String) = Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
 
@@ -1227,9 +1254,17 @@ fun ChatApp() {
             .replace(Regex("[ \t]+"), " ")
             .trim()
             .ifBlank { "Coloquei os links na conversa." }
+        val gen = ++speakGeneration
+        fun finishOnce() {
+            if (gen == speakGeneration) onFinished()
+        }
+        // Uma reprodução por vez: para TTS/player anteriores.
+        speaker.stop()
+        activePcmPlayer?.stop()
+        activePcmPlayer = null
         val geminiKey = store.getKey("gemini")
         if (geminiKey.isNullOrBlank()) {
-            speaker.speak(text, onFinished)
+            speaker.speak(text) { finishOnce() }
             return
         }
         scope.launch {
@@ -1245,6 +1280,7 @@ fun ChatApp() {
                         )
                     }
                 }
+                if (gen != speakGeneration) return@launch
                 val player = PcmPlayer(24000)
                 activePcmPlayer = player
                 withContext(Dispatchers.IO) {
@@ -1254,9 +1290,11 @@ fun ChatApp() {
                     player.stop()
                 }
                 if (activePcmPlayer === player) activePcmPlayer = null
-                onFinished()
+                finishOnce()
             } catch (_: Exception) {
-                speaker.speak(text, onFinished)
+                if (gen == speakGeneration) {
+                    speaker.speak(text) { finishOnce() }
+                }
             }
         }
     }
@@ -1405,6 +1443,7 @@ fun ChatApp() {
     /** Alto-falante numa resposta da IA: toca de novo para parar. */
     fun toggleSpeak(msg: ChatMessage) {
         if (speakingMsgId == msg.id) {
+            speakGeneration++
             speaker.stop()
             activePcmPlayer?.stop()
             activePcmPlayer = null
@@ -1540,10 +1579,12 @@ fun ChatApp() {
             ChatMessage(role = "user", text = spoken)
         )).toMutableList()
         callStatus = "Controlando o celular..."
-        scope.launch {
+        val gen = callGeneration
+        commonControlJob?.cancel()
+        commonControlJob = scope.launch {
             var finalSpeech = ""
             var steps = 0
-            while (currentCallActive && steps < 20) {
+            while (currentCallActive && gen == callGeneration && steps < 20) {
                 steps++
                 var reply = ""
                 var error: String? = null
@@ -1570,7 +1611,7 @@ fun ChatApp() {
                 } catch (e: Exception) {
                     error = e.message ?: "erro ao falar com o provedor"
                 }
-                if (!currentCallActive) return@launch
+                if (!currentCallActive || gen != callGeneration) return@launch
                 if (error != null || reply.isBlank()) {
                     finalSpeech = "Não consegui controlar o celular agora: " +
                         (error ?: "o modelo não respondeu.")
@@ -1611,7 +1652,7 @@ fun ChatApp() {
                         action.optJSONObject("argumentos") ?: JSONObject()
                     )
                 }
-                if (!currentCallActive) return@launch
+                if (!currentCallActive || gen != callGeneration) return@launch
                 history.add(ChatMessage(role = "assistant", text = reply))
                 history.add(
                     ChatMessage(
@@ -1637,7 +1678,7 @@ fun ChatApp() {
                 }
             }
             PhoneControl.finishTask()
-            if (!currentCallActive) return@launch
+            if (!currentCallActive || gen != callGeneration) return@launch
             if (finalSpeech.isBlank()) {
                 finalSpeech = "Parei por aqui para não ficar em laço. " +
                     "Me diga como quer continuar."
@@ -1750,6 +1791,7 @@ fun ChatApp() {
      */
     fun maybeLiveSearch(userText: String) {
         if (!CallSearch.isSearchRequest(userText)) return
+        val gen = callGeneration
         val query = CallSearch.extractQuery(userText)
         val now = System.currentTimeMillis()
         if (query == lastLiveSearchQuery && now - lastLiveSearchAt < 60_000) return
@@ -1757,7 +1799,7 @@ fun ChatApp() {
         liveSearchJob = scope.launch {
             // Espera terminar de falar: trecho novo cancela e reagenda.
             kotlinx.coroutines.delay(1500)
-            if (!currentCallActive) return@launch
+            if (!currentCallActive || gen != callGeneration) return@launch
             lastLiveSearchQuery = query
             lastLiveSearchAt = System.currentTimeMillis()
             callStatus = "Pesquisando na internet..."
@@ -1767,7 +1809,7 @@ fun ChatApp() {
                         query, CallSearch.wantsVideo(userText)
                     )
                 }
-                if (!currentCallActive) return@launch
+                if (!currentCallActive || gen != callGeneration) return@launch
                 addCallLinksMessage(query, results)
                 val injected = liveCall?.sendTextContext(
                     "[Mensagem do aplicativo: resultados da pesquisa que o " +
@@ -1780,7 +1822,7 @@ fun ChatApp() {
                     callStatus = "Achei os links e coloquei na conversa."
                 }
             } catch (e: Exception) {
-                if (!currentCallActive) return@launch
+                if (!currentCallActive || gen != callGeneration) return@launch
                 addErrorMessage(
                     "Não consegui pesquisar \"$query\" agora: " +
                         (e.message ?: "erro na busca.")
@@ -1816,6 +1858,14 @@ fun ChatApp() {
     DisposableEffect(Unit) { onDispose { callRecognizer.stop() } }
 
     fun startCall() {
+        // v2.6: chamada nova só nasce depois de matar qualquer
+        // sessão anterior (inclusive órfã de tela recriada).
+        VoiceSessions.stopAll(context)
+        liveCall = null
+        liveSearchJob?.cancel(); liveSearchJob = null
+        commonControlJob?.cancel(); commonControlJob = null
+        speakGeneration++
+        val gen = ++callGeneration
         callActive = true
         CallState.active = true
         callTranscript = ""
@@ -1847,11 +1897,11 @@ fun ChatApp() {
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
                     "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta." +
                     PhoneControl.systemInstruction(),
-                onStatus = { status -> scope.launch { if (callActive) callStatus = status } },
-                onTranscript = { text -> scope.launch { if (callActive) callTranscript = text } },
+                onStatus = { status -> scope.launch { if (callActive && gen == callGeneration) callStatus = status } },
+                onTranscript = { text -> scope.launch { if (callActive && gen == callGeneration) callTranscript = text } },
                 onError = { msg ->
                     scope.launch {
-                        if (!callActive) return@launch
+                        if (!callActive || gen != callGeneration) return@launch
                         // Fica na tela da chamada mostrando o erro/diagnóstico,
                         // com Tentar de novo e Usar chamada comum (v2.1).
                         liveCall?.stop(); liveCall = null
@@ -1862,7 +1912,7 @@ fun ChatApp() {
                 },
                 onUserTranscript = { text ->
                     scope.launch {
-                        if (!callActive) return@launch
+                        if (!callActive || gen != callGeneration) return@launch
                         // Parar/confirmar o controle do celular (v2.5).
                         if (PhoneControl.noteUserSpeech(text)) {
                             liveCall?.sendTextContext(
@@ -1880,10 +1930,10 @@ fun ChatApp() {
                 },
                 onTurnComplete = { _, modelText ->
                     scope.launch {
-                        if (callActive && modelText.isNotBlank()) {
+                        if (callActive && gen == callGeneration && modelText.isNotBlank()) {
                             addCitedCallLinks(modelText)
                         }
-                        if (callActive) PhoneControl.finishTask()
+                        if (callActive && gen == callGeneration) PhoneControl.finishTask()
                     }
                 },
                 toolDeclarations = PhoneControl.toolDeclarations(),
@@ -1893,6 +1943,7 @@ fun ChatApp() {
                 },
                 onToolsUnavailable = {
                     scope.launch {
+                        if (gen != callGeneration) return@launch
                         toolsUnavailable = true
                         if (callActive) {
                             callStatus = "Controle do celular indisponível " +
@@ -1911,6 +1962,10 @@ fun ChatApp() {
     }
 
     fun endCall() {
+        // v2.6: desligar mata tudo, inclusive sessão órfã que esta
+        // tela não conhece; tarefas pendentes não falam depois.
+        callGeneration++
+        speakGeneration++
         PhoneControl.stop()
         pendingCommonControl = null
         callActive = false
@@ -1918,13 +1973,17 @@ fun ChatApp() {
         liveError = null
         liveSearchJob?.cancel()
         liveSearchJob = null
+        commonControlJob?.cancel()
+        commonControlJob = null
         liveCall?.stop()
         liveCall = null
         callUsesLive = false
+        callListening = false
         callRecognizer.stop()
         speaker.stop()
         activePcmPlayer?.stop()
         activePcmPlayer = null
+        VoiceSessions.stopAll(context)
         callStatus = ""
         callTranscript = ""
         CallForegroundService.stop(context)
@@ -2178,7 +2237,7 @@ fun ChatApp() {
     LaunchedEffect(PendingIntents.endCall) {
         if (PendingIntents.endCall) {
             PendingIntents.endCall = false
-            if (callActive) endCall()
+            endCall()
             (context as? MainActivity)?.closePipIfNeeded()
         }
     }
@@ -7489,7 +7548,9 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "de acessibilidade do Android (o passo a passo está lá). " +
             "Com ela ligada, na chamada de voz você pode pedir falando " +
             "para a IA controlar o celular, dentro de outros " +
-            "aplicativos também: abrir aplicativo pelo nome, tocar em " +
+            "aplicativos também: abrir aplicativo pelo nome (direto, " +
+            "sem passar pela gaveta; a gaveta de aplicativos ela abre " +
+            "quando você pedir a gaveta), tocar em " +
             "botão ou item pelo nome, rolar e deslizar, escrever em " +
             "campo, voltar, ir para a tela inicial, ver os recentes e " +
             "as notificações, esperar e ler o que está na tela para " +
@@ -7515,7 +7576,10 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "por cima dos outros aplicativos, igual à chamada do " +
             "Muse. Toque na janelinha para voltar e use o botão " +
             "Encerrar dela ou o da notificação da chamada para " +
-            "desligar. Se a janelinha não aparecer, confira nas " +
+            "desligar. Só existe uma chamada por vez: desligar, " +
+            "fechar o aplicativo ou tirar dos recentes encerra a voz " +
+            "de verdade, sem ficar falando escondido. Se a janelinha " +
+            "não aparecer, confira nas " +
             "configurações do Android, em Aplicativos → Chat, se a " +
             "opção de janela flutuante/Picture-in-Picture está " +
             "permitida; sem ela, a chamada continua pela notificação."

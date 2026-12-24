@@ -37,11 +37,13 @@
         android:theme="@style/Theme.Chat">
 
         <!-- supportsPictureInPicture: chamada continua na janelinha
-             flutuante ao sair do app (v2.3). configChanges evita
-             recriar a tela ao entrar/sair da janelinha. -->
+             flutuante ao sair do app (v2.3). configChanges amplo
+             (v2.6) evita recriar a tela — e duplicar a voz da
+             chamada — ao trocar navegação botão/gesto, tema,
+             fonte, idioma ou entrar/sair da janelinha. -->
         <activity
             android:name=".MainActivity"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|density|uiMode|fontScale|locale|layoutDirection|keyboard|navigation|touchscreen|colorMode|mcc|mnc"
             android:launchMode="singleTop"
             android:exported="true"
             android:resizeableActivity="true"

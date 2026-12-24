@@ -131,7 +131,9 @@ object PhoneControl {
                 "controla|controlar|mexe|mexer|entra|entrar|fecha|fechar)\\b" +
                 ".*\\b(celular|tela|aplicativo|app|botao|whatsapp|youtube|" +
                 "instagram|configuracoes|galeria|camera|navegador|chrome|" +
-                "mensagem|inicio|notificacoes)\\b|" +
+                "mensagem|inicio|notificacoes|gaveta)\\b|" +
+                "\\b(abre|abrir|mostra|mostrar) (a |o )?" +
+                "(gaveta|menu de aplicativos|todos os aplicativos)\\b|" +
                 "\\b(abre|abrir|entra|entrar) (o|a|no|na) \\w+|" +
                 "\\btoca (no|na|em) \\w+|\\bclica (no|na|em) \\w+|" +
                 "\\b(volta|vai) (para|pra) (o inicio|a tela inicial)\\b"
@@ -195,6 +197,17 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "abrir_gaveta",
+                    "Abre a gaveta de aplicativos (todos os aplicativos) " +
+                        "da tela inicial. Use SÓ quando o usuário pedir " +
+                        "a gaveta/menu de aplicativos; para abrir um " +
+                        "aplicativo pelo nome, prefira abrir_aplicativo " +
+                        "direto, sem passar pela gaveta.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
                     "tocar",
                     "Toca num botão ou item da tela pelo texto ou pela " +
                         "descrição dele, do jeito que aparece em ver_tela. " +
@@ -219,7 +232,9 @@ object PhoneControl {
             .put(
                 tool(
                     "deslizar",
-                    "Rola/desliza a tela para cima, baixo, esquerda ou direita.",
+                    "Rola a tela: baixo = dedo sobe e o conteúdo desce; " +
+                        "cima = dedo desce. Para a gaveta de " +
+                        "aplicativos use abrir_gaveta, não deslizar.",
                     JSONObject().put(
                         "direcao",
                         strProp("cima, baixo, esquerda ou direita")
@@ -286,9 +301,14 @@ object PhoneControl {
         "\nVocê PODE controlar o celular do usuário quando ele pedir " +
             "falando (abrir aplicativo, tocar em botão, rolar, escrever, " +
             "voltar/início), dentro de outros aplicativos também, usando " +
-            "as ferramentas ver_tela, abrir_aplicativo, tocar, " +
-            "tocar_longo, deslizar, escrever, acao_global, esperar e " +
-            "pedir_permissao. Antes de tocar, use ver_tela para saber o " +
+            "as ferramentas ver_tela, abrir_aplicativo, abrir_gaveta, " +
+            "tocar, tocar_longo, deslizar, escrever, acao_global, " +
+            "esperar e pedir_permissao. Para abrir um aplicativo pelo " +
+            "nome, use abrir_aplicativo direto, sem abrir a gaveta; " +
+            "abrir_gaveta é só quando ele pedir a gaveta/menu de " +
+            "aplicativos. Se cair na busca global do celular, volte " +
+            "com acao_global voltar e corrija, sem ficar preso nela. " +
+            "Antes de tocar, use ver_tela para saber o " +
             "que está na tela e toque pelo texto exato do item. Depois de " +
             "cada ação você recebe o resultado e a tela nova: continue " +
             "até concluir o pedido, falando de forma breve o que está " +
@@ -308,11 +328,15 @@ object PhoneControl {
         "O usuário pediu para você controlar o celular dele. Responda " +
             "SOMENTE com um JSON válido, sem texto fora dele, neste " +
             "formato: {\"falar\":\"frase curta para falar ao usuário\"," +
-            "\"acao\":{\"nome\":\"ver_tela|abrir_aplicativo|tocar|" +
-            "tocar_longo|deslizar|escrever|acao_global|esperar|" +
+            "\"acao\":{\"nome\":\"ver_tela|abrir_aplicativo|" +
+            "abrir_gaveta|tocar|tocar_longo|deslizar|escrever|" +
+            "acao_global|esperar|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
-            "abrir_aplicativo {nome}; tocar/tocar_longo {texto, " +
+            "abrir_aplicativo {nome} (prefira abrir direto pelo " +
+            "nome; abrir_gaveta {} só se ele pedir a gaveta/menu de " +
+            "aplicativos; se cair na busca global, volte e corrija); " +
+            "tocar/tocar_longo {texto, " +
             "confirmado}; deslizar {direcao: cima|baixo|esquerda|direita}; " +
             "escrever {texto, substituir, enviar, confirmado}; " +
             "acao_global {acao: voltar|inicio|recentes|notificacoes}; " +
@@ -397,6 +421,7 @@ object PhoneControl {
                     )
                 }
                 "abrir_aplicativo" -> openApp(context, args.optString("nome"))
+                "abrir_gaveta" -> openAppDrawer()
                 "tocar" -> tap(args, longPress = false)
                 "tocar_longo" -> tap(args, longPress = true)
                 "deslizar" -> swipe(args.optString("direcao"))
@@ -430,6 +455,7 @@ object PhoneControl {
     private fun describeAction(name: String, args: JSONObject): String =
         when (name) {
             "abrir_aplicativo" -> "Abrindo ${args.optString("nome")}..."
+            "abrir_gaveta" -> "Abrindo a gaveta de aplicativos..."
             "tocar" -> "Tocando em \"${args.optString("texto")}\"..."
             "tocar_longo" -> "Segurando \"${args.optString("texto")}\"..."
             "deslizar" -> "Rolando a tela..."
@@ -716,6 +742,199 @@ object PhoneControl {
             } else {
                 "Achei \"${found.label}\", mas o toque não funcionou " +
                     "(pode ser tela protegida)."
+            },
+            screenSummary()
+        )
+    }
+
+    // ---- Gaveta de aplicativos (v2.6) ----
+    // Relato do usuário (realme): deslizar para abrir a gaveta caía
+    // na busca global do launcher. Estratégia: ir para a tela
+    // inicial, tentar o botão da gaveta se existir, senão gestos a
+    // partir da borda inferior; depois de cada tentativa, LER a
+    // tela — se caiu na busca global, voltar e tentar de outro
+    // jeito. Resultado sempre honesto sobre o que abriu.
+
+    private fun screenNodes(): Pair<String, List<NodeInfo>> {
+        val svc = service() ?: return "" to emptyList()
+        val root = try {
+            svc.rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        } ?: return "" to emptyList()
+        return (root.packageName?.toString().orEmpty()) to collectNodes(root)
+    }
+
+    /** Tela de busca global do launcher (não é a gaveta). */
+    private fun looksLikeGlobalSearch(
+        pkg: String,
+        nodes: List<NodeInfo>
+    ): Boolean {
+        val p = pkg.lowercase()
+        if ("globalsearch" in p || "global_search" in p ||
+            "search" in p && "launcher" in p
+        ) return true
+        val labels = nodes.map { normalize(it.label) }
+        val searchHints = listOf(
+            "busca global", "pesquisa global", "pesquisar no celular",
+            "pesquisar no aparelho", "buscar no celular",
+            "pesquisas recentes", "buscas recentes"
+        )
+        if (labels.any { label -> searchHints.any { it in label } }) {
+            return true
+        }
+        // Campo de busca focado com pouquíssimos itens = busca, não
+        // gaveta (a gaveta mostra muitos aplicativos).
+        val focusedField = nodes.any {
+            it.node.isEditable && it.node.isFocused
+        }
+        return focusedField && nodes.size < 12 &&
+            labels.any { "pesquis" in it || "busc" in it }
+    }
+
+    /** Gaveta aberta: muitos aplicativos visíveis numa grade/lista. */
+    private fun looksLikeDrawer(nodes: List<NodeInfo>): Boolean {
+        if (nodes.size >= 16) return true
+        val labels = nodes.map { normalize(it.label) }
+        return nodes.size >= 10 && labels.any {
+            it == "todos os aplicativos" || "gaveta" in it
+        }
+    }
+
+    private fun openAppDrawer(): JSONObject {
+        val svc = service() ?: return notEnabledResult()
+        // 1) Tela inicial primeiro (a gaveta mora nela).
+        try {
+            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        } catch (_: Exception) {
+        }
+        Thread.sleep(900)
+        if (stopped.get()) {
+            return result(false, "O usuário mandou parar.", screenSummary())
+        }
+        var (pkg, nodes) = screenNodes()
+        if (looksLikeGlobalSearch(pkg, nodes)) {
+            try {
+                svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            } catch (_: Exception) {
+            }
+            Thread.sleep(700)
+        }
+        // 2) Botão da gaveta, se o launcher mostrar um.
+        val drawerButton = listOf(
+            "Gaveta de aplicativos", "Todos os aplicativos",
+            "Aplicativos", "Apps", "Menu de aplicativos"
+        ).firstNotNullOfOrNull { findNode(it) }
+        if (drawerButton != null && drawerButton.node.isClickable) {
+            var ok = try {
+                drawerButton.node.performAction(
+                    AccessibilityNodeInfo.ACTION_CLICK
+                )
+            } catch (_: Exception) {
+                false
+            }
+            if (!ok) {
+                ok = tapAt(
+                    drawerButton.bounds.centerX(),
+                    drawerButton.bounds.centerY(),
+                    longPress = false
+                )
+            }
+            if (ok) {
+                Thread.sleep(1000)
+                val after = screenNodes()
+                if (looksLikeDrawer(after.second) &&
+                    !looksLikeGlobalSearch(after.first, after.second)
+                ) {
+                    return result(
+                        true,
+                        "Abri a gaveta de aplicativos pelo botão dela.",
+                        screenSummary()
+                    )
+                }
+                if (looksLikeGlobalSearch(after.first, after.second)) {
+                    try {
+                        svc.performGlobalAction(
+                            AccessibilityService.GLOBAL_ACTION_BACK
+                        )
+                    } catch (_: Exception) {
+                    }
+                    Thread.sleep(700)
+                }
+            }
+        }
+        // 3) Gestos a partir da borda inferior, variando distância e
+        // duração; conferir a tela depois de cada um.
+        val root = try {
+            svc.rootInActiveWindow
+        } catch (_: Exception) {
+            null
+        }
+        val bounds = Rect()
+        root?.getBoundsInScreen(bounds)
+        val width = if (bounds.width() > 0) bounds.width() else 1080
+        val height = if (bounds.height() > 0) bounds.height() else 1920
+        val cx = width / 2f
+        val attempts = listOf(
+            // Borda inferior até o meio, gesto firme (gaveta realme).
+            Triple(0.97f, 0.42f, 420L),
+            // Começando mais acima, mais curto e rápido.
+            Triple(0.78f, 0.34f, 280L),
+            // Longo e devagar, quase a tela toda.
+            Triple(0.94f, 0.22f, 650L)
+        )
+        var fellIntoSearch = false
+        for ((index, attempt) in attempts.withIndex()) {
+            if (stopped.get()) {
+                return result(
+                    false, "O usuário mandou parar.", screenSummary()
+                )
+            }
+            val (fromY, toY, duration) = attempt
+            val path = Path().apply {
+                moveTo(cx, height * fromY)
+                lineTo(cx, height * toY)
+            }
+            gesture(path, duration)
+            Thread.sleep(1000)
+            val after = screenNodes()
+            pkg = after.first
+            nodes = after.second
+            if (looksLikeGlobalSearch(pkg, nodes)) {
+                // Caiu na busca global: voltar e tentar de outro jeito.
+                fellIntoSearch = true
+                try {
+                    svc.performGlobalAction(
+                        AccessibilityService.GLOBAL_ACTION_BACK
+                    )
+                } catch (_: Exception) {
+                }
+                Thread.sleep(800)
+                continue
+            }
+            if (looksLikeDrawer(nodes)) {
+                return result(
+                    true,
+                    "Abri a gaveta de aplicativos" +
+                        if (index > 0) " (na tentativa ${index + 1})."
+                        else ".",
+                    screenSummary()
+                )
+            }
+        }
+        return result(
+            false,
+            if (fellIntoSearch) {
+                "Tentei abrir a gaveta de aplicativos, mas o celular " +
+                    "abriu a busca global; voltei para não ficar preso " +
+                    "nela. Diga ao usuário que não consegui abrir a " +
+                    "gaveta deste jeito e ofereça abrir o aplicativo " +
+                    "direto pelo nome (abrir_aplicativo)."
+            } else {
+                "Não consegui confirmar que a gaveta de aplicativos " +
+                    "abriu. Veja a tela abaixo, conte ao usuário o que " +
+                    "apareceu e ofereça abrir o aplicativo direto " +
+                    "pelo nome (abrir_aplicativo)."
             },
             screenSummary()
         )

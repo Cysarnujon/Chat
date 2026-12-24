@@ -44,7 +44,29 @@ class CallForegroundService : Service() {
             // chamada continua em tela cheia, só não sobrevive atrás.
             stopSelf()
         }
-        return START_STICKY
+        // v2.6: NÃO ressuscitar sozinho se o processo morrer —
+        // serviço/notificação órfãos faziam a chamada "voltar".
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Usuário removeu o app dos recentes: a chamada morre junto,
+     * sem voz, microfone ou notificação órfãos (v2.6).
+     */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        VoiceSessions.stopAll(this)
+        try {
+            sendBroadcast(Intent(ACTION_END_CALL).setPackage(packageName))
+        } catch (_: Exception) {
+        }
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    override fun onDestroy() {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
     }
 
     private fun buildNotification(status: String): Notification {

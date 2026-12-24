@@ -24,6 +24,8 @@ class VoiceRecognizer(
     val isAvailable: Boolean get() = SpeechRecognizer.isRecognitionAvailable(context)
 
     fun start() {
+        // v2.6: um reconhecedor por vez no processo inteiro.
+        VoiceSessions.registerRecognizer(this)
         if (!isAvailable) {
             onErrorPt("Reconhecimento de voz não está disponível neste aparelho.")
             return
@@ -32,12 +34,19 @@ class VoiceRecognizer(
         val rec = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer = rec
         rec.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) = onListeningChanged(true)
+            // Callback de reconhecedor morto/substituído é ignorado.
+            private fun alive(): Boolean = recognizer === rec
+            override fun onReadyForSpeech(params: Bundle?) {
+                if (alive()) onListeningChanged(true)
+            }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() = onListeningChanged(false)
+            override fun onEndOfSpeech() {
+                if (alive()) onListeningChanged(false)
+            }
             override fun onError(error: Int) {
+                if (!alive()) return
                 onListeningChanged(false)
                 onErrorPt(
                     when (error) {
@@ -55,6 +64,7 @@ class VoiceRecognizer(
             }
 
             override fun onResults(results: Bundle?) {
+                if (!alive()) return
                 onListeningChanged(false)
                 val text = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -63,6 +73,7 @@ class VoiceRecognizer(
             }
 
             override fun onPartialResults(partialResults: Bundle?) {
+                if (!alive()) return
                 val text = partialResults
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                     ?.firstOrNull().orEmpty()
@@ -84,9 +95,12 @@ class VoiceRecognizer(
     }
 
     fun stop() {
-        try { recognizer?.stopListening() } catch (_: Exception) {}
-        try { recognizer?.destroy() } catch (_: Exception) {}
+        VoiceSessions.unregisterRecognizer(this)
+        val rec = recognizer
         recognizer = null
+        try { rec?.cancel() } catch (_: Exception) {}
+        try { rec?.stopListening() } catch (_: Exception) {}
+        try { rec?.destroy() } catch (_: Exception) {}
         onListeningChanged(false)
     }
 }
@@ -95,6 +109,9 @@ class VoiceRecognizer(
 class VoiceSpeaker(context: Context) {
     private var ready = false
     private var onDone: (() -> Unit)? = null
+    // Geração da fala atual: callback de fala parada/substituída não
+    // pode religar o microfone nem continuar um laço morto (v2.6).
+    @Volatile private var speakGeneration = 0
 
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
@@ -105,14 +122,27 @@ class VoiceSpeaker(context: Context) {
     init {
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { onDone?.invoke() }
+            override fun onDone(utteranceId: String?) { finish(utteranceId) }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { onDone?.invoke() }
-            override fun onError(utteranceId: String?, errorCode: Int) { onDone?.invoke() }
+            override fun onError(utteranceId: String?) { finish(utteranceId) }
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                finish(utteranceId)
+            }
         })
     }
 
+    private fun finish(utteranceId: String?) {
+        val gen = utteranceId?.removePrefix("chat-utterance-")?.toIntOrNull()
+        if (gen == null || gen != speakGeneration) return
+        val done = onDone
+        onDone = null
+        done?.invoke()
+    }
+
     fun speak(text: String, onFinished: () -> Unit) {
+        // v2.6: uma voz do aparelho por vez; falar de novo para a anterior.
+        VoiceSessions.registerSpeaker(this)
+        val gen = ++speakGeneration
         onDone = onFinished
         val clean = text
             .replace(Regex("```[\\s\\S]*?```"), " bloco de código ")
@@ -123,14 +153,16 @@ class VoiceSpeaker(context: Context) {
             Thread {
                 var tries = 0
                 while (!ready && tries < 20) { Thread.sleep(150); tries++ }
-                if (ready) speakNow(clean) else onFinished()
+                if (gen != speakGeneration) return@Thread
+                if (ready) speakNow(clean, gen) else finish("chat-utterance-$gen")
             }.start()
             return
         }
-        speakNow(clean)
+        speakNow(clean, gen)
     }
 
-    private fun speakNow(text: String) {
+    private fun speakNow(text: String, gen: Int) {
+        if (gen != speakGeneration) return
         tts.language = Locale("pt", "BR")
         // v2.2: voz do aparelho na saída de mídia, volume máximo do app
         // (o usuário controla no volume do aparelho), igual à chamada.
@@ -146,10 +178,14 @@ class VoiceSpeaker(context: Context) {
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
         }
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "chat-utterance")
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "chat-utterance-$gen")
     }
 
     fun stop() {
+        // Invalida o callback pendente: parar não continua laço nenhum.
+        speakGeneration++
+        onDone = null
+        VoiceSessions.unregisterSpeaker(this)
         try { tts.stop() } catch (_: Exception) {}
     }
 

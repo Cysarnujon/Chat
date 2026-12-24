@@ -31,9 +31,14 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class PcmPlayer(private val sampleRate: Int = 24000) {
     private var track: AudioTrack? = null
+    @Volatile private var stopped = false
 
     @Synchronized
     fun ensureStarted() {
+        if (stopped) return
+        // v2.6: uma reprodução por vez no processo inteiro; começar
+        // esta encerra qualquer player órfão de sessão antiga.
+        VoiceSessions.registerPcm(this)
         if (track != null) return
         val minBuf = AudioTrack.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -61,7 +66,9 @@ class PcmPlayer(private val sampleRate: Int = 24000) {
 
     @Synchronized
     fun write(pcm: ByteArray) {
+        if (stopped) return
         ensureStarted()
+        if (stopped) return
         val amplified = amplifyPcm16(pcm, GAIN)
         track?.write(amplified, 0, amplified.size)
     }
@@ -96,9 +103,18 @@ class PcmPlayer(private val sampleRate: Int = 24000) {
 
     @Synchronized
     fun stop() {
+        stopped = true
+        VoiceSessions.unregisterPcm(this)
+        try { track?.pause() } catch (_: Exception) {}
+        try { track?.flush() } catch (_: Exception) {}
         try { track?.stop() } catch (_: Exception) {}
         try { track?.release() } catch (_: Exception) {}
         track = null
+    }
+
+    /** Reutilizável depois de um stop (mesma sessão reconectando). */
+    fun reset() {
+        stopped = false
     }
 }
 
@@ -113,6 +129,7 @@ class WavRecorder {
     @SuppressLint("MissingPermission")
     fun start() {
         if (recording.get()) return
+        VoiceSessions.registerRecorder(this)
         pcm.reset()
         recording.set(true)
         thread = Thread {
@@ -141,6 +158,7 @@ class WavRecorder {
 
     /** Para e devolve o WAV completo (cabeçalho + PCM). */
     fun stopToWav(): ByteArray {
+        VoiceSessions.unregisterRecorder(this)
         recording.set(false)
         try { thread?.join(600) } catch (_: Exception) {}
         thread = null
@@ -149,6 +167,7 @@ class WavRecorder {
     }
 
     fun cancel() {
+        VoiceSessions.unregisterRecorder(this)
         recording.set(false)
         try { thread?.join(300) } catch (_: Exception) {}
         thread = null
@@ -214,7 +233,7 @@ class GeminiLiveCall(
         .readTimeout(0, TimeUnit.SECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
-    private var webSocket: WebSocket? = null
+    @Volatile private var webSocket: WebSocket? = null
     private val player = PcmPlayer(24000)
     private val running = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
@@ -238,14 +257,20 @@ class GeminiLiveCall(
         (text ?: "").replace(apiKey.trim(), "***").trim().take(400)
 
     /** Falha uma única vez, fecha o socket e avisa com diagnóstico. */
+    /** Esta ainda é a sessão viva do processo? (v2.6) */
+    private fun isCurrent(): Boolean =
+        running.get() && VoiceSessions.isCurrentLive(this)
+
     private fun fail(message: String) {
+        // Callback de sessão morta/substituída: ignora, sem falar nada.
+        if (!VoiceSessions.isCurrentLive(this)) return
         // Modelo que não aceita ferramentas recusa o setup: reconecta
         // uma vez sem ferramentas (chamada normal segue; o controle
         // fica indisponível nesta chamada e o usuário é avisado).
         if (running.get() && !setupDone && toolsEnabled && !retriedWithoutTools) {
             retriedWithoutTools = true
             toolsEnabled = false
-            try { webSocket?.close(1000, "sem ferramentas") } catch (_: Exception) {}
+            try { webSocket?.cancel() } catch (_: Exception) {}
             webSocket = null
             onToolsUnavailable()
             onStatus("Este modelo não aceitou o controle do celular. Reconectando a chamada sem controle...")
@@ -255,12 +280,18 @@ class GeminiLiveCall(
         if (!running.get() || !failed.compareAndSet(false, true)) return
         running.set(false)
         setupDone = false
-        try { webSocket?.close(1000, "erro na chamada") } catch (_: Exception) {}
+        VoiceSessions.unregisterLive(this)
+        try { webSocket?.cancel() } catch (_: Exception) {}
+        webSocket = null
         player.stop()
         onError(message)
     }
 
     fun start() {
+        // v2.6: sessão nova mata qualquer sessão anterior do processo,
+        // mesmo órfã de uma tela recriada/fechada.
+        VoiceSessions.registerLive(this)
+        player.reset()
         running.set(true)
         failed.set(false)
         retriedWithoutTools = false
@@ -283,6 +314,7 @@ class GeminiLiveCall(
         val request = Request.Builder().url(url).build()
         webSocket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(ws: WebSocket, response: Response) {
+                if (ws !== webSocket || !isCurrent()) return
                 onStatus("Conectado. Aguardando o Gemini aceitar a chamada ($cleanModel, voz $cleanVoice)...")
                 val generationConfig = JSONObject()
                     .put("responseModalities", JSONArray().put("AUDIO"))
@@ -327,14 +359,20 @@ class GeminiLiveCall(
                 }
             }
 
-            override fun onMessage(ws: WebSocket, text: String) = parseMessage(text)
+            override fun onMessage(ws: WebSocket, text: String) {
+                if (ws !== webSocket || !isCurrent()) return
+                parseMessage(text)
+            }
 
             // O Gemini também manda o JSON em frames binários; sem isto o
             // setupComplete era ignorado e a tela ficava em "Conectando".
-            override fun onMessage(ws: WebSocket, bytes: ByteString) =
+            override fun onMessage(ws: WebSocket, bytes: ByteString) {
+                if (ws !== webSocket || !isCurrent()) return
                 parseMessage(bytes.utf8())
+            }
 
             override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+                if (ws !== webSocket || !VoiceSessions.isCurrentLive(this@GeminiLiveCall)) return
                 val http = response?.let { "HTTP ${it.code}" }
                 val body = try {
                     response?.body?.string()?.let { sanitize(it) }?.takeIf { it.isNotBlank() }
@@ -348,6 +386,7 @@ class GeminiLiveCall(
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+                if (ws !== webSocket || !VoiceSessions.isCurrentLive(this@GeminiLiveCall)) return
                 // Recusa do servidor (setup/modelo/voz/chave) chega aqui.
                 // Sem responder ao fechamento, nada mais era chamado.
                 try { ws.close(1000, null) } catch (_: Exception) {}
@@ -363,6 +402,7 @@ class GeminiLiveCall(
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+                if (ws !== webSocket || !VoiceSessions.isCurrentLive(this@GeminiLiveCall)) return
                 if (code != 1000) {
                     val etapa = if (setupDone) "durante a chamada" else "antes de conectar"
                     val motivo = sanitize(reason).takeIf { it.isNotBlank() }
@@ -377,7 +417,7 @@ class GeminiLiveCall(
         // Nunca ficar "conectando" para sempre: sem setupComplete em 20 s, falha.
         timeoutThread = Thread {
             try { Thread.sleep(20_000) } catch (_: InterruptedException) { return@Thread }
-            if (running.get() && !setupDone) {
+            if (isCurrent() && !setupDone) {
                 fail(
                     "O Gemini não confirmou a chamada em 20 segundos " +
                         "(modelo $cleanModel, voz $cleanVoice).\n" +
@@ -402,6 +442,7 @@ class GeminiLiveCall(
     }
 
     private fun handleMessage(obj: JSONObject) {
+        if (!isCurrent()) return
         obj.optJSONObject("error")?.let { error ->
             val code = error.opt("code")?.toString().orEmpty()
             val status = error.optString("status")
@@ -491,7 +532,11 @@ class GeminiLiveCall(
                 val id = call.optString("id")
                 val name = call.optString("name")
                 val args = call.optJSONObject("args") ?: JSONObject()
-                val response = if (id.isNotBlank() && cancelledToolIds.contains(id)) {
+                val response = if (!isCurrent()) {
+                    JSONObject()
+                        .put("ok", false)
+                        .put("mensagem", "A chamada foi encerrada.")
+                } else if (id.isNotBlank() && cancelledToolIds.contains(id)) {
                     JSONObject()
                         .put("ok", false)
                         .put("mensagem", "Ação cancelada antes de executar.")
@@ -515,7 +560,7 @@ class GeminiLiveCall(
                         .put("scheduling", "WHEN_IDLE")
                 )
             }
-            if (running.get()) {
+            if (isCurrent()) {
                 val msg = JSONObject().put(
                     "toolResponse",
                     JSONObject().put("functionResponses", responses)
@@ -543,9 +588,9 @@ class GeminiLiveCall(
             try {
                 record.startRecording()
                 val buffer = ByteArray(3200) // ~100 ms de PCM 16 kHz
-                while (running.get()) {
+                while (isCurrent()) {
                     val read = record.read(buffer, 0, buffer.size)
-                    if (read > 0 && setupDone) {
+                    if (read > 0 && setupDone && isCurrent()) {
                         val chunk = buffer.copyOf(read)
                         val msg = JSONObject().put("realtimeInput", JSONObject().put(
                             "audio", JSONObject()
@@ -579,7 +624,7 @@ class GeminiLiveCall(
      * sobre ele. Devolve false se a sessão não estiver pronta.
      */
     fun sendTextContext(text: String): Boolean {
-        if (!running.get() || !setupDone) return false
+        if (!isCurrent() || !setupDone) return false
         val msg = JSONObject().put(
             "clientContent",
             JSONObject()
@@ -602,11 +647,15 @@ class GeminiLiveCall(
     }
 
     fun stop() {
+        // Idempotente e imediato: cancela o socket (não espera o
+        // fechamento educado), para microfone e player, e se
+        // desregistra da guarda global.
         running.set(false)
         setupDone = false
+        VoiceSessions.unregisterLive(this)
         try { timeoutThread?.interrupt() } catch (_: Exception) {}
         timeoutThread = null
-        try { webSocket?.close(1000, "fim da chamada") } catch (_: Exception) {}
+        try { webSocket?.cancel() } catch (_: Exception) {}
         webSocket = null
         player.stop()
         recordThread = null

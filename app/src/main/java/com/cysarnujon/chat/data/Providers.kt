@@ -12,14 +12,11 @@ data class Provider(
     val models: List<String>,
     val extraFieldLabel: String? = null,
     val extraFieldPlaceholder: String? = null,
-    /** false = funciona sem chave (Kilo, Pollinations, OVHcloud, llama.cpp). */
-    val needsKey: Boolean = true,
-    /** true = o campo extra é o endereço base do servidor (llama.cpp). */
-    val baseUrlField: Boolean = false
+    /** false = funciona sem chave (Kilo, Pollinations, OVHcloud). */
+    val needsKey: Boolean = true
 ) {
     fun chatCompletionsUrl(accountId: String?): String =
-        if (baseUrlField) llamaApiBase(accountId) + "/chat/completions"
-        else baseUrl.replace("{accountId}", accountId?.trim().orEmpty()) + "/chat/completions"
+        baseUrl.replace("{accountId}", accountId?.trim().orEmpty()) + "/chat/completions"
 
     /** Pronto para enviar? (chave quando precisa + campo extra quando existe) */
     fun isReady(key: String?, extra: String?): Boolean =
@@ -28,24 +25,9 @@ data class Provider(
 }
 
 /**
- * Normaliza o endereço base do llama.cpp digitado pelo usuário
- * ("192.168.0.10:8080", "http://192.168.0.10:8080/", ".../v1") para a
- * base da API OpenAI-compatível do llama-server (termina em /v1).
- */
-fun llamaApiBase(raw: String?): String {
-    var v = raw?.trim().orEmpty().trimEnd('/')
-    if (v.isBlank()) return ""
-    if (!v.contains("://")) v = "http://$v"
-    if (!v.endsWith("/v1")) v += "/v1"
-    return v
-}
-
-/** Modelo placeholder do llama.cpp: o app busca o modelo real em /v1/models. */
-const val LLAMA_AUTO_MODEL = "modelo do servidor"
-
-/**
- * Provedores removidos na v2.2 a pedido do usuário (pediam assinatura,
- * cartão ou pagamento; OpenCode free só dentro do próprio OpenCode).
+ * Provedores removidos a pedido do usuário: na v2.2 os que pediam
+ * assinatura, cartão ou pagamento (OpenCode free só dentro do próprio
+ * OpenCode) e na v2.3 o llama.cpp (testado e não ficou legal).
  * Conversas antigas guardam o id: o nome continua aparecendo e, ao
  * tentar enviar, o app pede para trocar de provedor/modelo.
  */
@@ -55,7 +37,8 @@ val REMOVED_PROVIDERS: Map<String, String> = mapOf(
     "modelscope" to "ModelScope",
     "llm7" to "LLM7.io",
     "sambanova" to "SambaNova",
-    "opencode" to "OpenCode"
+    "opencode" to "OpenCode",
+    "llamacpp" to "llama.cpp (seu servidor)"
 )
 
 fun providerDisplayName(providerId: String): String =
@@ -67,8 +50,7 @@ fun providerDisplayName(providerId: String): String =
  * Provedores gratuitos sem cartão de crédito e sem assinatura
  * (pesquisa de 2026-12-23 em chat-app-provedores-gratuitos.md),
  * todos com endpoint compatível com OpenAI. Kilo, Pollinations e
- * OVHcloud funcionam sem chave; llama.cpp é o servidor do próprio
- * usuário (endereço base, sem chave).
+ * OVHcloud funcionam sem chave.
  */
 val PROVIDERS: List<Provider> = listOf(
     Provider(
@@ -127,16 +109,6 @@ val PROVIDERS: List<Provider> = listOf(
         keyUrl = "https://docs.routeway.ai/getting-started/models", keyLabel = "Pegar chave gratuita na Routeway",
         baseUrl = "https://api.routeway.ai/v1", supportsVision = true,
         models = listOf("gemma-4-26b-a4b-it-chimerax:free","gemma-4-26b-a4b-it-luminous:free","gemma-4-26b-a4b-it-moonlight:free")
-    ),
-    Provider(
-        id = "llamacpp", name = "llama.cpp (seu servidor)",
-        description = "Seu servidor llama.cpp (llama-server) no notebook/computador. Sem chave: só o endereço base (IP e porta), com o celular na mesma rede Wi-Fi.",
-        keyUrl = "", keyLabel = "",
-        baseUrl = "", supportsVision = false,
-        models = listOf(LLAMA_AUTO_MODEL),
-        extraFieldLabel = "Endereço base (IP:porta)",
-        extraFieldPlaceholder = "192.168.0.10:8080",
-        needsKey = false, baseUrlField = true
     ),
     Provider(
         id = "kilo", name = "Kilo (sem chave)",

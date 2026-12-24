@@ -2,9 +2,7 @@ package com.cysarnujon.chat.net
 
 import com.cysarnujon.chat.data.AgentType
 import com.cysarnujon.chat.data.ChatMessage
-import com.cysarnujon.chat.data.LLAMA_AUTO_MODEL
 import com.cysarnujon.chat.data.Provider
-import com.cysarnujon.chat.data.llamaApiBase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -143,56 +141,6 @@ object ChatApi {
 
 
     /**
-     * Busca o primeiro modelo do servidor llama.cpp (GET /v1/models).
-     * Devolve o id do modelo ou lança IOException com mensagem clara.
-     */
-    fun fetchLlamaModel(baseRaw: String?): String {
-        val base = llamaApiBase(baseRaw)
-        if (base.isBlank()) {
-            throw IOException(
-                "Falta o endereço base do llama.cpp. Abra Configurações → " +
-                    "Provedores, no cartão do llama.cpp, e coloque o IP e a " +
-                    "porta do servidor (ex.: 192.168.0.10:8080)."
-            )
-        }
-        val request = Request.Builder().url("$base/models").get().build()
-        try {
-            client.newCall(request).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    throw IOException(
-                        "O servidor llama.cpp em $base respondeu com erro " +
-                            "(${resp.code}). Confira se é o llama-server rodando " +
-                            "nesse endereço."
-                    )
-                }
-                val data = JSONObject(body).optJSONArray("data")
-                val id = data?.optJSONObject(0)?.optString("id").orEmpty()
-                if (id.isBlank()) {
-                    throw IOException(
-                        "O servidor llama.cpp em $base respondeu, mas não " +
-                            "listou nenhum modelo carregado."
-                    )
-                }
-                return id
-            }
-        } catch (e: IOException) {
-            if (e.message?.contains("llama.cpp") == true) throw e
-            throw IOException(
-                "Não consegui falar com o servidor llama.cpp em $base. " +
-                    "Confira se o llama-server está rodando no notebook, se o " +
-                    "IP e a porta estão certos e se o celular está na mesma " +
-                    "rede Wi-Fi. (${e.message ?: "erro de rede"})"
-            )
-        }
-    }
-
-    /** Teste de conexão do cartão do llama.cpp: devolve o modelo ou o erro. */
-    fun testLlamaServer(baseRaw: String?): Result<String> =
-        try { Result.success(fetchLlamaModel(baseRaw)) }
-        catch (e: Exception) { Result.failure(e) }
-
-    /**
      * Envia a conversa ao provedor (formato OpenAI) com streaming SSE.
      * Emite Delta conforme chega, Done no fim, ou Error em português.
      * Cancelar a coleta cancela a chamada HTTP.
@@ -208,16 +156,18 @@ object ChatApi {
         folderContext: String = "",
         temperature: Float = 0.7f,
         memoryText: String = "",
-        brainText: String = ""
+        brainText: String = "",
+        /** Contexto de pesquisa já feito pelo app (links da chamada, v2.3). */
+        extraWebContext: String = ""
     ): Flow<StreamEvent> = callbackFlow {
         // Busca na internet vale para TODOS os provedores/modelos.
         // Gemini: primeiro tenta o grounding nativo (googleSearch); se ele
         // falhar ou voltar sem fontes, cai para a busca do próprio app.
         // Qualquer outro provedor: o app pesquisa antes (DuckDuckGo/Bing,
         // sem chave) e entrega os resultados ao modelo como contexto.
-        var webContext = ""
+        var webContext = extraWebContext
         var sourcesSuffix = "" // só aviso de falha da busca
-        if (webSearch) {
+        if (webSearch && extraWebContext.isBlank()) {
             if (provider.id == "gemini") {
                 val grounded = try {
                     geminiSearchChat(apiKey, model, agent, history, folderContext, temperature, memoryText, brainText)
@@ -249,23 +199,9 @@ object ChatApi {
                     "falhou agora: $aviso A resposta acima pode estar desatualizada."
             }
         }
-        // llama.cpp: "modelo do servidor" (ou vazio) busca o modelo real
-        // carregado no llama-server em /v1/models antes de enviar.
-        var effectiveModel = model
-        if (provider.baseUrlField &&
-            (model.isBlank() || model == LLAMA_AUTO_MODEL)
-        ) {
-            try {
-                effectiveModel = fetchLlamaModel(accountId)
-            } catch (e: Exception) {
-                trySend(StreamEvent.Error(e.message ?: "Não consegui falar com o servidor llama.cpp."))
-                close()
-                return@callbackFlow
-            }
-        }
         val body = JSONObject()
-            .put("model", effectiveModel)
-            .put("messages", buildMessagesJson(provider, effectiveModel, agent, history, folderContext, webContext, memoryText, brainText))
+            .put("model", model)
+            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext, memoryText, brainText))
             .put("temperature", temperature.toDouble().coerceIn(0.0, 2.0))
             .put("stream", true)
             .toString()
@@ -273,7 +209,7 @@ object ChatApi {
         val request = Request.Builder()
             .url(provider.chatCompletionsUrl(accountId))
             .apply {
-                // Sem chave (Kilo/Pollinations/OVHcloud/llama.cpp) não
+                // Sem chave (Kilo/Pollinations/OVHcloud) não
                 // manda Authorization: o Kilo recusa pedido com chave.
                 if (apiKey.isNotBlank()) header("Authorization", "Bearer $apiKey")
             }
@@ -291,20 +227,7 @@ object ChatApi {
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
                 if (!call.isCanceled()) {
-                    trySend(
-                        StreamEvent.Error(
-                            if (provider.baseUrlField) {
-                                "Não consegui falar com o servidor llama.cpp em " +
-                                    "${llamaApiBase(accountId)}. Confira se o " +
-                                    "llama-server está rodando no notebook, se o " +
-                                    "IP e a porta estão certos e se o celular " +
-                                    "está na mesma rede Wi-Fi. " +
-                                    "(${e.message ?: "erro de rede"})"
-                            } else {
-                                "Não consegui conectar no ${provider.name}. Verifique sua internet e tente de novo. (${e.message ?: "erro de rede"})"
-                            }
-                        )
-                    )
+                    trySend(StreamEvent.Error("Não consegui conectar no ${provider.name}. Verifique sua internet e tente de novo. (${e.message ?: "erro de rede"})"))
                 }
                 close()
             }
@@ -397,10 +320,21 @@ object ChatApi {
     }
 
     /** Resultados da busca como contexto + instrução explícita para o modelo. */
-    private fun webResultsContext(query: String, results: List<WebResult>): String {
+    fun webResultsContext(
+        query: String,
+        results: List<WebResult>,
+        spokenCall: Boolean = false
+    ): String {
         val sb = StringBuilder()
-        sb.append("O usuário ligou a busca na internet e o aplicativo acabou de ")
-            .append("pesquisar na web por \"").append(query).append("\". ")
+        sb.append(
+            if (spokenCall) {
+                "O usuário pediu numa chamada de voz para pesquisar e o " +
+                    "aplicativo acabou de pesquisar na web por \""
+            } else {
+                "O usuário ligou a busca na internet e o aplicativo acabou de " +
+                    "pesquisar na web por \""
+            }
+        ).append(query).append("\". ")
             .append("Use os resultados atuais abaixo para responder. ")
             .append("NÃO diga que você não tem acesso à internet nem que seu ")
             .append("conhecimento vai só até certa data: os resultados abaixo são ")
@@ -408,7 +342,18 @@ object ChatApi {
             .append("texto se for relevante, mas NÃO crie lista nem bloco de ")
             .append("\"Fontes:\" no fim da resposta, a não ser que o usuário ")
             .append("peça as fontes explicitamente. ")
-            .append("Se os resultados não responderem à pergunta, diga isso com base neles.\n\n")
+            .append("Se os resultados não responderem à pergunta, diga isso com base neles. ")
+        if (spokenCall) {
+            sb.append(
+                "Os links encontrados já foram colocados na conversa pelo " +
+                    "aplicativo (vídeo do YouTube vira player e site vira " +
+                    "cartão de prévia): responda FALANDO sobre o que achou, " +
+                    "cite os títulos pelo nome e NÃO leia nem repita as URLs " +
+                    "na resposta.\n\n"
+            )
+        } else {
+            sb.append("\n\n")
+        }
             .append("Resultados da busca:\n")
         results.forEachIndexed { i, r ->
             sb.append("[").append(i + 1).append("] ").append(r.title).append("\n")

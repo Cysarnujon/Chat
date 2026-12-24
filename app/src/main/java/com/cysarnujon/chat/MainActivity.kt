@@ -1,6 +1,13 @@
 package com.cysarnujon.chat
 
 import android.Manifest
+import android.app.PictureInPictureParams
+import android.app.RemoteAction
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import android.graphics.drawable.Icon
+import android.util.Rational
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -218,7 +225,10 @@ import com.cysarnujon.chat.data.ConversationNotes
 import com.cysarnujon.chat.data.TextHighlight
 import com.cysarnujon.chat.data.conversationsFromJson
 import com.cysarnujon.chat.data.conversationsToJson
+import com.cysarnujon.chat.net.CallSearch
 import com.cysarnujon.chat.net.ChatApi
+import com.cysarnujon.chat.net.WebResult
+import com.cysarnujon.chat.net.WebSearch
 import com.cysarnujon.chat.net.GeminiApi
 import com.cysarnujon.chat.net.StreamEvent
 import com.cysarnujon.chat.ui.ChatTheme
@@ -231,6 +241,7 @@ import com.cysarnujon.chat.ui.applyHighlights
 import com.cysarnujon.chat.ui.extractYouTubeVideos
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
+import com.cysarnujon.chat.voice.CallForegroundService
 import com.cysarnujon.chat.voice.GeminiLiveCall
 import com.cysarnujon.chat.voice.PcmPlayer
 import com.cysarnujon.chat.voice.VoiceRecognizer
@@ -247,6 +258,18 @@ object PendingIntents {
     var newChat by mutableStateOf(false)
     var shareText by mutableStateOf<String?>(null)
     var shareUri by mutableStateOf<String?>(null)
+    /** Encerrar a chamada pedido pela janelinha/notificação (v2.3). */
+    var endCall by mutableStateOf(false)
+}
+
+/**
+ * Estado da chamada fora da composição (v2.3): a activity precisa saber
+ * se há chamada ativa para entrar na janelinha flutuante ao sair do app,
+ * e a tela precisa saber se está na janelinha para ficar compacta.
+ */
+object CallState {
+    var active by mutableStateOf(false)
+    var inPip by mutableStateOf(false)
 }
 
 class MainActivity : ComponentActivity() {
@@ -254,10 +277,102 @@ class MainActivity : ComponentActivity() {
         const val ACTION_NEW_CHAT = "com.cysarnujon.chat.NEW_CHAT"
     }
 
+    // Encerrar vindo do botão da janelinha flutuante ou da notificação.
+    private val endCallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            PendingIntents.endCall = true
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ContextCompat.registerReceiver(
+            this,
+            endCallReceiver,
+            IntentFilter(CallForegroundService.ACTION_END_CALL),
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         handleIntent(intent)
         setContent { ChatApp() }
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(endCallReceiver) } catch (_: Exception) {}
+        super.onDestroy()
+    }
+
+    /** Parâmetros da janelinha: retrato, botão Encerrar e auto-entrada. */
+    private fun callPipParams(): PictureInPictureParams {
+        val endIntent = android.app.PendingIntent.getBroadcast(
+            this,
+            2,
+            Intent(CallForegroundService.ACTION_END_CALL).setPackage(packageName),
+            android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                android.app.PendingIntent.FLAG_IMMUTABLE
+        )
+        val builder = PictureInPictureParams.Builder()
+            .setAspectRatio(Rational(3, 4))
+            .setActions(
+                listOf(
+                    RemoteAction(
+                        Icon.createWithResource(
+                            this,
+                            android.R.drawable.ic_menu_close_clear_cancel
+                        ),
+                        "Encerrar",
+                        "Encerrar a chamada de voz",
+                        endIntent
+                    )
+                )
+            )
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            // Sair do app (Início/recents) entra na janelinha sozinho.
+            builder.setAutoEnterEnabled(CallState.active)
+            builder.setSeamlessResizeEnabled(true)
+        }
+        return builder.build()
+    }
+
+    /** Liga/desliga a entrada automática na janelinha conforme a chamada. */
+    fun setCallPipEnabled(enabled: Boolean) {
+        try {
+            if (enabled) setPictureInPictureParams(callPipParams())
+            else if (android.os.Build.VERSION.SDK_INT >= 31) {
+                setPictureInPictureParams(
+                    PictureInPictureParams.Builder()
+                        .setAutoEnterEnabled(false)
+                        .build()
+                )
+            }
+        } catch (_: Exception) {
+            // Aparelho sem PiP ou PiP desligado nas configurações.
+        }
+    }
+
+    /** Saiu do app com chamada ativa: vai para a janelinha flutuante. */
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (CallState.active && !isInPictureInPictureMode) {
+            try {
+                enterPictureInPictureMode(callPipParams())
+            } catch (_: Exception) {
+                // PiP indisponível/desligado: chamada segue no serviço
+                // em primeiro plano, com a notificação para voltar.
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: android.content.res.Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        CallState.inPip = isInPictureInPictureMode
+    }
+
+    /** Encerrou pela janelinha: tira a janelinha da frente. */
+    fun closePipIfNeeded() {
+        if (isInPictureInPictureMode) moveTaskToBack(true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -602,9 +717,10 @@ fun ChatApp() {
     }
 
     val provider: Provider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
-    // Provedor salvo que foi removido na v2.2 (OpenAI/Cohere/ModelScope/
-    // LLM7.io/SambaNova/OpenCode): o nome guardado continua aparecendo e
-    // enviar pede para trocar de provedor/modelo, sem quebrar a conversa.
+    // Provedor salvo que foi removido (v2.2: OpenAI/Cohere/ModelScope/
+    // LLM7.io/SambaNova/OpenCode; v2.3: llama.cpp): o nome guardado
+    // continua aparecendo e enviar pede para trocar de provedor/modelo,
+    // sem quebrar a conversa.
     val providerRemoved = PROVIDERS.none { it.id == providerId }
     val removedProviderName = providerDisplayName(providerId)
     val agent = allAgents().firstOrNull { it.id == agentId } // null = sem agente
@@ -739,7 +855,8 @@ fun ChatApp() {
         attemptProvider: Provider,
         attemptModel: String,
         history: List<ChatMessage>,
-        folderContext: String
+        folderContext: String,
+        extraWebContext: String = ""
     ): Triple<String, String?, Int> {
         val key = store.getKey(attemptProvider.id).orEmpty()
         countUsage(attemptProvider.id)
@@ -758,7 +875,8 @@ fun ChatApp() {
                 folderContext = folderContext,
                 temperature = temperature,
                 memoryText = memoryText,
-                brainText = brainText()
+                brainText = brainText(),
+                extraWebContext = extraWebContext
             ).collect { event ->
                 when (event) {
                     is StreamEvent.Delta -> streamingText += event.text
@@ -782,11 +900,15 @@ fun ChatApp() {
     }
 
     /** Gera a resposta da conversa (com troca automática e comparar modelos). */
-    fun generateResponse(conv: Conversation, onAssistantDone: ((String) -> Unit)? = null) {
+    fun generateResponse(
+        conv: Conversation,
+        onAssistantDone: ((String) -> Unit)? = null,
+        extraWebContext: String = ""
+    ) {
         if (providerRemoved) {
             addErrorMessage(
-                "O provedor $removedProviderName foi removido do app " +
-                    "(ele pedia assinatura/cartão). Abra Configurações → " +
+                "O provedor $removedProviderName foi removido do app. " +
+                    "Abra Configurações → " +
                     "Provedores, escolha outro provedor em \"Usar este\" e " +
                     "selecione um modelo no seletor Modelo para continuar " +
                     "esta conversa."
@@ -837,7 +959,7 @@ fun ChatApp() {
                 var firstText = ""
                 for ((p, m) in listOf(provider to effectiveModel, compareProvider to compareModel)) {
                     streamingText = ""
-                    val (text, error, _) = runAttempt(p, m, history, folderContext)
+                    val (text, error, _) = runAttempt(p, m, history, folderContext, extraWebContext)
                     if (text.isNotEmpty()) {
                         appendAssistant(text, "${p.name} · $m")
                         if (firstText.isEmpty()) firstText = text
@@ -850,7 +972,7 @@ fun ChatApp() {
             }
 
             var (finalText, errorText, errorCode) =
-                runAttempt(provider, effectiveModel, history, folderContext)
+                runAttempt(provider, effectiveModel, history, folderContext, extraWebContext)
             var via: String? = null
 
             // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
@@ -869,7 +991,7 @@ fun ChatApp() {
                     }.ifBlank { candidate.models.firstOrNull().orEmpty() }
                     if (candidateModel.isBlank()) continue
                     streamingText = ""
-                    val attempt = runAttempt(candidate, candidateModel, history, folderContext)
+                    val attempt = runAttempt(candidate, candidateModel, history, folderContext, extraWebContext)
                     if (attempt.first.isNotEmpty()) {
                         finalText = attempt.first
                         errorText = null
@@ -906,7 +1028,11 @@ fun ChatApp() {
         text: String,
         attachments: List<Attachment>,
         onAssistantDone: ((String) -> Unit)? = null,
-        quote: Pair<String, String>? = null
+        quote: Pair<String, String>? = null,
+        /** Pesquisa pedida falando na chamada (v2.3): consulta + resultados. */
+        callSearch: Pair<String, List<WebResult>>? = null,
+        /** Contexto pronto para o modelo (pesquisa da chamada ou falha dela). */
+        extraWebContext: String = ""
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
@@ -959,10 +1085,26 @@ fun ChatApp() {
         val conv = ensureConversation()
         conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
         if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) conv.title = trimmed.take(42)
+        // Links da pesquisa pedida na chamada entram na conversa logo
+        // depois da pergunta, igual ao chat: YouTube vira player e site
+        // vira cartão de prévia. URL já presente não duplica.
+        if (callSearch != null && callSearch.second.isNotEmpty()) {
+            val alreadyThere = conv.messages
+                .flatMap { CallSearch.extractUrls(it.text) }.toSet()
+            val fresh = callSearch.second.filter { it.url !in alreadyThere }
+            if (fresh.isNotEmpty()) {
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = CallSearch.linksMessage(callSearch.first, fresh)
+                    )
+                )
+            }
+        }
         conv.updatedAt = System.currentTimeMillis()
         messagesVersion++
         persistConversations()
-        generateResponse(conv, onAssistantDone)
+        generateResponse(conv, onAssistantDone, extraWebContext)
     }
 
     /** Regenerar: apaga esta resposta (e o que veio depois) e gera outra. */
@@ -1052,10 +1194,17 @@ fun ChatApp() {
     // Resposta falada: TTS do Gemini na voz escolhida (Configurações ->
     // Voz) se houver chave; sem chave do Gemini, voz do aparelho.
     fun speakReply(
-        text: String,
+        rawText: String,
         voiceName: String = geminiVoice,
         onFinished: () -> Unit
     ) {
+        // Link não se lê em voz alta: fica na conversa (player/cartão).
+        val text = rawText
+            .replace(Regex("\\[([^\\]]+)\\]\\(https?://[^)]+\\)"), "$1")
+            .replace(Regex("https?://\\S+"), "")
+            .replace(Regex("[ \t]+"), " ")
+            .trim()
+            .ifBlank { "Coloquei os links na conversa." }
         val geminiKey = store.getKey("gemini")
         if (geminiKey.isNullOrBlank()) {
             speaker.speak(text, onFinished)
@@ -1250,36 +1399,183 @@ fun ChatApp() {
     // rememberUpdatedState evita callbacks de voz com estado antigo capturado.
     val currentCallActive by rememberUpdatedState(callActive)
     val currentSending by rememberUpdatedState(sending)
-    val currentSendMessage by rememberUpdatedState<
-        (String, List<Attachment>, ((String) -> Unit)?) -> Unit
-    >({ text, atts, cb -> sendMessage(text, atts, cb) })
+
+    // Links da chamada (v2.3): URLs já colocadas na conversa nesta
+    // chamada, para nunca duplicar player/cartão.
+    val seenCallUrls = remember { mutableSetOf<String>() }
+    var liveSearchJob by remember { mutableStateOf<Job?>(null) }
+    var lastLiveSearchQuery by remember { mutableStateOf("") }
+    var lastLiveSearchAt by remember { mutableStateOf(0L) }
+
+    /** Coloca os links da pesquisa na conversa (sem duplicar URL). */
+    fun addCallLinksMessage(query: String, results: List<WebResult>) {
+        val conv = ensureConversation()
+        val alreadyThere = conv.messages
+            .flatMap { CallSearch.extractUrls(it.text) }.toSet() + seenCallUrls
+        val fresh = results.filter { it.url !in alreadyThere }
+        seenCallUrls.addAll(results.map { it.url })
+        if (fresh.isEmpty()) return
+        conv.messages.add(
+            ChatMessage(
+                role = "assistant",
+                text = CallSearch.linksMessage(query, fresh)
+            )
+        )
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+    }
+
+    /** URLs citadas na transcrição da IA caem na conversa (player/cartão). */
+    fun addCitedCallLinks(modelText: String) {
+        val urls = CallSearch.extractUrls(modelText)
+            .filter { it !in seenCallUrls }
+        if (urls.isEmpty()) return
+        val conv = ensureConversation()
+        val alreadyThere = conv.messages
+            .flatMap { CallSearch.extractUrls(it.text) }.toSet()
+        val fresh = urls.filter { it !in alreadyThere }
+        seenCallUrls.addAll(urls)
+        if (fresh.isEmpty()) return
+        conv.messages.add(
+            ChatMessage(
+                role = "assistant",
+                text = CallSearch.citedLinksMessage(fresh)
+            )
+        )
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+    }
+
     lateinit var callRecognizer: VoiceRecognizer
     fun startListeningInCall(force: Boolean = false) {
         if (!force && !currentCallActive) return
         callStatus = "Ouvindo... pode falar"
         callRecognizer.start()
     }
+
+    /** Resposta da chamada comum: fala e volta a ouvir. */
+    fun onCommonCallReply(reply: String) {
+        if (!currentCallActive) return
+        if (reply.isBlank()) {
+            callStatus = "Não consegui responder. Veja o erro na conversa."
+            startListeningInCall()
+        } else {
+            callStatus = "Falando..."
+            callTranscript = reply.take(280)
+            speakReply(reply) {
+                if (currentCallActive) startListeningInCall()
+            }
+        }
+    }
+
+    /**
+     * Fala do usuário na chamada comum. Pediu para pesquisar (ou a busca
+     * está ligada): o app pesquisa antes, os links entram na conversa
+     * igual ao chat e a IA responde falando sobre os resultados.
+     */
+    fun handleCommonCallSpeech(spoken: String) {
+        callTranscript = spoken
+        if (!CallSearch.isSearchRequest(spoken) && !webSearch) {
+            callStatus = "Pensando..."
+            sendMessage(spoken, emptyList(), { reply -> onCommonCallReply(reply) })
+            return
+        }
+        val query = CallSearch.extractQuery(spoken)
+        callStatus = "Pesquisando na internet..."
+        scope.launch {
+            try {
+                val results = withContext(Dispatchers.IO) {
+                    WebSearch.search(query, maxResults = 5)
+                }
+                seenCallUrls.addAll(results.map { it.url })
+                if (!currentCallActive) return@launch
+                callStatus = "Pensando..."
+                sendMessage(
+                    spoken,
+                    emptyList(),
+                    { reply -> onCommonCallReply(reply) },
+                    callSearch = query to results,
+                    extraWebContext = ChatApi.webResultsContext(
+                        query, results, spokenCall = true
+                    )
+                )
+            } catch (e: Exception) {
+                if (!currentCallActive) return@launch
+                callStatus = "Pensando..."
+                sendMessage(
+                    spoken,
+                    emptyList(),
+                    { reply -> onCommonCallReply(reply) },
+                    extraWebContext = "O usuário pediu numa chamada de voz " +
+                        "para pesquisar \"$query\", mas a pesquisa falhou " +
+                        "agora (${e.message ?: "erro"}). Diga falando, logo " +
+                        "no começo, que não conseguiu pesquisar agora e " +
+                        "responda com o que você sabe, sem inventar links."
+                )
+            }
+        }
+    }
+    val currentCallSpeech by rememberUpdatedState<(String) -> Unit>(
+        { spoken -> handleCommonCallSpeech(spoken) }
+    )
+
+    /**
+     * Pedido de pesquisa na chamada ao vivo: espera a fala assentar
+     * (trechos parciais), pesquisa, coloca os links na conversa e
+     * injeta os resultados na sessão para a IA falar sobre eles.
+     */
+    fun maybeLiveSearch(userText: String) {
+        if (!CallSearch.isSearchRequest(userText)) return
+        val query = CallSearch.extractQuery(userText)
+        val now = System.currentTimeMillis()
+        if (query == lastLiveSearchQuery && now - lastLiveSearchAt < 60_000) return
+        liveSearchJob?.cancel()
+        liveSearchJob = scope.launch {
+            // Espera terminar de falar: trecho novo cancela e reagenda.
+            kotlinx.coroutines.delay(1500)
+            if (!currentCallActive) return@launch
+            lastLiveSearchQuery = query
+            lastLiveSearchAt = System.currentTimeMillis()
+            callStatus = "Pesquisando na internet..."
+            try {
+                val results = withContext(Dispatchers.IO) {
+                    WebSearch.search(query, maxResults = 5)
+                }
+                if (!currentCallActive) return@launch
+                addCallLinksMessage(query, results)
+                val injected = liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: resultados da pesquisa que o " +
+                        "usuário pediu falando. Os links já estão na " +
+                        "conversa. Responda falando sobre o que achou, sem " +
+                        "ler as URLs.]\n" +
+                        ChatApi.webResultsContext(query, results, spokenCall = true)
+                ) == true
+                if (!injected) {
+                    callStatus = "Achei os links e coloquei na conversa."
+                }
+            } catch (e: Exception) {
+                if (!currentCallActive) return@launch
+                addErrorMessage(
+                    "Não consegui pesquisar \"$query\" agora: " +
+                        (e.message ?: "erro na busca.")
+                )
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: a pesquisa por \"$query\" " +
+                        "falhou agora. Diga falando que não conseguiu " +
+                        "pesquisar agora e responda com o que você sabe, " +
+                        "sem inventar links.]"
+                )
+            }
+        }
+    }
+
     callRecognizer = remember {
         VoiceRecognizer(
             context = context,
             onPartial = { callTranscript = it },
-            onFinal = { spoken ->
-                callTranscript = spoken
-                callStatus = "Pensando..."
-                currentSendMessage(spoken, emptyList()) { reply ->
-                    if (!currentCallActive) return@currentSendMessage
-                    if (reply.isBlank()) {
-                        callStatus = "Não consegui responder. Veja o erro na conversa."
-                        startListeningInCall()
-                    } else {
-                        callStatus = "Falando..."
-                        callTranscript = reply.take(280)
-                        speakReply(reply) {
-                            if (currentCallActive) startListeningInCall()
-                        }
-                    }
-                }
-            },
+            onFinal = { spoken -> currentCallSpeech(spoken) },
             onErrorPt = { msg ->
                 if (currentCallActive) {
                     callStatus = msg
@@ -1297,8 +1593,17 @@ fun ChatApp() {
 
     fun startCall() {
         callActive = true
+        CallState.active = true
         callTranscript = ""
         liveError = null
+        seenCallUrls.clear()
+        activeConversation()?.let { conv ->
+            seenCallUrls.addAll(
+                conv.messages.flatMap { CallSearch.extractUrls(it.text) }
+            )
+        }
+        lastLiveSearchQuery = ""
+        CallForegroundService.start(context, "Conectando a chamada...")
         val geminiKey = store.getKey("gemini")
         if (!geminiKey.isNullOrBlank()) {
             // Voz ao vivo do Gemini (Live API).
@@ -1311,7 +1616,8 @@ fun ChatApp() {
                 systemInstruction = ChatApi.systemInstruction(
                     provider, liveModel, agent,
                     memoryText = memoryText, brainText = brainText()
-                ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro.",
+                ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
+                    "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, coloca os links na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta.",
                 onStatus = { status -> scope.launch { if (callActive) callStatus = status } },
                 onTranscript = { text -> scope.launch { if (callActive) callTranscript = text } },
                 onError = { msg ->
@@ -1323,6 +1629,16 @@ fun ChatApp() {
                         callListening = false
                         callStatus = "Não consegui conectar na voz ao vivo."
                         liveError = msg
+                    }
+                },
+                onUserTranscript = { text ->
+                    scope.launch { if (callActive) maybeLiveSearch(text) }
+                },
+                onTurnComplete = { _, modelText ->
+                    scope.launch {
+                        if (callActive && modelText.isNotBlank()) {
+                            addCitedCallLinks(modelText)
+                        }
                     }
                 }
             )
@@ -1337,7 +1653,10 @@ fun ChatApp() {
 
     fun endCall() {
         callActive = false
+        CallState.active = false
         liveError = null
+        liveSearchJob?.cancel()
+        liveSearchJob = null
         liveCall?.stop()
         liveCall = null
         callUsesLive = false
@@ -1347,6 +1666,7 @@ fun ChatApp() {
         activePcmPlayer = null
         callStatus = ""
         callTranscript = ""
+        CallForegroundService.stop(context)
     }
 
     // ---- Anexos ----
@@ -1577,6 +1897,29 @@ fun ChatApp() {
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Janelinha flutuante + serviço da chamada (v2.3): sair do app com
+    // chamada ativa entra em PiP; o serviço mantém microfone/áudio.
+    LaunchedEffect(callActive) {
+        CallState.active = callActive
+        (context as? MainActivity)?.setCallPipEnabled(callActive)
+        if (!callActive) CallForegroundService.stop(context)
+    }
+    LaunchedEffect(callActive, callStatus) {
+        if (callActive) {
+            CallForegroundService.start(
+                context,
+                callStatus.ifBlank { "Chamada de voz em andamento" }
+            )
+        }
+    }
+    LaunchedEffect(PendingIntents.endCall) {
+        if (PendingIntents.endCall) {
+            PendingIntents.endCall = false
+            if (callActive) endCall()
+            (context as? MainActivity)?.closePipIfNeeded()
+        }
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -2552,11 +2895,8 @@ fun ChatApp() {
                                     store.getKey(candidate.id), store.getExtra(candidate.id)
                                 )
                                 Text(
-                                    candidate.name + when {
-                                        hasKey -> ""
-                                        candidate.baseUrlField -> " (sem endereço)"
-                                        else -> " (sem chave)"
-                                    },
+                                    candidate.name +
+                                        if (hasKey) "" else " (sem chave)",
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         fontWeight = FontWeight.SemiBold
                                     ),
@@ -2653,6 +2993,7 @@ fun ChatApp() {
 
         if (callActive) {
             CallOverlay(
+                inPip = CallState.inPip,
                 providerName = if (callUsesLive) "Google Gemini — voz ao vivo" else provider.name,
                 status = callStatus,
                 transcript = callTranscript,
@@ -2770,12 +3111,12 @@ private fun MessageList(
             .padding(horizontal = 14.dp),
         verticalArrangement = Arrangement.spacedBy(
             when (messageSpacing) {
-                "juntinhas" -> 4.dp
-                "separadas" -> 18.dp
-                else -> 10.dp
+                "juntinhas" -> 3.dp
+                "separadas" -> 14.dp
+                else -> 7.dp
             }
         ),
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 12.dp)
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)
     ) {
         items(messages, key = { it.id }) { msg ->
             MessageBubble(
@@ -2797,7 +3138,7 @@ private fun MessageList(
                             color = MaterialTheme.colorScheme.surface
                         ) {
                             Row(
-                                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 repeat(3) {
@@ -3039,131 +3380,21 @@ private fun MessageBubble(
                     androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)
                 else null
             ) {
-                // Balão do tamanho do texto (v2.0): nenhum filho força
-                // largura total, então mensagem curta = balão pequeno,
-                // dos dois lados. Os três pontinhos alinham à direita.
+                // Balão do tamanho do texto (v2.0) e compacto (v2.3):
+                // nenhum filho força largura total, então mensagem curta
+                // = balão pequeno dos dois lados. Os três pontinhos ficam
+                // SOBREPOSTOS no canto superior direito, dentro do bloco,
+                // sem ocupar uma linha de altura própria (era o que
+                // deixava o balão do "oi" alto na captura do usuário); o
+                // respiro à direita do conteúdo evita texto embaixo deles.
+                Box {
                 Column(
                     Modifier.padding(
-                        start = 15.dp, end = 8.dp, top = 6.dp, bottom = 11.dp
+                        start = 13.dp,
+                        end = if (onQuoteMessage != null && !isError) 30.dp else 13.dp,
+                        top = 8.dp, bottom = 8.dp
                     )
                 ) {
-                    // Três pontinhos DENTRO do bloco da mensagem (pedido do
-                    // usuário): editar/apagar/regenerar/ouvir/salvar etc.
-                    if (onQuoteMessage != null && !isError) {
-                        var menuOpen by remember(msg.id) { mutableStateOf(false) }
-                        Row(
-                            modifier = Modifier.align(Alignment.End),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            Box {
-                                IconButton(
-                                    onClick = { menuOpen = true },
-                                    modifier = Modifier.size(30.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Filled.MoreVert,
-                                        contentDescription = "Opções da mensagem",
-                                        modifier = Modifier.size(19.dp),
-                                        tint = LocalContentColor.current.copy(alpha = 0.75f)
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = menuOpen,
-                                    onDismissRequest = { menuOpen = false }
-                                ) {
-                                    if (msg.text.isNotBlank()) DropdownMenuItem(
-                                        text = { Text("Copiar mensagem") },
-                                        onClick = {
-                                            menuOpen = false
-                                            clipboard.setText(
-                                                androidx.compose.ui.text.AnnotatedString(msg.text)
-                                            )
-                                        }
-                                    )
-                                    if (canQuote) {
-                                        DropdownMenuItem(
-                                            text = { Text("Responder citando") },
-                                            onClick = {
-                                                menuOpen = false
-                                                onQuoteMessage(msg)
-                                            }
-                                        )
-                                    }
-                                    if (isUser && onEditMessage != null && msg.text.isNotBlank()) {
-                                        DropdownMenuItem(
-                                            text = { Text("Editar e reenviar") },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.Edit, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                onEditMessage(msg)
-                                            }
-                                        )
-                                    }
-                                    if (!isUser && onRegenerateMessage != null) {
-                                        DropdownMenuItem(
-                                            text = { Text("Regenerar resposta") },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.Refresh, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                onRegenerateMessage(msg)
-                                            }
-                                        )
-                                    }
-                                    if (!isUser && onSpeakMessage != null && msg.text.isNotBlank()) {
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (speaking) "Parar de ouvir"
-                                                    else "Ouvir resposta"
-                                                )
-                                            },
-                                            leadingIcon = {
-                                                Icon(
-                                                    if (speaking) Icons.Filled.Stop
-                                                    else Icons.Filled.VolumeUp,
-                                                    contentDescription = null
-                                                )
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                onSpeakMessage(msg)
-                                            }
-                                        )
-                                    }
-                                    if (onSaveToFolder != null && msg.role == "assistant" &&
-                                        msg.text.isNotBlank()
-                                    ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Salvar na pasta") },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.Save, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                onSaveToFolder(msg)
-                                            }
-                                        )
-                                    }
-                                    if (onDeleteMessage != null) {
-                                        DropdownMenuItem(
-                                            text = { Text("Apagar mensagem") },
-                                            leadingIcon = {
-                                                Icon(Icons.Filled.Delete, contentDescription = null)
-                                            },
-                                            onClick = {
-                                                menuOpen = false
-                                                onDeleteMessage(msg)
-                                            }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                     // Bloco da citação dentro do balão
                     if (!msg.quotedText.isNullOrBlank()) {
                         Row(
@@ -3203,7 +3434,7 @@ private fun MessageBubble(
                                 )
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
+                        Spacer(Modifier.height(6.dp))
                     }
                     msg.attachments.forEach { att ->
                         if (att.isImage) {
@@ -3219,7 +3450,7 @@ private fun MessageBubble(
                                         .clip(RoundedCornerShape(14.dp)),
                                     contentScale = ContentScale.FillWidth
                                 )
-                                Spacer(Modifier.height(8.dp))
+                                Spacer(Modifier.height(6.dp))
                             } else {
                                 AttachmentLabel(att)
                             }
@@ -3251,14 +3482,14 @@ private fun MessageBubble(
                                     },
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = (16f * fontScale).sp,
-                                        lineHeight = (23f * fontScale).sp
+                                        lineHeight = (20f * fontScale).sp
                                     )
                                 )
                             }
                         }
                     }
                     if (!msg.via.isNullOrBlank()) {
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             msg.via,
                             modifier = Modifier.align(Alignment.Start),
@@ -3266,6 +3497,119 @@ private fun MessageBubble(
                             color = LocalContentColor.current.copy(alpha = 0.65f)
                         )
                     }
+                }
+                if (onQuoteMessage != null && !isError) {
+                    var menuOpen by remember(msg.id) { mutableStateOf(false) }
+                    Box(Modifier.align(Alignment.TopEnd)) {
+                        Box {
+                            IconButton(
+                                onClick = { menuOpen = true },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.MoreVert,
+                                    contentDescription = "Opções da mensagem",
+                                    modifier = Modifier.size(19.dp),
+                                    tint = LocalContentColor.current.copy(alpha = 0.75f)
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = menuOpen,
+                                onDismissRequest = { menuOpen = false }
+                            ) {
+                                if (msg.text.isNotBlank()) DropdownMenuItem(
+                                    text = { Text("Copiar mensagem") },
+                                    onClick = {
+                                        menuOpen = false
+                                        clipboard.setText(
+                                            androidx.compose.ui.text.AnnotatedString(msg.text)
+                                        )
+                                    }
+                                )
+                                if (canQuote) {
+                                    DropdownMenuItem(
+                                        text = { Text("Responder citando") },
+                                        onClick = {
+                                            menuOpen = false
+                                            onQuoteMessage(msg)
+                                        }
+                                    )
+                                }
+                                if (isUser && onEditMessage != null && msg.text.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text("Editar e reenviar") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Edit, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onEditMessage(msg)
+                                        }
+                                    )
+                                }
+                                if (!isUser && onRegenerateMessage != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Regenerar resposta") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onRegenerateMessage(msg)
+                                        }
+                                    )
+                                }
+                                if (!isUser && onSpeakMessage != null && msg.text.isNotBlank()) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (speaking) "Parar de ouvir"
+                                                else "Ouvir resposta"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (speaking) Icons.Filled.Stop
+                                                else Icons.Filled.VolumeUp,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onSpeakMessage(msg)
+                                        }
+                                    )
+                                }
+                                if (onSaveToFolder != null && msg.role == "assistant" &&
+                                    msg.text.isNotBlank()
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Salvar na pasta") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Save, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onSaveToFolder(msg)
+                                        }
+                                    )
+                                }
+                                if (onDeleteMessage != null) {
+                                    DropdownMenuItem(
+                                        text = { Text("Apagar mensagem") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.Delete, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onDeleteMessage(msg)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 }
             }
             if (showAvatars && isUser && !isError) {
@@ -4241,6 +4585,7 @@ private fun SelectorChip(
 
 @Composable
 private fun CallOverlay(
+    inPip: Boolean = false,
     providerName: String,
     status: String,
     transcript: String,
@@ -4256,18 +4601,25 @@ private fun CallOverlay(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
+        // Na janelinha flutuante a tela é compacta: ícone, estado e
+        // transcrição curta. Tocar na janelinha volta para o app; o
+        // botão Encerrar da janelinha fica nos controles do PiP.
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(28.dp),
+                .then(
+                    if (inPip) Modifier.padding(12.dp)
+                    else Modifier
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(28.dp)
+                ),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(122.dp)
+                    .size(if (inPip) 56.dp else 122.dp)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surface)
                     .border(
@@ -4277,10 +4629,21 @@ private fun CallOverlay(
                     ),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Filled.SmartToy, contentDescription = null, modifier = Modifier.size(56.dp))
+                Icon(
+                    Icons.Filled.SmartToy,
+                    contentDescription = null,
+                    modifier = Modifier.size(if (inPip) 28.dp else 56.dp)
+                )
             }
-            Spacer(Modifier.height(24.dp))
-            Text(providerName, style = MaterialTheme.typography.titleLarge)
+            Spacer(Modifier.height(if (inPip) 8.dp else 24.dp))
+            Text(
+                providerName,
+                style = if (inPip) MaterialTheme.typography.titleMedium
+                else MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
             Spacer(Modifier.height(8.dp))
             Text(
                 status,
@@ -4288,12 +4651,15 @@ private fun CallOverlay(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(if (inPip) 8.dp else 16.dp))
             Text(
                 transcript,
-                style = MaterialTheme.typography.bodyLarge,
+                style = if (inPip) MaterialTheme.typography.bodyMedium
+                else MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.heightIn(min = 52.dp)
+                maxLines = if (inPip) 3 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.heightIn(min = if (inPip) 0.dp else 52.dp)
             )
             if (liveError != null) {
                 Text(
@@ -4312,7 +4678,7 @@ private fun CallOverlay(
                     }
                 }
             }
-            if (liveModel != null && onLiveModelChange != null) {
+            if (!inPip && liveModel != null && onLiveModelChange != null) {
                 Spacer(Modifier.height(18.dp))
                 Text(
                     "Modelo de voz ao vivo",
@@ -4352,15 +4718,17 @@ private fun CallOverlay(
                     }
                 }
             }
-            Spacer(Modifier.height(26.dp))
-            Surface(
-                shape = CircleShape,
-                color = Color(0xFFE03131),
-                contentColor = Color.White,
-                modifier = Modifier.size(70.dp).clickable { onEnd() }
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(Icons.Filled.CallEnd, contentDescription = "Encerrar chamada", modifier = Modifier.size(30.dp))
+            if (!inPip) {
+                Spacer(Modifier.height(26.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = Color(0xFFE03131),
+                    contentColor = Color.White,
+                    modifier = Modifier.size(70.dp).clickable { onEnd() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Filled.CallEnd, contentDescription = "Encerrar chamada", modifier = Modifier.size(30.dp))
+                    }
                 }
             }
         }
@@ -5004,7 +5372,7 @@ private fun SidebarContent(
                                 "Olá! Assim fica o tamanho das mensagens.",
                                 style = MaterialTheme.typography.bodyLarge.copy(
                                     fontSize = (16f * fontScale).sp,
-                                    lineHeight = (23f * fontScale).sp
+                                    lineHeight = (20f * fontScale).sp
                                 )
                             )
                             Spacer(Modifier.height(16.dp))
@@ -5482,8 +5850,6 @@ private fun ProviderCard(
     var keyInput by remember(provider.id, savedKey) { mutableStateOf(savedKey.orEmpty()) }
     var extraInput by remember(provider.id) { mutableStateOf(store.getExtra(provider.id).orEmpty()) }
     var showKey by remember(provider.id) { mutableStateOf(false) }
-    val cardScope = rememberCoroutineScope()
-    var testing by remember(provider.id) { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 6.dp, vertical = if (expanded) 12.dp else 8.dp)) {
@@ -5511,14 +5877,12 @@ private fun ProviderCard(
                     }
                     Spacer(Modifier.width(10.dp))
                 }
-                val saved = when {
-                    provider.baseUrlField -> !savedExtra.isNullOrBlank()
-                    provider.needsKey -> !savedKey.isNullOrBlank()
-                    else -> true // sem chave: pronto para usar
+                val saved = if (provider.needsKey) {
+                    !savedKey.isNullOrBlank()
+                } else {
+                    true // sem chave: pronto para usar
                 }
                 val badgeText = when {
-                    provider.baseUrlField ->
-                        if (saved) "Endereço salvo" else "Sem endereço"
                     provider.needsKey ->
                         if (saved) "Chave salva" else "Sem chave"
                     else -> "Não precisa de chave"
@@ -5617,58 +5981,24 @@ private fun ProviderCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (provider.needsKey || provider.baseUrlField) {
+                if (provider.needsKey) {
                 Button(
                     onClick = {
-                        when {
-                            provider.baseUrlField && extraInput.isBlank() ->
-                                Toast.makeText(
-                                    context,
-                                    "Coloque o endereço base (IP:porta) antes de salvar.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            provider.needsKey && keyInput.isBlank() ->
-                                Toast.makeText(context, "Cole a chave antes de salvar.", Toast.LENGTH_SHORT).show()
-                            else -> {
-                                if (provider.needsKey) store.setKey(provider.id, keyInput)
-                                if (provider.extraFieldLabel != null) store.setExtra(provider.id, extraInput)
-                                onKeyChanged()
-                                Toast.makeText(
-                                    context,
-                                    if (provider.baseUrlField)
-                                        "Endereço do llama.cpp salvo neste aparelho."
-                                    else
-                                        "Chave do ${provider.name} salva neste aparelho.",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
+                        if (keyInput.isBlank()) {
+                            Toast.makeText(context, "Cole a chave antes de salvar.", Toast.LENGTH_SHORT).show()
+                        } else {
+                            store.setKey(provider.id, keyInput)
+                            if (provider.extraFieldLabel != null) store.setExtra(provider.id, extraInput)
+                            onKeyChanged()
+                            Toast.makeText(
+                                context,
+                                "Chave do ${provider.name} salva neste aparelho.",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     },
                     colors = ButtonDefaults.buttonColors()
                 ) { Text("Salvar") }
-                }
-
-                if (provider.baseUrlField) {
-                    OutlinedButton(
-                        onClick = {
-                            testing = true
-                            cardScope.launch {
-                                val result = kotlinx.coroutines.withContext(
-                                    kotlinx.coroutines.Dispatchers.IO
-                                ) { ChatApi.testLlamaServer(extraInput) }
-                                testing = false
-                                Toast.makeText(
-                                    context,
-                                    result.fold(
-                                        onSuccess = { "Conectou! Modelo do servidor: $it" },
-                                        onFailure = { it.message ?: "Não consegui conectar no servidor." }
-                                    ),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        },
-                        enabled = !testing && extraInput.isNotBlank()
-                    ) { Text(if (testing) "Testando..." else "Testar conexão") }
                 }
 
                 if (provider.needsKey && !savedKey.isNullOrBlank()) {
@@ -5679,15 +6009,6 @@ private fun ProviderCard(
                         Toast.makeText(context, "Chave removida.", Toast.LENGTH_SHORT).show()
                     }) { Text("Remover") }
                 }
-                if (provider.baseUrlField && !savedExtra.isNullOrBlank()) {
-                    OutlinedButton(onClick = {
-                        store.setExtra(provider.id, "")
-                        extraInput = ""
-                        onKeyChanged()
-                        Toast.makeText(context, "Endereço removido.", Toast.LENGTH_SHORT).show()
-                    }) { Text("Remover") }
-                }
-
                 Spacer(Modifier.weight(1f))
 
                 if (isActive) {
@@ -6537,7 +6858,9 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         "Busca na internet",
         "Fica dentro do botão + (\"Busca na internet\") e vale para qualquer " +
             "provedor e modelo. Ligada, aparece um globinho pequeno ao lado " +
-            "do nome do modelo. A lista de fontes só aparece se você pedir."
+            "do nome do modelo. A lista de fontes só aparece se você pedir. " +
+            "Na chamada de voz, pedir falando para pesquisar também " +
+            "funciona e os links aparecem na conversa."
     )
     Aviso(
         "Backup",
@@ -6582,7 +6905,8 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "modelos gratuitos). Em cada cartão há o link de onde pegar " +
             "a chave. OpenAI, Cohere, ModelScope, LLM7.io, SambaNova e " +
             "OpenCode saíram da lista porque pediam assinatura/cartão " +
-            "ou só funcionavam dentro do próprio serviço."
+            "ou só funcionavam dentro do próprio serviço. O llama.cpp " +
+            "também saiu, a seu pedido, depois de testado."
     )
     Aviso(
         "Provedores sem chave",
@@ -6604,17 +6928,25 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "por esses provedores."
     )
     Aviso(
-        "llama.cpp (seu servidor)",
-        "O provedor llama.cpp conversa com o seu servidor llama-server " +
-            "rodando no notebook/computador, sem chave de API: em " +
-            "Configurações → Provedores, no cartão do llama.cpp, coloque " +
-            "só o endereço base (IP e porta, ex.: 192.168.0.10:8080), " +
-            "salve e use \"Testar conexão\" para conferir. O celular " +
-            "precisa estar na mesma rede Wi-Fi do notebook e o servidor " +
-            "precisa aceitar conexões da rede (llama-server com " +
-            "--host 0.0.0.0). O modelo usado é o que estiver carregado " +
-            "no servidor; a conversa vai direto do celular para o seu " +
-            "notebook, sem passar por nenhum serviço na internet."
+        "Links na chamada de voz",
+        "Na chamada (ao vivo ou comum), peça falando para pesquisar " +
+            "algo, procurar um vídeo ou mandar um link: o aplicativo " +
+            "pesquisa na internet, coloca os links na conversa igual " +
+            "ao chat (vídeo do YouTube vira player e site vira cartão " +
+            "de prévia) e a IA responde falando sobre o que achou, " +
+            "sem ler os endereços em voz alta."
+    )
+    Aviso(
+        "Janelinha flutuante da chamada",
+        "Durante a chamada, sair do aplicativo (botão Início ou " +
+            "trocar de app) deixa a chamada numa janelinha flutuante " +
+            "por cima dos outros aplicativos, igual à chamada do " +
+            "Muse. Toque na janelinha para voltar e use o botão " +
+            "Encerrar dela ou o da notificação da chamada para " +
+            "desligar. Se a janelinha não aparecer, confira nas " +
+            "configurações do Android, em Aplicativos → Chat, se a " +
+            "opção de janela flutuante/Picture-in-Picture está " +
+            "permitida; sem ela, a chamada continua pela notificação."
     )
     Aviso(
         "Voz da chamada mais alta",

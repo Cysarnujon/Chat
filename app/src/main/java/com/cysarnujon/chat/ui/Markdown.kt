@@ -3,6 +3,7 @@ package com.cysarnujon.chat.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.ParagraphStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
@@ -81,7 +82,9 @@ fun markdownToAnnotated(text: String, codeBackground: Color): AnnotatedString {
                         background = codeBackground
                     )
                 ) {
-                    append("\n" + code.trim('\n') + "\n")
+                    // Sem linha em branco em volta do código (v2.3, balão
+                    // compacto): só quebra de linha simples.
+                    append(code.trim('\n'))
                 }
             } else {
                 appendInlineBlock(part, codeBackground)
@@ -91,9 +94,26 @@ fun markdownToAnnotated(text: String, codeBackground: Color): AnnotatedString {
 }
 
 private fun AnnotatedString.Builder.appendInlineBlock(text: String, codeBackground: Color) {
-    val lines = text.split("\n")
+    // Balão compacto (v2.3): linhas em branco repetidas (parágrafos e
+    // listas com respiro exagerado) viram uma separação só, e branco no
+    // começo/fim some. A altura da linha em si cai no balão.
+    val rawLines = text.split("\n")
+    val lines = mutableListOf<String>()
+    for (raw in rawLines) {
+        if (raw.isBlank() && (lines.isEmpty() || lines.last().isBlank())) continue
+        lines.add(raw)
+    }
+    while (lines.isNotEmpty() && lines.last().isBlank()) {
+        lines.removeAt(lines.size - 1)
+    }
     lines.forEachIndexed { i, rawLine ->
         if (i > 0) append("\n")
+        if (rawLine.isBlank()) {
+            // Separação de parágrafo bem baixinha (7sp em vez de uma
+            // linha inteira): é o respiro grande da captura do usuário.
+            withStyle(ParagraphStyle(lineHeight = 7.sp)) { append("\u200B") }
+            return@forEachIndexed
+        }
         var line = rawLine
         val heading = Regex("^(#{1,3})\\s+(.*)$").find(line)
         val bullet = Regex("^\\s*[-*]\\s+(.*)$").find(line)
@@ -101,7 +121,7 @@ private fun AnnotatedString.Builder.appendInlineBlock(text: String, codeBackgrou
         when {
             heading != null -> {
                 line = heading.groupValues[2]
-                withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 17.sp)) {
+                withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 16.5.sp)) {
                     appendInline(line, codeBackground)
                 }
             }

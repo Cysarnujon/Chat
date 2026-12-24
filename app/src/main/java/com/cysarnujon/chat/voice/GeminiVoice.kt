@@ -194,7 +194,11 @@ class GeminiLiveCall(
     private val systemInstruction: String,
     private val onStatus: (String) -> Unit,
     private val onTranscript: (String) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    /** Transcrição acumulada da fala do usuário no turno atual (v2.3). */
+    private val onUserTranscript: (String) -> Unit = {},
+    /** Fim de um turno: (fala do usuário, resposta da IA) transcritas. */
+    private val onTurnComplete: (String, String) -> Unit = { _, _ -> }
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -206,6 +210,9 @@ class GeminiLiveCall(
     private val running = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
     @Volatile private var setupDone = false
+    // Transcrições do turno atual (os trechos chegam em pedaços).
+    private val userTranscript = StringBuilder()
+    private val modelTranscript = StringBuilder()
     private var recordThread: Thread? = null
     private var timeoutThread: Thread? = null
 
@@ -375,11 +382,20 @@ class GeminiLiveCall(
         val server = obj.optJSONObject("serverContent") ?: return
         if (server.optBoolean("interrupted")) player.flush()
         server.optJSONObject("inputTranscription")?.optString("text")
-            ?.takeIf { it.isNotBlank() }?.let { onTranscript(it) }
+            ?.takeIf { it.isNotBlank() }?.let { chunk ->
+                synchronized(userTranscript) { userTranscript.append(chunk) }
+                val full = synchronized(userTranscript) { userTranscript.toString() }
+                onTranscript(full)
+                onUserTranscript(full)
+            }
         server.optJSONObject("outputTranscription")?.optString("text")
-            ?.takeIf { it.isNotBlank() }?.let { onTranscript(it) }
-        val parts = server.optJSONObject("modelTurn")?.optJSONArray("parts") ?: return
-        for (i in 0 until parts.length()) {
+            ?.takeIf { it.isNotBlank() }?.let { chunk ->
+                synchronized(modelTranscript) { modelTranscript.append(chunk) }
+                onTranscript(chunk)
+            }
+        val parts = server.optJSONObject("modelTurn")?.optJSONArray("parts")
+        for (i in 0 until (parts?.length() ?: 0)) {
+            if (parts == null) break
             val part = parts.getJSONObject(i)
             val inline = part.optJSONObject("inlineData")
             val data = inline?.optString("data").orEmpty()
@@ -387,10 +403,22 @@ class GeminiLiveCall(
                 onStatus("Falando...")
                 player.write(Base64.decode(data, Base64.DEFAULT))
             }
-            part.optString("text").takeIf { it.isNotBlank() }?.let { onTranscript(it) }
+            part.optString("text").takeIf { it.isNotBlank() }?.let { chunk ->
+                synchronized(modelTranscript) { modelTranscript.append(chunk) }
+                onTranscript(chunk)
+            }
         }
         if (server.optBoolean("turnComplete")) {
             onStatus("Ouvindo... pode falar (voz ao vivo do Gemini)")
+            val userText = synchronized(userTranscript) {
+                userTranscript.toString().also { userTranscript.setLength(0) }
+            }
+            val modelText = synchronized(modelTranscript) {
+                modelTranscript.toString().also { modelTranscript.setLength(0) }
+            }
+            if (userText.isNotBlank() || modelText.isNotBlank()) {
+                onTurnComplete(userText, modelText)
+            }
         }
     }
 
@@ -437,6 +465,34 @@ class GeminiLiveCall(
                 record.release()
             }
         }.apply { start() }
+    }
+
+    /**
+     * Injeta um texto na sessão (resultados da pesquisa pedida falando,
+     * v2.3): o modelo recebe como turno do usuário e responde falando
+     * sobre ele. Devolve false se a sessão não estiver pronta.
+     */
+    fun sendTextContext(text: String): Boolean {
+        if (!running.get() || !setupDone) return false
+        val msg = JSONObject().put(
+            "clientContent",
+            JSONObject()
+                .put(
+                    "turns",
+                    JSONArray().put(
+                        JSONObject().put("role", "user").put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", text))
+                        )
+                    )
+                )
+                .put("turnComplete", true)
+        )
+        return try {
+            webSocket?.send(msg.toString()) == true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun stop() {

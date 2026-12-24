@@ -78,6 +78,22 @@ object CallModes {
         )
     }
 
+    /** Chavinha (v3.0) que liga/desliga este modo, se houver. */
+    fun toggleId(mode: Mode): String? = when (mode) {
+        Mode.NENHUM -> null
+        Mode.ESPERA -> "modo_espera"
+        Mode.QUIETA -> "modo_quieta"
+        Mode.LEITURA -> "modo_leitura"
+        Mode.VIDEO -> "modo_video"
+        Mode.TRADUTOR -> "modo_tradutor"
+        Mode.TREINO -> "modo_treino"
+        Mode.ESTUDO -> "modo_estudo"
+        Mode.RECEITA -> "modo_receita"
+        Mode.COMPANHIA -> "modo_companhia"
+        Mode.COMPARAR -> "modo_comparar"
+        Mode.FILA -> "modo_fila"
+    }
+
     @Volatile
     var current: Mode = Mode.NENHUM
         private set
@@ -327,7 +343,8 @@ object CallModes {
         controlEnabled: Boolean,
         bubbleAllowed: Boolean,
         notificationsAllowed: Boolean,
-        wakeEnabled: Boolean
+        wakeEnabled: Boolean,
+        disabledLabels: List<String> = emptyList()
     ): String {
         val active = mutableListOf<String>()
         if (current != Mode.NENHUM) {
@@ -369,6 +386,13 @@ object CallModes {
                     "Controlar o celular)"
             }
         )
+        if (disabledLabels.isNotEmpty()) {
+            active.add(
+                "DESLIGADOS nas chavinhas (Configurações, em " +
+                    "Comandos ativos): " +
+                    disabledLabels.joinToString(", ")
+            )
+        }
         return "Ativos agora: ${active.joinToString("; ")}. " +
             "Comandos que você pode falar: \"espere\" para ela parar " +
             "de falar e aguardar; \"continuar\" sai de qualquer modo " +
@@ -380,7 +404,9 @@ object CallModes {
             "abrir aplicativo pelo nome, tocar, rolar, escrever, " +
             "voltar, início, recentes, notificações, configurações " +
             "rápidas, gaveta de aplicativos, autorrolagem lenta " +
-            "(\"mais devagar\", \"mais rápido\"), captura de tela, " +
+            "sem ler (\"autorrolagem pra baixo\", \"só rola\") ou " +
+            "lendo no modo leitura (\"mais devagar\", \"mais " +
+            "rápido\"), captura de tela, " +
             "bloquear a tela, atalhos (alarme, lembrete, anotação, " +
             "câmera, galeria, mapa, Wi-Fi, Bluetooth, brilho), ler " +
             "notificações, anotar ideia, criar lembrete, resumir " +
@@ -403,7 +429,10 @@ object CallModes {
                 "Toca em Enviar" to "Toca no botão ou item pelo nome",
                 "Segura em cima da foto" to "Toque longo no item",
                 "Rola para baixo" to "Rola a tela (cima, baixo, lados)",
-                "Rola devagarzinho" to "Autorrolagem lenta para ler",
+                "Rola devagarzinho" to "Autorrolagem lenta, sem ler",
+                "Autorrolagem pra baixo" to "Rola devagar sem ler, tipo no YouTube",
+                "Só rola, sem ler" to "Autorrolagem sem leitura e sem modo leitura",
+                "Autorrolagem pra cima" to "Rola devagar para cima, sem ler",
                 "Mais devagar / mais rápido" to "Muda a velocidade da autorrolagem",
                 "Rola até aparecer o preço" to "Rola até achar o texto",
                 "Volta ao topo / vai até o fim" to "Topo ou fim da página",
@@ -470,6 +499,7 @@ object CallModes {
                 "Fica quieta" to "Ela faz sem falar",
                 "Modo vídeo" to "Quieta no YouTube, comandos curtos",
                 "Modo leitura" to "Rola devagar lendo em voz alta",
+                "Autorrolagem sem ler" to "Só rola a tela, sem ler nada",
                 "Modo tradutor" to "Traduz ao vivo falando",
                 "Treinar conversa" to "Conversa em outro idioma corrigindo de leve",
                 "Modo estudo" to "Prova oral, ela pergunta e corrige",
@@ -488,6 +518,8 @@ object CallModes {
                 "Nova conversa" to "Começa uma conversa nova",
                 "Abre as Configurações" to "Página de Configurações",
                 "Abre os Comandos" to "Esta lista de comandos",
+                "Abre os Comandos ativos" to "Chavinhas de liga e desliga dos comandos",
+                "Abre o Não consegui" to "Registro do que ela não conseguiu fazer",
                 "Abre os Provedores" to "Chaves dos provedores",
                 "Abre a Personalização" to "Fontes, temas e aparência",
                 "Abre o Cérebro" to "Memória, instruções e habilidades",
@@ -595,6 +627,18 @@ object CallModes {
             "passa a lista real; não invente função que não " +
             "existe; se depender de permissão, diga qual). Se ele " +
             "quiser fazer algo, indique qual comando resolve. " +
+            "Autorrolagem: rola SEM ler por padrão (\"autorrolagem " +
+            "pra baixo\", \"rola devagar sem ler\", \"só rola\" " +
+            "no feed do YouTube ou em qualquer tela); ler junto " +
+            "só no modo leitura ou se ele pedir leitura. Nunca " +
+            "diga que autorrolagem precisa estar lendo. " +
+            "Chavinhas: em Configurações, em Comandos ativos, " +
+            "ele liga e desliga cada modo e capacidade; o que " +
+            "estiver desligado você não executa — diga curto que " +
+            "está desligado e como ligar. Em Configurações, em " +
+            "\"Não consegui\", fica o registro do que você não " +
+            "conseguiu fazer, com botão para mandar a lista para " +
+            "o Trevor. " +
             "Possibilidades que ele pode pedir (todas aprovadas " +
             "por ele): modo vídeo no YouTube com comandos curtos; " +
             "resumir o vídeo pelo título/descrição/legenda; fila " +

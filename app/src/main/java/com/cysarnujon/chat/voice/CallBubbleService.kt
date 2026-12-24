@@ -394,6 +394,16 @@ class CallBubbleService : Service() {
         fun canShow(context: Context): Boolean =
             Build.VERSION.SDK_INT < 23 || Settings.canDrawOverlays(context)
 
+        /**
+         * Bolinha valendo de verdade (v3.0): permissão liberada E
+         * chavinha ligada em Comandos ativos. Desligada, a
+         * chamada volta para a janelinha quadrada (PiP).
+         */
+        fun isEnabled(context: Context): Boolean =
+            canShow(context) &&
+                com.cysarnujon.chat.control.CommandToggles
+                    .isOn(context, "bolinha")
+
         /** Abre a tela do Android para liberar a sobreposição. */
         fun openPermissionSettings(context: Context): Boolean = try {
             context.startActivity(
@@ -418,7 +428,7 @@ class CallBubbleService : Service() {
         }
 
         fun show(context: Context) {
-            if (!canShow(context)) return
+            if (!isEnabled(context)) return
             try {
                 context.startService(
                     Intent(context, CallBubbleService::class.java)

@@ -246,6 +246,8 @@ import com.cysarnujon.chat.ui.extractYouTubeVideos
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.control.ChatNotificationListener
+import com.cysarnujon.chat.control.CommandToggles
+import com.cysarnujon.chat.control.FailureLog
 import com.cysarnujon.chat.control.PhoneControl
 import com.cysarnujon.chat.control.PhoneControlService
 import com.cysarnujon.chat.control.TrevorEmail
@@ -381,7 +383,7 @@ class MainActivity : ComponentActivity() {
         try {
             // Com a bolinha liberada (v2.7), ela substitui o PiP
             // quadrado: nada de entrada automática na janelinha.
-            if (enabled && CallBubbleService.canShow(this)) {
+            if (enabled && CallBubbleService.isEnabled(this)) {
                 if (android.os.Build.VERSION.SDK_INT >= 31) {
                     setPictureInPictureParams(
                         PictureInPictureParams.Builder()
@@ -405,7 +407,7 @@ class MainActivity : ComponentActivity() {
     /** Saiu do app com chamada ativa: vai para a janelinha flutuante. */
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (CallState.active && CallBubbleService.canShow(this)) {
+        if (CallState.active && CallBubbleService.isEnabled(this)) {
             // Bolinha pequena com o ícone do app (v2.7) em vez do
             // quadrado do PiP; tocar nela volta para a chamada.
             CallBubbleService.show(this)
@@ -431,7 +433,7 @@ class MainActivity : ComponentActivity() {
         // juntas): com a bolinha liberada, se o PiP entrar por
         // qualquer caminho, sai dele na hora e fica só a bolinha.
         if (isInPictureInPictureMode && CallState.active &&
-            CallBubbleService.canShow(this)
+            CallBubbleService.isEnabled(this)
         ) {
             CallBubbleService.show(this)
             moveTaskToBack(true)
@@ -1804,7 +1806,7 @@ fun ChatApp() {
                         temperature = temperature,
                         memoryText = memoryText,
                         brainText = brainText(),
-                        extraWebContext = PhoneControl.commonCallInstruction()
+                        extraWebContext = PhoneControl.commonCallInstruction(context)
                     ).collect { event ->
                         when (event) {
                             is StreamEvent.Delta -> Unit
@@ -1819,6 +1821,7 @@ fun ChatApp() {
                 if (error != null || reply.isBlank()) {
                     finalSpeech = "Não consegui controlar o celular agora: " +
                         (error ?: "o modelo não respondeu.")
+                    FailureLog.record(context, spoken, finalSpeech)
                     break
                 }
                 val jsonText = reply.substringAfter("{", "")
@@ -1863,6 +1866,10 @@ fun ChatApp() {
                             result.toString()
                     )
                 )
+                if (result.optBoolean("comando_desligado", false)) {
+                    finalSpeech = result.optString("mensagem")
+                    break
+                }
                 if (result.optBoolean("precisa_confirmacao", false)) {
                     pendingCommonControl = history.toList()
                     pendingCommonControlAt = System.currentTimeMillis()
@@ -1886,6 +1893,7 @@ fun ChatApp() {
             if (finalSpeech.isBlank()) {
                 finalSpeech = "Parei por aqui para não ficar em laço. " +
                     "Me diga como quer continuar."
+                FailureLog.record(context, spoken, finalSpeech)
             }
             conv.messages.add(ChatMessage(role = "assistant", text = finalSpeech))
             conv.updatedAt = System.currentTimeMillis()
@@ -1926,6 +1934,51 @@ fun ChatApp() {
                 else if (currentCallActive) startListeningInCall()
             }
         }
+    }
+
+    /** Chavinha ligada? (Configurações → Comandos ativos, v3.0) */
+    fun toggleOn(id: String): Boolean =
+        CommandToggles.isOn(context, id)
+
+    /**
+     * Pediu algo desligado na chavinha: diz curto o que está
+     * desligado e como ligar, registra em "Não consegui" e não
+     * executa — sem travar e sem "entendido, parei" (v3.0).
+     */
+    fun announceDisabled(
+        toggleId: String,
+        spoken: String,
+        live: Boolean,
+        remainder: String = "",
+        forward: (String) -> Unit = {}
+    ) {
+        val toggle = CommandToggles.toggle(toggleId) ?: return
+        val msg = CommandToggles.disabledSpeech(toggle)
+        FailureLog.record(context, spoken, msg)
+        callStatus = msg
+        if (remainder.isNotBlank() && !live) {
+            announceInCall(msg, live, onDone = { forward(remainder) })
+        } else {
+            announceInCall(msg, live)
+        }
+    }
+
+    /**
+     * Pedido de autorrolagem SEM ler (v3.0): "autorrolagem pra
+     * baixo", "rola devagar sem ler", "só rola". O aplicativo
+     * executa direto com ler=false — ela nunca mais diz que
+     * precisa estar lendo para rolar. Modo leitura é outro pedido.
+     */
+    fun isAutoScrollNoReadRequest(spoken: String): Boolean {
+        val text = CallModes.normalize(spoken)
+        if (Regex("\\b(modo leitura|le pra mim|ler em voz alta|leia)\\b")
+                .containsMatchIn(text)
+        ) return false
+        return Regex(
+            "\\b(autorrolagem|rola devagar|rolando devagar|" +
+                "rolagem lenta|so rola|rola sem ler|" +
+                "rolagem sem ler|rola devagarzinho)\\b"
+        ).containsMatchIn(text)
     }
 
     /** Aplica um modo: estado, silêncio da voz e anúncio com a saída. */
@@ -1987,6 +2040,7 @@ fun ChatApp() {
                             .put("velocidade", "lenta")
                             .put("ler", true)
                     )
+                    PhoneControl.finishTask()
                 }
             }
         }
@@ -2018,11 +2072,16 @@ fun ChatApp() {
     }
 
     fun commandsCatalogText(): String = CallModes.commandsCatalog(
-        controlEnabled = PhoneControlService.isEnabled(context),
-        bubbleAllowed = CallBubbleService.canShow(context),
+        controlEnabled = PhoneControlService.isEnabled(context) &&
+            CommandToggles.isOn(context, "controlar_celular"),
+        bubbleAllowed = CallBubbleService.isEnabled(context),
         notificationsAllowed =
-            ChatNotificationListener.isAllowed(context),
-        wakeEnabled = WakeWordService.isEnabled(context)
+            ChatNotificationListener.isAllowed(context) &&
+                CommandToggles.isOn(context, "notificacoes"),
+        wakeEnabled = WakeWordService.isEnabled(context),
+        disabledLabels = CommandToggles.disabledLabels(context)
+            .filter { it != "\"Ei, Chat\" sempre ouvindo" ||
+                WakeWordService.isEnabled(context) }
     )
 
     /** Monta o e-mail para o Trevor com o contexto do momento. */
@@ -2157,10 +2216,68 @@ fun ChatApp() {
             liveCall?.setVoiceSilenced(false)
             return false
         }
+        // Autorrolagem sem ler (v3.0): executa direto no
+        // aplicativo, sem modo leitura e sem ler em voz alta.
+        if (isAutoScrollNoReadRequest(spoken)) {
+            val up = Regex("\\b(pra cima|para cima)\\b")
+                .containsMatchIn(CallModes.normalize(spoken))
+            val speed = when {
+                CallModes.normalize(spoken).contains("bem devagar") ||
+                    CallModes.normalize(spoken)
+                        .contains("bem lenta") -> "bem_lenta"
+                CallModes.normalize(spoken).contains("mais rapido") ->
+                    "media"
+                else -> "lenta"
+            }
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context,
+                        "autorrolagem",
+                        JSONObject()
+                            .put("acao", "iniciar")
+                            .put("velocidade", speed)
+                            .put("ler", false)
+                            .put("direcao", if (up) "cima" else "baixo")
+                    )
+                }
+                PhoneControl.finishTask()
+                if (!currentCallActive) return@launch
+                if (result.optBoolean("ok", false)) {
+                    callStatus = "Autorrolagem sem ler — fale " +
+                        "\"para!\" para pausar"
+                    if (!CallModes.voiceSilenced) {
+                        announceInCall(
+                            "Rolando devagar sem ler. Diga " +
+                                "\"mais devagar\", \"mais rápido\" " +
+                                "ou \"para!\" para pausar.",
+                            live
+                        )
+                    }
+                } else {
+                    val msg = result.optString("mensagem")
+                        .ifBlank { "Não consegui rolar a tela agora." }
+                    callStatus = msg
+                    announceInCall(msg, live)
+                }
+            }
+            return true
+        }
         // Ativar/trocar de modo na hora, sem bloqueio — e sem
         // descartar o pedido que veio junto.
         val mode = CallModes.detectMode(spoken)
         if (mode != null) {
+            // Chavinha do modo desligada (v3.0): não ativa, diz
+            // curto como ligar e executa o pedido que veio junto.
+            val modeToggle = CallModes.toggleId(mode)
+            if (modeToggle != null && !toggleOn(modeToggle)) {
+                announceDisabled(
+                    modeToggle, spoken, live,
+                    remainder = CallModes.remainderAfterMode(spoken),
+                    forward = forward
+                )
+                return true
+            }
             val remainder = CallModes.remainderAfterMode(spoken)
             when {
                 remainder.isBlank() -> applyCallMode(mode, live)
@@ -2219,6 +2336,10 @@ fun ChatApp() {
         }
         // Mandar e-mail para o Trevor (com confirmação antes).
         if (CallModes.isTrevorEmailRequest(spoken)) {
+            if (!toggleOn("email_trevor")) {
+                announceDisabled("email_trevor", spoken, live)
+                return true
+            }
             val email = buildTrevorEmail(spoken)
             pendingTrevorEmail = email
             pendingTrevorEmailAt = System.currentTimeMillis()
@@ -2270,6 +2391,7 @@ fun ChatApp() {
     fun handleCommonCallSpeech(spoken: String) {
         callTranscript = spoken
         lastCallSpeech = spoken
+        PhoneControl.noteRequest(spoken)
         // Modos/e-mail/comandos ativos (v2.8): o aplicativo trata
         // na hora; comando atual vence o anterior.
         if (handleModeCommand(spoken, live = false) { rest ->
@@ -2284,6 +2406,10 @@ fun ChatApp() {
             speaker.stop()
             activePcmPlayer?.stop()
             activePcmPlayer = null
+            if (!toggleOn("modo_espera")) {
+                announceDisabled("modo_espera", spoken, live = false)
+                return
+            }
             // Modo de espera (v2.8): visível na tela, com a saída;
             // "continuar" cancela na hora.
             CallModes.set(CallModes.Mode.ESPERA)
@@ -2342,6 +2468,14 @@ fun ChatApp() {
             runCommonControl(spoken)
             return
         }
+        if (CallSearch.isSearchRequest(spoken) &&
+            !toggleOn("busca_internet_chamada")
+        ) {
+            announceDisabled(
+                "busca_internet_chamada", spoken, live = false
+            )
+            return
+        }
         if (!CallSearch.isSearchRequest(spoken) && !webSearch) {
             callStatus = "Pensando..."
             sendMessage(
@@ -2379,6 +2513,11 @@ fun ChatApp() {
                 )
             } catch (e: Exception) {
                 if (!currentCallActive) return@launch
+                FailureLog.record(
+                    context, spoken,
+                    "Pesquisa na internet falhou: " +
+                        (e.message ?: "erro na busca.")
+                )
                 callStatus = "Pensando..."
                 sendMessage(
                     spoken,
@@ -2404,6 +2543,18 @@ fun ChatApp() {
      */
     fun maybeLiveSearch(userText: String) {
         if (!CallSearch.isSearchRequest(userText)) return
+        if (!toggleOn("busca_internet_chamada")) {
+            val toggle = CommandToggles.toggle(
+                "busca_internet_chamada"
+            )!!
+            val msg = CommandToggles.disabledSpeech(toggle)
+            FailureLog.record(context, userText, msg)
+            liveCall?.sendTextContext(
+                "[Mensagem do aplicativo: diga exatamente isto, " +
+                    "sem acrescentar nada: \"$msg\"]"
+            )
+            return
+        }
         val gen = callGeneration
         val query = CallSearch.extractQuery(userText)
         val now = System.currentTimeMillis()
@@ -2436,6 +2587,11 @@ fun ChatApp() {
                 }
             } catch (e: Exception) {
                 if (!currentCallActive || gen != callGeneration) return@launch
+                FailureLog.record(
+                    context, userText,
+                    "Pesquisa na internet falhou: " +
+                        (e.message ?: "erro na busca.")
+                )
                 addErrorMessage(
                     "Não consegui pesquisar \"$query\" agora: " +
                         (e.message ?: "erro na busca.")
@@ -2562,8 +2718,8 @@ fun ChatApp() {
                     memoryText = memoryText, brainText = brainText()
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
                     "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta." +
-                    PhoneControl.systemInstruction() +
-                    PhoneControl.callBehaviorInstruction(),
+                    PhoneControl.systemInstruction(context) +
+                    PhoneControl.callBehaviorInstruction(context),
                 onStatus = { status -> scope.launch { if (callActive && gen == callGeneration) callStatus = status } },
                 onTranscript = { text -> scope.launch { if (callActive && gen == callGeneration) callTranscript = text } },
                 onError = { msg ->
@@ -2575,12 +2731,20 @@ fun ChatApp() {
                         callListening = false
                         callStatus = "Não consegui conectar na voz ao vivo."
                         liveError = msg
+                        FailureLog.record(
+                            context,
+                            lastCallSpeech.ifBlank {
+                                "Chamada de voz ao vivo"
+                            },
+                            "Não consegui conectar na voz ao vivo: $msg"
+                        )
                     }
                 },
                 onUserTranscript = { text ->
                     scope.launch {
                         if (!callActive || gen != callGeneration) return@launch
                         lastCallSpeech = text
+                        PhoneControl.noteRequest(text)
                         // Imediato só o comando curto de verdade
                         // (v2.9): "para!", "espere" e a saída curta
                         // do modo. Todo o resto espera a fala
@@ -2606,6 +2770,13 @@ fun ChatApp() {
                             }
                             if (PhoneControl.isWaitCommand(text)) {
                                 PhoneControl.pauseAutoScroll()
+                                if (!toggleOn("modo_espera")) {
+                                    announceDisabled(
+                                        "modo_espera", text,
+                                        live = true
+                                    )
+                                    return@launch
+                                }
                                 liveCall?.silenceModelAudio()
                                 // Silêncio persistente da espera
                                 // (v2.9): não desmuta no próximo
@@ -2689,7 +2860,7 @@ fun ChatApp() {
                         if (callActive && gen == callGeneration) PhoneControl.finishTask()
                     }
                 },
-                toolDeclarations = PhoneControl.toolDeclarations(),
+                toolDeclarations = PhoneControl.toolDeclarations(context),
                 onToolCall = { name, args ->
                     // Executado fora da thread do WebSocket (v2.5).
                     PhoneControl.execute(context, name, args)
@@ -2862,6 +3033,11 @@ fun ChatApp() {
         prefs.put("showAvatars", showAvatars)
         prefs.put("messageSpacing", messageSpacing)
         prefs.put("geminiVoice", geminiVoice)
+        prefs.put(
+            "commandToggles",
+            CommandToggles.exportJson(context)
+        )
+        prefs.put("wakeEnabled", WakeWordService.isEnabled(context))
         val models = JSONObject()
         for ((id, model) in modelByProvider) models.put(id, model)
         prefs.put("models", models)
@@ -2915,6 +3091,14 @@ fun ChatApp() {
             showAvatars = prefs.optBoolean("showAvatars", showAvatars)
             messageSpacing = prefs.optString("messageSpacing", messageSpacing)
             geminiVoice = prefs.optString("geminiVoice", geminiVoice)
+            CommandToggles.importJson(
+                context, prefs.optJSONObject("commandToggles")
+            )
+            if (prefs.has("wakeEnabled")) {
+                WakeWordService.setEnabled(
+                    context, prefs.optBoolean("wakeEnabled", false)
+                )
+            }
             val models = prefs.optJSONObject("models") ?: JSONObject()
             modelByProvider = models.keys().asSequence()
                 .associateWith { models.optString(it) }
@@ -2978,7 +3162,7 @@ fun ChatApp() {
                     // Saiu do app na chamada: bolinha flutuante
                     // (se liberada) por cima dos outros apps.
                     if (callActive && !CallState.inPip &&
-                        CallBubbleService.canShow(context)
+                        CallBubbleService.isEnabled(context)
                     ) {
                         CallBubbleService.show(context)
                     }
@@ -3338,6 +3522,12 @@ fun ChatApp() {
                     "controle", "o Controlar o celular"
                 )
                 "comandos" -> openSettings("comandos", "os Comandos")
+                "comandos_ativos" -> openSettings(
+                    "comandos_ativos", "os Comandos ativos"
+                )
+                "nao_consegui" -> openSettings(
+                    "nao_consegui", "o Não consegui"
+                )
                 "prompts" -> openSettings(
                     "prompts", "os Prompts prontos"
                 )
@@ -3405,6 +3595,7 @@ fun ChatApp() {
                 else -> "Não conheço o destino \"$destino\" no " +
                     "aplicativo. Destinos: conversa, barra_lateral, " +
                     "nova_conversa, configuracoes, comandos, " +
+                    "comandos_ativos, nao_consegui, " +
                     "provedores, personalizacao, cerebro, voz, " +
                     "controle, avisos, atualizacao, chamada, " +
                     "voltar, modelo:NOME, agente:NOME, " +
@@ -6528,6 +6719,8 @@ private fun SidebarContent(
                         "voz" -> "Voz"
                         "controle" -> "Controlar o celular"
                         "comandos" -> "Comandos"
+                        "comandos_ativos" -> "Comandos ativos"
+                        "nao_consegui" -> "Não consegui"
                         "projetos" -> "Projetos futuros"
                         "ideias" -> "Ideias"
                         "seguranca" -> "Segurança"
@@ -6780,6 +6973,15 @@ private fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("comandos") }
                     SidebarTab(
+                        label = "Comandos ativos", icon = Icons.Filled.Check,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("comandos_ativos") }
+                    SidebarTab(
+                        label = "Não consegui",
+                        icon = Icons.Filled.HistoryToggleOff,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("nao_consegui") }
+                    SidebarTab(
                         label = "Prompts prontos", icon = Icons.Filled.Bolt,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("prompts") }
@@ -6835,6 +7037,14 @@ private fun SidebarContent(
 
                 "comandos" -> {
                     CommandsSection()
+                }
+
+                "comandos_ativos" -> {
+                    ActiveCommandsSection()
+                }
+
+                "nao_consegui" -> {
+                    FailureLogSection()
                 }
 
                 "projetos" -> {
@@ -7198,6 +7408,19 @@ private fun CommandsSection() {
         shape = RoundedCornerShape(999.dp)
     )
     Spacer(Modifier.height(8.dp))
+    val disabledNow = CommandToggles.disabledLabels(
+        LocalContext.current
+    )
+    if (disabledNow.isNotEmpty()) {
+        Text(
+            "Desligados agora: " + disabledNow.joinToString(", ") +
+                " (liga em Comandos ativos)",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
+        Spacer(Modifier.height(8.dp))
+    }
     val normalizedQuery = normalizeForSearch(query.trim())
     val categories = CallModes.commandCategories()
         .map { (category, commands) ->
@@ -7282,6 +7505,282 @@ private fun CommandsSection() {
         }
         HorizontalDivider(
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+        )
+    }
+}
+
+/**
+ * Comandos ativos (v3.0): aba só para isso, separada da aba
+ * Comandos — cada modo/capacidade com chavinha de liga/desliga
+ * de verdade, no padrão das Configurações (linhas limpas, sem
+ * bloco/cartão). Permissão do Android faltando aparece na linha
+ * e ligar leva à tela de permissão, sem fingir que ligou.
+ */
+@Composable
+private fun ActiveCommandsSection() {
+    val context = LocalContext.current
+    var refresh by remember { mutableStateOf(0) }
+    // Permissões mudam fora do app: atualiza ao voltar.
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(1000)
+            refresh++
+        }
+    }
+    @Suppress("UNUSED_EXPRESSION") refresh
+    fun permissionMissing(toggle: CommandToggles.Toggle): String =
+        when (toggle.permission) {
+            "acessibilidade" ->
+                if (PhoneControlService.isEnabled(context)) ""
+                else "Falta ligar a acessibilidade do Android"
+            "sobreposicao" ->
+                if (CallBubbleService.canShow(context)) ""
+                else "Falta liberar exibir sobre outros aplicativos"
+            "notificacoes" ->
+                if (ChatNotificationListener.isAllowed(context)) ""
+                else "Falta liberar o acesso a notificações"
+            else -> ""
+        }
+    fun openPermission(toggle: CommandToggles.Toggle) {
+        when (toggle.permission) {
+            "acessibilidade" ->
+                PhoneControlService.openSettings(context)
+            "sobreposicao" ->
+                CallBubbleService.openPermissionSettings(context)
+            "notificacoes" ->
+                ChatNotificationListener.openSettings(context)
+        }
+    }
+    val groups = CommandToggles.toggles.groupBy { it.group }
+    for ((group, toggles) in groups) {
+        Text(
+            group,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                fontWeight = FontWeight.SemiBold, fontSize = 17.sp
+            ),
+            modifier = Modifier.padding(
+                start = 6.dp, top = 14.dp, bottom = 4.dp
+            )
+        )
+        for (toggle in toggles) {
+            val checked = if (toggle.id == "ei_chat") {
+                WakeWordService.isEnabled(context)
+            } else {
+                CommandToggles.isOn(context, toggle.id)
+            }
+            val missing = if (checked) permissionMissing(toggle)
+                else ""
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        toggle.label,
+                        style = MaterialTheme.typography.bodyLarge
+                            .copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.5.sp
+                            )
+                    )
+                    Text(
+                        toggle.description,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                    if (missing.isNotBlank()) {
+                        Text(
+                            missing,
+                            style = MaterialTheme.typography
+                                .bodyMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                Switch(
+                    checked = checked,
+                    onCheckedChange = { on ->
+                        if (toggle.id == "ei_chat") {
+                            WakeWordService.setEnabled(context, on)
+                            CommandToggles.setOn(context, toggle.id, on)
+                        } else {
+                            CommandToggles.setOn(context, toggle.id, on)
+                            if (!on) {
+                                when (toggle.id) {
+                                    "bolinha" ->
+                                        CallBubbleService.hide(context)
+                                    "autorrolagem",
+                                    "controlar_celular" ->
+                                        PhoneControl.stopAutoScroll()
+                                }
+                            } else if (permissionMissing(toggle)
+                                    .isNotBlank()
+                            ) {
+                                openPermission(toggle)
+                            }
+                        }
+                        refresh++
+                    }
+                )
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outline
+                    .copy(alpha = 0.35f)
+            )
+        }
+    }
+}
+
+/**
+ * Não consegui (v3.0): registro, só neste aparelho, do que ele
+ * pediu e ela não conseguiu fazer — pedido, data/hora e motivo.
+ * Dá para apagar item, limpar tudo e mandar a lista para o
+ * Trevor por e-mail preenchido (ele confirma o envio).
+ */
+@Composable
+private fun FailureLogSection() {
+    val context = LocalContext.current
+    var items by remember {
+        mutableStateOf(FailureLog.items(context))
+    }
+    var confirmClear by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf<String?>(null) }
+    val format = remember {
+        java.text.SimpleDateFormat(
+            "dd/MM/yyyy HH:mm", java.util.Locale("pt", "BR")
+        )
+    }
+    if (items.isEmpty()) {
+        Text(
+            "Nada registrado. Quando você pedir algo na chamada " +
+                "e ela não conseguir fazer, aparece aqui.",
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp)
+        )
+    } else {
+        for (item in items) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 8.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        item.request,
+                        style = MaterialTheme.typography.bodyLarge
+                            .copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 16.sp
+                            )
+                    )
+                    Text(
+                        item.reason,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                    Text(
+                        format.format(java.util.Date(item.at)),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                }
+                IconButton(onClick = {
+                    FailureLog.delete(context, item.id)
+                    items = FailureLog.items(context)
+                }) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "Apagar este registro",
+                        tint = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                }
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outline
+                    .copy(alpha = 0.35f)
+            )
+        }
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = {
+                if (items.isEmpty()) {
+                    status = "A lista está vazia, nada para mandar."
+                } else {
+                    val version = try {
+                        context.packageManager.getPackageInfo(
+                            context.packageName, 0
+                        ).versionName ?: "?"
+                    } catch (_: Exception) {
+                        "?"
+                    }
+                    val opened = TrevorEmail.open(
+                        context,
+                        "Coisas que ela não conseguiu fazer " +
+                            "(Chat v$version)",
+                        FailureLog.emailBody(context, version)
+                    )
+                    status = if (opened) {
+                        "Abri o e-mail preenchido para o Trevor. " +
+                            "Confira e toque em enviar."
+                    } else {
+                        "Não consegui abrir o aplicativo de " +
+                            "e-mail. Abra o Gmail e escreva para " +
+                            "trevor56@muse.ai."
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(50.dp)
+        ) {
+            Text("Mandar pro Trevor")
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = { confirmClear = true },
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text("Limpar tudo")
+        }
+    }
+    if (status != null) {
+        Spacer(Modifier.height(12.dp))
+        Text(
+            status!!,
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
+    }
+    if (confirmClear) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Limpar tudo?") },
+            text = {
+                Text(
+                    "Apaga todos os registros do que ela não " +
+                        "conseguiu fazer. Não tem como desfazer."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    FailureLog.clear(context)
+                    items = FailureLog.items(context)
+                    confirmClear = false
+                    status = "Lista limpa."
+                }) { Text("Limpar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClear = false }) {
+                    Text("Cancelar")
+                }
+            }
         )
     }
 }
@@ -7770,6 +8269,7 @@ private fun PhoneControlSettingsSection() {
                 onCheckedChange = { on ->
                     wakeEnabled = on
                     WakeWordService.setEnabled(context, on)
+                    CommandToggles.setOn(context, "ei_chat", on)
                 }
             )
         }
@@ -9222,6 +9722,53 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "Configurações e cada item, Comandos, trocar modelo, " +
             "agente e provedor, nova conversa e voltar para a " +
             "conversa ou para a chamada."
+    )
+    Aviso(
+        "Comandos ativos com chavinha (v3.0)",
+        "Em Configurações → Comandos ativos fica uma aba só para " +
+            "isso: cada modo (espera, quieta, leitura, vídeo, " +
+            "tradutor, treino, estudo, receita, companhia, " +
+            "comparar, fila de vídeos) e cada capacidade " +
+            "(controlar o celular, autorrolagem, notificações, " +
+            "controlar o aplicativo Chat, busca na internet na " +
+            "chamada, atalhos, lembretes e ideias, e-mail para o " +
+            "Trevor, bolinha flutuante e o \"Ei, Chat\") tem uma " +
+            "chavinha de liga e desliga de verdade. Desligado, " +
+            "ela não executa: se você pedir falando, ela diz " +
+            "curto que está desligado e como ligar. Onde depende " +
+            "de permissão do Android (acessibilidade, exibir " +
+            "sobre outros aplicativos, notificações), a linha " +
+            "mostra se falta liberar e ligar a chavinha abre a " +
+            "tela de permissão. Desligar na chavinha impede o " +
+            "uso mesmo com a permissão concedida. As chavinhas " +
+            "ficam salvas e entram no backup."
+    )
+    Aviso(
+        "Não consegui: registro de falhas (v3.0)",
+        "Em Configurações → Não consegui fica registrado, só " +
+            "neste aparelho, o que você pediu na chamada e ela " +
+            "não conseguiu fazer: o pedido, a data e hora e o " +
+            "motivo curto (item não encontrado, sem permissão, " +
+            "comando desligado, erro de rede ou do provedor). " +
+            "Senha, chave e código nunca entram no registro. " +
+            "Dá para apagar um item ou limpar tudo. O botão " +
+            "\"Mandar pro Trevor\" monta um e-mail preenchido " +
+            "com a lista para trevor56@muse.ai e abre no seu " +
+            "aplicativo de e-mail para você conferir e enviar — " +
+            "sem envio escondido. O Trevor não vê essa lista " +
+            "sozinho: ela só chega nele se você mandar."
+    )
+    Aviso(
+        "Autorrolagem sem ler (v3.0)",
+        "Autorrolagem agora rola SEM ler por padrão: peça " +
+            "\"autorrolagem pra baixo\", \"rola devagar sem ler\" " +
+            "ou \"só rola\" e ela rola a tela devagarzinho, tipo " +
+            "o feed do YouTube, sem ler em voz alta e sem modo " +
+            "leitura. \"Mais devagar\" e \"mais rápido\" mudam a " +
+            "velocidade, \"para!\" ou tocar na tela pausa, e ela " +
+            "para sozinha no fim da página. Ler junto só no " +
+            "\"modo leitura\" ou pedindo para ler. Ela não pode " +
+            "mais dizer que autorrolagem precisa estar lendo."
     )
     Aviso(
         "Controlar o celular por voz",

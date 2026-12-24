@@ -109,11 +109,33 @@ object PhoneControl {
     @Volatile private var autoScrollPaused = false
     @Volatile private var autoScrollSpeed = "lenta"
     @Volatile private var autoScrollReading = false
+    @Volatile private var autoScrollUp = false
     @Volatile private var autoScrollUntil: String? = null
     @Volatile private var lastGestureAt = 0L
     private val autoScrollSeen = HashSet<String>()
 
     val autoScrolling: Boolean get() = autoScrollThread?.isAlive == true
+
+    // Registro do que ela não conseguiu fazer (v3.0): último pedido
+    // dele e falhas da tarefa atual. Falha intermediária que depois
+    // dá certo não entra na lista; o que sobra no fim da tarefa
+    // (finishTask) é registrado em Configurações → "Não consegui".
+    @Volatile private var lastRequest: String = ""
+    @Volatile private var appContext: Context? = null
+    private val pendingFailures =
+        java.util.Collections.synchronizedList(mutableListOf<String>())
+
+    /** Guarda o pedido atual dele (para o registro de falhas). */
+    fun noteRequest(spoken: String) {
+        val clean = spoken.trim()
+        if (clean.isNotBlank() && !isStopCommand(clean) &&
+            !isWaitCommand(clean)
+        ) {
+            lastRequest = clean
+        }
+    }
+
+    fun lastRequestText(): String = lastRequest
 
     private fun setControlling(active: Boolean, action: String) {
         controlling = active
@@ -125,6 +147,8 @@ object PhoneControl {
 
     /** Começo de uma chamada: zera contadores e confirmações. */
     fun resetForCall() {
+        pendingFailures.clear()
+        lastRequest = ""
         stopAutoScroll()
         steps.set(0)
         stopped.set(false)
@@ -137,6 +161,8 @@ object PhoneControl {
 
     /** Usuário disse para parar: nenhuma ação nova executa. */
     fun stop() {
+        // Parada pedida por ele não é falha: não registra.
+        pendingFailures.clear()
         stopAutoScroll()
         stopped.set(true)
         pendingSensitiveKey = null
@@ -267,6 +293,7 @@ object PhoneControl {
      * Devolve true se foi um pedido de parar.
      */
     fun noteUserSpeech(spoken: String): Boolean {
+        noteRequest(spoken)
         expirePendingSensitive()
         if (pendingSensitiveKey != null && isShortConfirm(spoken)) {
             userConfirmed.set(true)
@@ -312,6 +339,8 @@ object PhoneControl {
                 "\\b(volta|vai) (para|pra) (o inicio|a tela inicial)\\b|" +
                 // Navegação completa, autorrolagem e atalhos (v2.7).
                 "\\b(autorrolagem|rola devagar|rolagem lenta|modo leitura|" +
+                "so rola|rola sem ler|rolagem sem ler|rola pra baixo|" +
+                "rola para baixo|rola pra cima|rola para cima|" +
                 "mais devagar|mais rapido|volta ao topo|vai ate o fim|" +
                 "configuracoes rapidas|troca de aplicativo|fecha o aplicativo|" +
                 "fecha os aplicativos|limpa as notificacoes|captura de tela|" +
@@ -337,7 +366,8 @@ object PhoneControl {
                 "\\b(me lembra|lembrete)\\b.*\\b(as|daqui)\\b|" +
                 // v2.9: controlar o proprio aplicativo Chat.
                 "\\b(barra lateral|nova conversa|configuracoes|" +
-                "comandos|provedores|personalizacao|cerebro|avisos|" +
+                "comandos|comandos ativos|nao consegui|provedores|" +
+                "personalizacao|cerebro|avisos|" +
                 "atualizacao|prompts prontos|busca no historico|" +
                 "uso de hoje|backup|seguranca|projetos futuros|" +
                 "controlar o celular|volta para a conversa|" +
@@ -379,7 +409,25 @@ object PhoneControl {
      * Ferramentas declaradas no setup da chamada ao vivo. Nomes e
      * descrições em português, do jeito que o usuário fala.
      */
-    fun toolDeclarations(): JSONArray {
+    fun toolDeclarations(context: Context? = null): JSONArray {
+        val all = toolDeclarationsAll()
+        if (context == null) return all
+        // Chavinhas (v3.0): ferramenta desligada nem é oferecida
+        // ao modelo na chamada ao vivo.
+        val filtered = JSONArray()
+        for (i in 0 until all.length()) {
+            val decl = all.optJSONObject(i) ?: continue
+            if (CommandToggles.toolAllowed(
+                    context, decl.optString("name")
+                )
+            ) {
+                filtered.put(decl)
+            }
+        }
+        return filtered
+    }
+
+    private fun toolDeclarationsAll(): JSONArray {
         val confirmed = boolProp(
             "true somente depois que o usuário confirmar falando, " +
                 "quando a ação for sensível (pagar, comprar, apagar, enviar)"
@@ -512,19 +560,25 @@ object PhoneControl {
             .put(
                 tool(
                     "autorrolagem",
-                    "Rolagem automática LENTA e contínua, devagarzinho, " +
-                        "para acompanhar lendo (feed, artigo, página). " +
+                    "Rolagem automática LENTA e contínua, devagarzinho " +
+                        "(feed do YouTube, artigo, página). Rola SEM " +
+                        "ler por padrão: ler=false (ou omitir) só " +
+                        "rola a tela, sem ler em voz alta e sem modo " +
+                        "leitura — nunca diga que precisa estar " +
+                        "lendo para rolar. ler=true SÓ quando ele " +
+                        "pedir para ler junto (modo leitura). " +
                         "acao: iniciar, pausar, continuar, parar, " +
                         "mais_devagar ou mais_rapido. velocidade: " +
-                        "bem_lenta, lenta ou media. ler=true lê o " +
-                        "conteúdo novo em voz alta enquanto rola. " +
-                        "ate_texto para quando esse texto aparecer. " +
-                        "Roda em segundo plano; o usuário pode falar " +
-                        "enquanto rola e mandar parar/espere.",
+                        "bem_lenta, lenta ou media. direcao: baixo " +
+                        "(padrão) ou cima. ate_texto para quando " +
+                        "esse texto aparecer. Roda em segundo plano; " +
+                        "o usuário pode falar enquanto rola e mandar " +
+                        "parar/espere.",
                     JSONObject()
                         .put("acao", strProp("iniciar, pausar, continuar, parar, mais_devagar ou mais_rapido"))
                         .put("velocidade", strProp("bem_lenta, lenta ou media"))
-                        .put("ler", boolProp("true lê em voz alta enquanto rola"))
+                        .put("ler", boolProp("true SÓ se ele pedir leitura junto; sem ler é o padrão"))
+                        .put("direcao", strProp("baixo (padrão) ou cima"))
                         .put("ate_texto", strProp("Parar quando este texto aparecer")),
                     listOf("acao")
                 )
@@ -745,6 +799,7 @@ object PhoneControl {
                         "a barra lateral, nova conversa, Configurações " +
                         "e cada item dela (provedores, personalização, " +
                         "pasta, cérebro, voz, controle, comandos, " +
+                        "comandos_ativos, nao_consegui, " +
                         "prompts, respostas, busca, uso, backup, " +
                         "segurança, projetos, ideias, atualização, " +
                         "avisos), fontes/temas/letra/cor/papel/balão/" +
@@ -763,6 +818,7 @@ object PhoneControl {
                                 "nova_conversa|configuracoes|" +
                                 "provedores|personalizacao|pasta|" +
                                 "cerebro|voz|controle|comandos|" +
+                                "comandos_ativos|nao_consegui|" +
                                 "prompts|respostas|busca|uso|backup|" +
                                 "seguranca|projetos|ideias|" +
                                 "atualizacao|avisos|fontes|temas|" +
@@ -789,8 +845,24 @@ object PhoneControl {
             )
     }
 
+    /**
+     * O que está desligado nas chavinhas (v3.0), para a instrução
+     * das duas chamadas concordar com a aba Comandos ativos.
+     */
+    fun disabledInstruction(context: Context?): String {
+        if (context == null) return ""
+        val disabled = CommandToggles.disabledLabels(context)
+        if (disabled.isEmpty()) return ""
+        return " COMANDOS DESLIGADOS nas chavinhas dele " +
+            "(Configurações → Comandos ativos): " +
+            disabled.joinToString(", ") + ". Se ele pedir algo " +
+            "desligado, diga curto que está desligado e que ele " +
+            "liga em Configurações, em Comandos ativos; não " +
+            "execute e não fique repetindo que parou."
+    }
+
     /** Instrução para a IA da chamada usar o controle com segurança. */
-    fun systemInstruction(): String =
+    fun systemInstruction(context: Context? = null): String =
         "\nVocê PODE controlar o celular do usuário quando ele pedir " +
             "falando (abrir aplicativo, tocar em botão, rolar, escrever, " +
             "voltar/início), dentro de outros aplicativos também, usando " +
@@ -826,11 +898,12 @@ object PhoneControl {
             "comando curto \"para!\" ou \"cancela isso\", pare " +
             "na hora. Se não achar o item na tela, diga o " +
             "que você viu e peça orientação, sem tocar aleatório. Telas " +
-            "protegidas (banco, senha) podem bloquear o controle: avise."
+            "protegidas (banco, senha) podem bloquear o controle: avise." +
+            disabledInstruction(context)
 
 
     /** Comportamento na chamada (v2.7): direto, espera e atalhos. */
-    fun callBehaviorInstruction(): String =
+    fun callBehaviorInstruction(context: Context? = null): String =
         "\nComportamento nesta chamada: seja DIRETA e breve, sem " +
             "muitas explicações; só explique em detalhe se o usuário " +
             "pedir. ESPERE o usuário concluir o raciocínio: se ele " +
@@ -840,15 +913,21 @@ object PhoneControl {
             "hora e aguarde quieta até ele continuar; não retome " +
             "sozinha. Navegação completa do Android: além de abrir " +
             "aplicativo/tocar/rolar/escrever, você tem autorrolagem " +
-            "(lenta, devagarzinho, para ler feed/artigo; velocidades " +
-            "bem_lenta/lenta/media, mais_devagar/mais_rapido, pausar " +
-            "e continuar, ler em voz alta enquanto rola, rolar até " +
-            "um texto), rolar_ate_texto, topo_fim, arrastar, pinca " +
+            "lenta e devagarzinha que rola SEM ler por padrão " +
+            "(feed do YouTube, página): ler=false só rola; " +
+            "ler=true só quando ele pedir leitura junto. NUNCA " +
+            "diga que autorrolagem precisa estar lendo. " +
+            "Velocidades bem_lenta/lenta/media, mais_devagar/" +
+            "mais_rapido, pausar e continuar, rolar até um texto. " +
+            "Também rolar_ate_texto, topo_fim, arrastar, pinca " +
             "(zoom), texto_campo (apagar/selecionar/copiar/colar), " +
             "trocar_aplicativo, fechar_aplicativo, " +
             "limpar_notificacoes, captura_tela, bloquear_tela, " +
             "abrir_link, voltar_chamada e atalho. \"Modo leitura\" = " +
-            "autorrolagem lenta com ler=true. Atalhos prontos que o " +
+            "autorrolagem lenta com ler=true; \"autorrolagem pra " +
+            "baixo\", \"rola devagar sem ler\" e \"só rola\" = " +
+            "autorrolagem com ler=false, sem modo leitura. " +
+            "Atalhos prontos que o " +
             "usuário pode pedir: mandar mensagem no WhatsApp " +
             "ditando (abra o WhatsApp, ache a conversa pelo nome, " +
             "escreva e CONFIRME antes de enviar); pesquisar e abrir " +
@@ -866,10 +945,11 @@ object PhoneControl {
             "(argumento campo), confira os valores com o usuário e " +
             "só envie depois do sim dele. Se algo não for possível " +
             "numa tela, diga de forma breve e ofereça alternativa." +
+            disabledInstruction(context) +
             CallModes.instruction()
 
     /** Instrução equivalente para a chamada comum (ações estruturadas). */
-    fun commonCallInstruction(): String =
+    fun commonCallInstruction(context: Context? = null): String =
         "O usuário pediu para você controlar o celular dele. Responda " +
             "SOMENTE com um JSON válido, sem texto fora dele, neste " +
             "formato: {\"falar\":\"frase curta para falar ao usuário\"," +
@@ -893,9 +973,12 @@ object PhoneControl {
             "acao_global {acao: voltar|inicio|recentes|notificacoes}; " +
             "esperar {segundos}; autorrolagem {acao: iniciar|" +
             "pausar|continuar|parar|mais_devagar|mais_rapido, " +
-            "velocidade: bem_lenta|lenta|media, ler, ate_texto} " +
-            "(rolagem lenta devagarzinho p/ ler; modo leitura = " +
-            "iniciar lenta com ler=true); rolar_ate_texto {texto}; " +
+            "velocidade: bem_lenta|lenta|media, ler, direcao, " +
+            "ate_texto} (rola devagar SEM ler por padrão, " +
+            "ler=false, tipo feed do YouTube; ler=true SÓ se ele " +
+            "pedir leitura junto; modo leitura = iniciar lenta " +
+            "com ler=true; nunca diga que precisa estar lendo " +
+            "para rolar); rolar_ate_texto {texto}; " +
             "topo_fim {destino: topo|fim}; arrastar {texto, " +
             "texto_destino} ou {x1,y1,x2,y2}; pinca {modo: " +
             "aproximar|afastar}; texto_campo {acao: apagar|" +
@@ -924,7 +1007,8 @@ object PhoneControl {
             "conversa, barra_lateral, fechar_barra, " +
             "nova_conversa, configuracoes, provedores, " +
             "personalizacao, pasta, cerebro, voz, controle, " +
-            "comandos, prompts, respostas, busca, uso, backup, " +
+            "comandos, comandos_ativos, nao_consegui, " +
+            "prompts, respostas, busca, uso, backup, " +
             "seguranca, projetos, ideias, atualizacao, avisos, " +
             "fontes, temas, letra, cor, papel, balao, avatares, " +
             "espacamento, modelo:NOME, agente:NOME, " +
@@ -943,7 +1027,8 @@ object PhoneControl {
             "senha/código. Antes de pagar, comprar, apagar ou enviar " +
             "mensagem/e-mail, responda com acao null perguntando a " +
             "confirmação em \"falar\" e só execute depois do sim dele, " +
-            "com confirmado=true." + CallModes.instruction()
+            "com confirmado=true." + disabledInstruction(context) +
+            CallModes.instruction()
 
     // ---- Execução ----
 
@@ -974,6 +1059,40 @@ object PhoneControl {
      * chamar fora da thread principal e fora da thread do WebSocket.
      */
     fun execute(context: Context, name: String, args: JSONObject): JSONObject {
+        appContext = context.applicationContext
+        // Chavinha desligada (v3.0): não executa, diz curto como
+        // ligar e registra em "Não consegui" no fim da tarefa.
+        val blocking = CommandToggles.blockingToggle(context, name)
+        if (blocking != null) {
+            val msg = CommandToggles.disabledSpeech(blocking)
+            pendingFailures.add(msg)
+            return result(
+                false,
+                msg + " Diga isso de forma breve e não tente " +
+                    "outro caminho para fazer a mesma coisa.",
+                extra = JSONObject().put("comando_desligado", true)
+            )
+        }
+        val outcome = executeInner(context, name, args)
+        // Registro de falhas (v3.0): sucesso de ação limpa as
+        // falhas intermediárias; falha de verdade fica pendente
+        // até o fim da tarefa. Confirmação pendente não é falha.
+        if (outcome.optBoolean("ok", false)) {
+            if (name != "ver_tela" && name != "esperar") {
+                pendingFailures.clear()
+            }
+        } else if (!outcome.optBoolean("precisa_confirmacao", false)) {
+            val msg = outcome.optString("mensagem").trim()
+            if (msg.isNotBlank() && msg !in pendingFailures) {
+                pendingFailures.add(msg)
+            }
+        }
+        return outcome
+    }
+
+    private fun executeInner(
+        context: Context, name: String, args: JSONObject
+    ): JSONObject {
         if (stopped.get()) {
             return result(
                 false,
@@ -1171,6 +1290,19 @@ object PhoneControl {
     /** Encerra o indicador de controle (fim da tarefa/chamada). */
     fun finishTask() {
         if (!autoScrolling) setControlling(false, "")
+        // Fim da tarefa (v3.0): o que ela não conseguiu fazer
+        // entra no registro "Não consegui", com o pedido dele.
+        val ctx = appContext
+        if (ctx != null && pendingFailures.isNotEmpty()) {
+            val failures = synchronized(pendingFailures) {
+                pendingFailures.toList().also { pendingFailures.clear() }
+            }
+            for (reason in failures) {
+                FailureLog.record(ctx, lastRequest, reason)
+            }
+        } else {
+            pendingFailures.clear()
+        }
     }
 
     private fun describeAction(name: String, args: JSONObject): String =
@@ -1928,14 +2060,22 @@ object PhoneControl {
         return width to height
     }
 
-    /** Um passo curto e suave de rolagem para baixo (autorrolagem). */
-    private fun gentleScrollStep(fraction: Float, durationMs: Long): Boolean {
+    /** Um passo curto e suave de rolagem (autorrolagem). */
+    private fun gentleScrollStep(
+        fraction: Float, durationMs: Long, up: Boolean = false
+    ): Boolean {
         val (width, height) = screenSize()
         val cx = width / 2f
         val cy = height * 0.58f
         val path = Path().apply {
-            moveTo(cx, cy + height * fraction / 2)
-            lineTo(cx, cy - height * fraction / 2)
+            if (up) {
+                // Rolar para cima: dedo desce, conteúdo volta.
+                moveTo(cx, cy - height * fraction / 2)
+                lineTo(cx, cy + height * fraction / 2)
+            } else {
+                moveTo(cx, cy + height * fraction / 2)
+                lineTo(cx, cy - height * fraction / 2)
+            }
         }
         return gesture(path, durationMs)
     }
@@ -2033,7 +2173,11 @@ object PhoneControl {
         // Iniciar (ou reiniciar com novos parâmetros).
         val speedArg = args.optString("velocidade")
         if (speedArg.isNotBlank()) autoScrollSpeed = normalizeSpeed(speedArg)
-        if (args.has("ler")) autoScrollReading = args.optBoolean("ler")
+        // Sem ler é o padrão (v3.0): iniciar sem "ler" nunca
+        // herda a leitura de uma autorrolagem anterior.
+        autoScrollReading = args.optBoolean("ler", false)
+        autoScrollUp = normalize(args.optString("direcao"))
+            .trim() in listOf("cima", "para cima", "pra cima", "up")
         val until = args.optString("ate_texto").trim()
         autoScrollUntil = until.ifBlank { null }
         stopAutoScroll()
@@ -2097,7 +2241,7 @@ object PhoneControl {
                         lastSignature = signature
                     }
                     val (fraction, pauseMs) = speedParams(autoScrollSpeed)
-                    gentleScrollStep(fraction, 900)
+                    gentleScrollStep(fraction, 900, autoScrollUp)
                     Thread.sleep(pauseMs)
                 }
             } catch (_: InterruptedException) {
@@ -2116,7 +2260,9 @@ object PhoneControl {
             true,
             "Autorrolagem ${autoScrollSpeed.replace('_', ' ')} " +
                 "iniciada" +
-                (if (autoScrollReading) ", lendo em voz alta" else "") +
+                (if (autoScrollUp) " para cima" else " para baixo") +
+                (if (autoScrollReading) ", lendo em voz alta"
+                else ", sem ler (só rolando)") +
                 (if (until.isNotBlank()) ", até aparecer \"$until\"" else "") +
                 ". Ela roda em segundo plano; o usuário pode mandar " +
                 "mais devagar, mais rápido, pausar, espere ou parar. " +
@@ -2750,7 +2896,11 @@ object PhoneControl {
             "Não consegui fazer isso no aplicativo: " +
                 (e.message ?: "erro") + "."
         }
-        return result(true, done, screenSummary())
+        val failed = done.startsWith("Não achei") ||
+            done.startsWith("Não conheço") ||
+            done.startsWith("Não há chamada") ||
+            done.startsWith("Não consegui")
+        return result(!failed, done, screenSummary())
     }
 
     private fun backToCall(context: Context): JSONObject {

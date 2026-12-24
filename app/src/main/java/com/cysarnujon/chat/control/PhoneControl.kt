@@ -185,6 +185,111 @@ object PhoneControl {
     @Volatile private var autoScrollUp = false
     @Volatile private var autoScrollUntil: String? = null
     @Volatile private var lastGestureAt = 0L
+
+    /**
+     * Ações próprias recentes (v3.5): cada toque/gesto/ação de
+     * acessibilidade que ELA faz é registrado aqui com alvo e
+     * janela, para a pausa por toque nunca disparar com o toque
+     * dela mesma. Na v3.4 só o gesto injetado era marcado
+     * (lastGestureAt, 1,5s); o toque principal, feito com
+     * performAction(ACTION_CLICK), não era marcado — o evento
+     * TYPE_VIEW_CLICKED chegava, ela achava que era ele
+     * retomando o controle, pausava e não terminava o pedido
+     * (bug relatado no aparelho em 2026-12-24).
+     */
+    private data class OwnAction(
+        val bounds: Rect?,
+        val label: String,
+        val until: Long
+    )
+    private val ownActions =
+        java.util.Collections.synchronizedList(mutableListOf<OwnAction>())
+
+    /** Marca uma ação dela: eventos dela não pausam (v3.5). */
+    fun markOwnAction(
+        bounds: Rect? = null,
+        label: String = "",
+        windowMs: Long = 6_000L
+    ) {
+        lastGestureAt = System.currentTimeMillis()
+        synchronized(ownActions) {
+            val now = System.currentTimeMillis()
+            ownActions.removeAll { it.until < now }
+            ownActions.add(
+                OwnAction(
+                    bounds?.let { Rect(it) }, normalize(label),
+                    now + windowMs
+                )
+            )
+            while (ownActions.size > 24) ownActions.removeAt(0)
+        }
+    }
+
+    /** Limpa o registro (modo ensinar: o toque é dele). */
+    fun clearOwnActions() {
+        synchronized(ownActions) { ownActions.clear() }
+        lastGestureAt = 0L
+    }
+
+    /**
+     * O evento de toque veio de uma ação dela? Casa por alvo:
+     * retângulos que se sobrepõem/tocam, ponto dela dentro do
+     * item do evento, ou mesmo rótulo. Evento sem alvo conhecido
+     * dentro da janela de uma ação dela também é dela (preferir
+     * não pausar errado e travar a tarefa); evento com alvo
+     * longe de tudo que ela fez é dele e pausa na hora.
+     */
+    private fun isOwnTouchEvent(
+        eventBounds: Rect?,
+        eventLabel: String
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        val label = normalize(eventLabel)
+        synchronized(ownActions) {
+            ownActions.removeAll { it.until < now }
+            if (ownActions.isEmpty()) {
+                return now - lastGestureAt < 1500
+            }
+            for (own in ownActions) {
+                if (label.isNotBlank() && own.label.isNotBlank() &&
+                    (label == own.label ||
+                        label.contains(own.label) ||
+                        own.label.contains(label))
+                ) {
+                    return true
+                }
+                val ob = own.bounds
+                if (ob != null && eventBounds != null &&
+                    !eventBounds.isEmpty
+                ) {
+                    val expanded = Rect(eventBounds).apply {
+                        inset(-24, -24)
+                    }
+                    if (Rect.intersects(ob, expanded) ||
+                        expanded.contains(ob.centerX(), ob.centerY()) ||
+                        ob.contains(
+                            eventBounds.centerX(),
+                            eventBounds.centerY()
+                        )
+                    ) {
+                        return true
+                    }
+                }
+            }
+            // Sem alvo no evento (toque fora da bolinha, início
+            // de toque sem nó): dentro da janela dela, é dela.
+            if (eventBounds == null || eventBounds.isEmpty) {
+                return true
+            }
+            // Alvo conhecido e longe de tudo que ela fez: é ele,
+            // a menos que a ação dela seja genérica (sem alvo,
+            // ex.: ação global) e bem recente.
+            return ownActions.any {
+                it.bounds == null && it.label.isBlank() &&
+                    it.until - now > 3_500L
+            }
+        }
+    }
     private val autoScrollSeen = HashSet<String>()
 
     val autoScrolling: Boolean get() = autoScrollThread?.isAlive == true
@@ -518,14 +623,15 @@ object PhoneControl {
      * dele é o passo feito: avisa para mostrar o próximo.
      * Toque logo depois de gesto nosso é dela, não dele.
      */
-    fun noteUserTouch(pkg: String) {
+    fun noteUserTouch(
+        pkg: String,
+        eventBounds: Rect? = null,
+        eventLabel: String = ""
+    ) {
         val ctx = appContext
         if (pkg.isNotBlank() && ctx != null &&
             pkg == ctx.packageName
         ) {
-            return
-        }
-        if (System.currentTimeMillis() - lastGestureAt < 1500) {
             return
         }
         if (CallModes.current == CallModes.Mode.ENSINAR) {
@@ -533,6 +639,12 @@ object PhoneControl {
                 onTeachTouch?.invoke()
             } catch (_: Exception) {
             }
+            return
+        }
+        // Toque dela mesma nunca pausa (v3.5): ação registrada
+        // com alvo/janela consome o evento, mesmo atrasado ou
+        // em sequência de vários toques.
+        if (isOwnTouchEvent(eventBounds, eventLabel)) {
             return
         }
         val taskRecent = steps.get() > 0 &&
@@ -1633,8 +1745,20 @@ object PhoneControl {
         // da chamada, atualizada a cada passo, para ele corrigir
         // na hora sem ela narrar a sequência falando.
         setUnderstanding("Agora: " + describeAction(name, args))
+        // Toda ação dela fica marcada (v3.5), para o evento do
+        // próprio toque não virar pausa; alvos específicos são
+        // marcados de novo dentro de cada ferramenta.
+        if (name != "ver_tela" && name != "esperar") {
+            markOwnAction(label = args.optString("texto"))
+        }
         val screenBefore = screenSignature()
         val outcome = executeInner(context, name, args)
+        if (name != "ver_tela" && name != "esperar" &&
+            !outcome.optBoolean("ensinando", false)
+        ) {
+            // Evento atrasado do toque dela ainda é dela.
+            markOwnAction(label = args.optString("texto"))
+        }
         // Verificação pós-ação (v3.2): compara a tela antes/depois
         // e diz ao modelo o que foi confirmado — ela só pode
         // afirmar o que a verificação confirmar.
@@ -2333,7 +2457,15 @@ object PhoneControl {
         durationMs: Long
     ): Boolean {
         val svc = service() ?: return false
-        lastGestureAt = System.currentTimeMillis()
+        val pathBounds = android.graphics.RectF()
+        path.computeBounds(pathBounds, true)
+        markOwnAction(
+            Rect(
+                pathBounds.left.toInt(), pathBounds.top.toInt(),
+                pathBounds.right.toInt(), pathBounds.bottom.toInt()
+            ),
+            windowMs = durationMs + 6_000L
+        )
         val latch = CountDownLatch(1)
         var completed = false
         val stroke = GestureDescription.StrokeDescription(path, 0, durationMs)
@@ -2357,6 +2489,12 @@ object PhoneControl {
         }
         if (!dispatched) return false
         latch.await(3, TimeUnit.SECONDS)
+        markOwnAction(
+            Rect(
+                pathBounds.left.toInt(), pathBounds.top.toInt(),
+                pathBounds.right.toInt(), pathBounds.bottom.toInt()
+            )
+        )
         return completed
     }
 
@@ -2601,7 +2739,11 @@ object PhoneControl {
                     "pagar), avise antes de ele tocar.",
                 screenSummary(),
                 JSONObject().put("ensinando", true)
-            )
+            ).also {
+                // Ensinando ela não toca: o próximo toque é dele
+                // e avança o passo, sem registro dela no caminho.
+                clearOwnActions()
+            }
         }
         if (tapCtx != null &&
             ScreenMarkers.showCursor(tapCtx, screenPkg, found.bounds)
@@ -2614,6 +2756,9 @@ object PhoneControl {
         } else {
             AccessibilityNodeInfo.ACTION_CLICK
         }
+        // O toque principal dela (v3.5): marcar o alvo ANTES,
+        // senão o evento do clique parece toque dele.
+        markOwnAction(found.bounds, label)
         var ok = try {
             found.node.performAction(action)
         } catch (_: Exception) {
@@ -2845,6 +2990,7 @@ object PhoneControl {
             "Aplicativos", "Apps", "Menu de aplicativos"
         ).firstNotNullOfOrNull { findNode(it) }
         if (drawerButton != null && drawerButton.node.isClickable) {
+            markOwnAction(drawerButton.bounds, drawerButton.label)
             var ok = try {
                 drawerButton.node.performAction(
                     AccessibilityNodeInfo.ACTION_CLICK
@@ -3105,7 +3251,8 @@ object PhoneControl {
         ) {
             Thread.sleep(500)
         }
-        // Foca o campo antes de escrever.
+        // Foca o campo antes de escrever (ação dela, v3.5).
+        markOwnAction(field.bounds, field.label)
         try {
             field.node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
             field.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
@@ -3193,6 +3340,7 @@ object PhoneControl {
                     screenSummary()
                 )
             }
+            markOwnAction(sendNode.bounds, sendNode.label)
             var sent = try {
                 sendNode.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             } catch (_: Exception) {
@@ -3625,7 +3773,13 @@ object PhoneControl {
             lineTo(x2, y2)
         }
         val svc = service() ?: return notEnabledResult()
-        lastGestureAt = System.currentTimeMillis()
+        markOwnAction(
+            Rect(
+                minOf(x1, x2).toInt(), minOf(y1, y2).toInt(),
+                maxOf(x1, x2).toInt(), maxOf(y1, y2).toInt()
+            ),
+            windowMs = 9_000L
+        )
         val latch = CountDownLatch(1)
         var completed = false
         val stroke = GestureDescription.StrokeDescription(path, 0, 900)
@@ -3680,7 +3834,13 @@ object PhoneControl {
             moveTo(cx + startGap, cy)
             lineTo(cx + endGap, cy)
         }
-        lastGestureAt = System.currentTimeMillis()
+        markOwnAction(
+            Rect(
+                (cx - far).toInt(), (cy - far).toInt(),
+                (cx + far).toInt(), (cy + far).toInt()
+            ),
+            windowMs = 9_000L
+        )
         val latch = CountDownLatch(1)
         var completed = false
         val dispatched = try {
@@ -3923,6 +4083,7 @@ object PhoneControl {
                     "(pode não haver notificação). Veja a tela abaixo.",
                 screenSummary()
             )
+        markOwnAction(button.bounds, button.label)
         var ok = try {
             button.node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         } catch (_: Exception) {

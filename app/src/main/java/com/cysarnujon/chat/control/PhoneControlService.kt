@@ -36,14 +36,30 @@ class PhoneControlService : AccessibilityService() {
         val pkg = event.packageName?.toString().orEmpty()
         // Ele tocou na tela (v3.4): pausa o controle na hora e
         // devolve o controle (ou, no modo ensinar, avança o
-        // passo). PhoneControl ignora toque logo depois de
-        // gesto dela e toque no próprio Chat.
+        // passo). PhoneControl reconhece o toque dela mesma
+        // pelo alvo registrado (v3.5) e ignora toque no Chat.
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
             event.eventType ==
                 AccessibilityEvent.TYPE_TOUCH_INTERACTION_START
         ) {
-            PhoneControl.noteUserTouch(pkg)
+            val bounds = android.graphics.Rect()
+            val label = try {
+                val source = event.source
+                source?.getBoundsInScreen(bounds)
+                val text = source?.text?.toString()
+                    ?: source?.contentDescription?.toString()
+                    ?: event.text.joinToString(" ")
+                source?.recycle()
+                text
+            } catch (_: Exception) {
+                ""
+            }
+            PhoneControl.noteUserTouch(
+                pkg,
+                if (bounds.isEmpty) null else bounds,
+                label
+            )
         }
         if (ScreenMarkers.isVisible) {
             PhoneControl.noteScreenEvent(pkg)

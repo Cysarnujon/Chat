@@ -10671,6 +10671,20 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "do e-mail."
     )
     Aviso(
+        "Ela não se pausa mais com o próprio toque (v3.5)",
+        "Correção do teste da v3.4: quando ela enxergava a " +
+            "tela e você pedia para tocar em alguma coisa, os " +
+            "toques dela mesma eram confundidos com toque seu, " +
+            "ela pausava achando que você tinha assumido o " +
+            "controle e não terminava o pedido. Agora cada " +
+            "ação dela fica marcada com o alvo, e a pausa só " +
+            "dispara com toque seu de verdade, fora do que ela " +
+            "acabou de fazer. Você continua podendo pegar o " +
+            "controle tocando na tela durante o controle, e " +
+            "\"continuar\" faz ela voltar; no modo ensinar, " +
+            "seu toque continua avançando o passo."
+    )
+    Aviso(
         "Igual ao Skydive: enxerga, cursor, ensina e pausa (v3.4)",
         "Durante o controle que você pedir na chamada, ela " +
             "agora enxerga a tela de verdade: quadros pequenos " +

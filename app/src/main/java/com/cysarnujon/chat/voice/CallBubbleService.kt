@@ -83,7 +83,10 @@ class CallBubbleService : Service() {
     private fun screenSize(): Pair<Int, Int> {
         val wm = windowManager
         if (Build.VERSION.SDK_INT >= 30 && wm != null) {
-            val bounds = wm.currentWindowMetrics.bounds
+            // Tamanho máximo real da tela (v3.9): a janela
+            // atual do serviço podia vir maior que a área
+            // visível e a bolinha ficava cortada na borda.
+            val bounds = wm.maximumWindowMetrics.bounds
             if (bounds.width() > 0 && bounds.height() > 0) {
                 return bounds.width() to bounds.height()
             }
@@ -98,10 +101,10 @@ class CallBubbleService : Service() {
         val (screenW, screenH) = screenSize()
         val size = dp(BUBBLE_DP)
         layoutParams.x = layoutParams.x.coerceIn(
-            dp(4), (screenW - size - dp(4)).coerceAtLeast(dp(4))
+            dp(8), (screenW - size - dp(8)).coerceAtLeast(dp(8))
         )
         layoutParams.y = layoutParams.y.coerceIn(
-            dp(4), (screenH - size - dp(4)).coerceAtLeast(dp(4))
+            dp(8), (screenH - size - dp(8)).coerceAtLeast(dp(8))
         )
     }
 
@@ -191,9 +194,9 @@ class CallBubbleService : Service() {
             // na borda (v3.7, captura dele).
             val (screenW, screenH) = screenSize()
             x = prefs.getInt("x", screenW - size - dp(10))
-                .coerceIn(dp(4), (screenW - size - dp(4)).coerceAtLeast(dp(4)))
+                .coerceIn(dp(8), (screenW - size - dp(8)).coerceAtLeast(dp(8)))
             y = prefs.getInt("y", dp(140))
-                .coerceIn(dp(4), (screenH - size - dp(4)).coerceAtLeast(dp(4)))
+                .coerceIn(dp(8), (screenH - size - dp(8)).coerceAtLeast(dp(8)))
         }
         params = layoutParams
         root.setOnTouchListener(BubbleTouchListener())

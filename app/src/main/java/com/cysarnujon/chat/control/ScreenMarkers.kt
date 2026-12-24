@@ -199,8 +199,38 @@ object ScreenMarkers {
     }
 
     private var cursorView: View? = null
-    private var cursorX = -1
-    private var cursorY = -1
+    @Volatile private var cursorX = -1
+    @Volatile private var cursorY = -1
+    @Volatile private var cursorLabel = ""
+
+    /**
+     * Onde o cursor está agora (v3.9, tela da bolinha):
+     * posição em % da tela e o aplicativo/alvo, ou vazio
+     * se o cursor não está na tela.
+     */
+    fun cursorInfo(context: Context): String {
+        if (cursorX < 0 || cursorY < 0) return ""
+        val metrics = context.applicationContext
+            .resources.displayMetrics
+        if (metrics.widthPixels <= 0 ||
+            metrics.heightPixels <= 0
+        ) return ""
+        val px = cursorX * 100 / metrics.widthPixels
+        val py = cursorY * 100 / metrics.heightPixels
+        val where = when {
+            px < 34 -> "à esquerda"
+            px > 66 -> "à direita"
+            else -> "no meio"
+        } + when {
+            py < 34 -> ", em cima"
+            py > 66 -> ", embaixo"
+            else -> ""
+        }
+        val label = cursorLabel
+            .takeIf { it.isNotBlank() && it != "cursor-sempre" }
+        return "Cursor $where ($px% × $py%)" +
+            if (label != null) " em $label" else ""
+    }
     private var highlightView: View? = null
     private var cursorHideRunnable: Runnable? = null
 
@@ -300,6 +330,7 @@ object ScreenMarkers {
             }
             cursorX = targetX
             cursorY = targetY
+            cursorLabel = pkg
             cursorHideRunnable?.let {
                 mainHandler.removeCallbacks(it)
             }

@@ -337,6 +337,9 @@ class MainActivity : ComponentActivity() {
         // v2.8: com a bolinha liberada, PiP nunca entra — reaplica
         // ao voltar (a permissão pode ter sido liberada no meio).
         if (CallState.active) setCallPipEnabled(true)
+        // Voltou para o app: bolinha flutuante some e fica
+        // só a de dentro, inteira na tela (v3.9).
+        CallBubbleService.hide(this)
         // "Ei, Chat" sempre ouvindo, se ele ligou (v2.8).
         WakeWordService.start(this)
     }
@@ -641,6 +644,16 @@ fun ChatApp() {
     // Tela da chamada visível (v2.9): voltar minimiza para a
     // conversa com a chamada continuando, sem sair do aplicativo.
     var callScreenVisible by remember { mutableStateOf(false) }
+    // Tela do que ela está fazendo (v3.9): toque na
+    // bolinha abre; X/voltar fecha sem encerrar a chamada.
+    var activityScreenVisible by remember {
+        mutableStateOf(false)
+    }
+    // Passos recentes dela, em ordem (v3.9): mesmo
+    // registro sanitizado das ações da conversa.
+    val recentActions = remember {
+        mutableStateListOf<String>()
+    }
     // Geração da chamada (v2.6): callback/tarefa de chamada antiga
     // não fala nem age na chamada nova.
     var callGeneration by remember { mutableStateOf(0) }
@@ -715,6 +728,12 @@ fun ChatApp() {
             scope.launch {
                 if (entry !in pendingCallActions) {
                     pendingCallActions.add(entry)
+                }
+                if (recentActions.lastOrNull() != entry) {
+                    recentActions.add(entry)
+                    while (recentActions.size > 30) {
+                        recentActions.removeAt(0)
+                    }
                 }
                 // Ela te chama (v3.6): erro em segundo plano
                 // avisa sem ele precisar perguntar; modo
@@ -4422,7 +4441,10 @@ fun ChatApp() {
     LaunchedEffect(callActive) {
         CallState.active = callActive
         (context as? MainActivity)?.setCallPipEnabled(callActive)
-        if (!callActive) CallForegroundService.stop(context)
+        if (!callActive) {
+            CallForegroundService.stop(context)
+            activityScreenVisible = false
+        }
         // Cursor sempre ativo (v3.8): visível durante toda
         // a chamada, some quando ela termina.
         ScreenMarkers.setPersistentCursor(context, callActive)
@@ -4488,7 +4510,9 @@ fun ChatApp() {
     LaunchedEffect(PendingIntents.showCall) {
         if (PendingIntents.showCall) {
             PendingIntents.showCall = false
-            if (callActive) callScreenVisible = true // detalhes na conversa
+            // Bolinha de fora do app: abre direto na tela
+            // do que ela está fazendo (v3.9).
+            if (callActive) activityScreenVisible = true
         }
     }
     LaunchedEffect(PendingIntents.endCall) {
@@ -4632,6 +4656,10 @@ fun ChatApp() {
             locked -> true // tela bloqueada: voltar não desbloqueia
             voiceRecording -> {
                 cancelVoiceRecording()
+                true
+            }
+            activityScreenVisible -> {
+                activityScreenVisible = false
                 true
             }
             callActive && callScreenVisible -> {
@@ -5272,7 +5300,7 @@ fun ChatApp() {
                             controlling = controllingPhone,
                             silenced = callMode.silencesVoice,
                             onTap = {
-                                callScreenVisible = !callScreenVisible
+                                activityScreenVisible = true
                             }
                         )
                     }
@@ -5859,6 +5887,300 @@ fun ChatApp() {
             }
         }
 
+
+        // Tela do que ela está fazendo (v3.9): toque na
+        // bolinha, dentro ou fora do app. Agora, passos em
+        // ordem, cursor, tela do notebook e desligar.
+        // X/voltar fecha sem encerrar a chamada.
+        if (activityScreenVisible && callActive) {
+            var tick by remember { mutableStateOf(0) }
+            var notebookBitmap by remember {
+                mutableStateOf<android.graphics.Bitmap?>(null)
+            }
+            var notebookStale by remember {
+                mutableStateOf(false)
+            }
+            val notebookPaired = Notebook.isPaired(context) &&
+                com.cysarnujon.chat.control.CommandToggles
+                    .isOn(context, "notebook")
+            LaunchedEffect(Unit) {
+                while (true) {
+                    kotlinx.coroutines.delay(600)
+                    tick++
+                }
+            }
+            LaunchedEffect(notebookPaired) {
+                if (!notebookPaired) return@LaunchedEffect
+                while (true) {
+                    val bytes = withContext(Dispatchers.IO) {
+                        Notebook.fetchScreenPng(context)
+                    }
+                    if (bytes != null) {
+                        notebookBitmap =
+                            android.graphics.BitmapFactory
+                                .decodeByteArray(
+                                    bytes, 0, bytes.size
+                                )
+                        notebookStale = false
+                    } else if (notebookBitmap != null) {
+                        notebookStale = true
+                    }
+                    kotlinx.coroutines.delay(3000)
+                }
+            }
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = MaterialTheme.colorScheme.background
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxSize()
+                        .statusBarsPadding()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(10.dp).clip(CircleShape)
+                                .background(
+                                    when {
+                                        controllingPhone ->
+                                            Color(0xFFFB923C)
+                                        callListening ->
+                                            Color(0xFF4ADE80)
+                                        else -> MaterialTheme
+                                            .colorScheme.outline
+                                    }
+                                )
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "O que ela está fazendo",
+                            style = MaterialTheme.typography
+                                .titleMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        IconButton(
+                            onClick = {
+                                activityScreenVisible = false
+                            },
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Close,
+                                contentDescription =
+                                    "Fechar tela do que ela " +
+                                        "está fazendo"
+                            )
+                        }
+                        Surface(
+                            shape = CircleShape,
+                            color = Color(0xFFE03131),
+                            contentColor = Color.White,
+                            modifier = Modifier.size(44.dp)
+                                .clickable { endCall() }
+                        ) {
+                            Box(
+                                contentAlignment =
+                                    Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Filled.CallEnd,
+                                    contentDescription =
+                                        "Encerrar chamada",
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    @Suppress("UNUSED_EXPRESSION") tick
+                    Text(
+                        listOf(
+                            understandingLine,
+                            if (controllingPhone) {
+                                controlAction.ifBlank {
+                                    "Controlando o celular..."
+                                }
+                            } else "",
+                            callStatus,
+                            if (callListening) "Ouvindo..."
+                            else ""
+                        ).firstOrNull { it.isNotBlank() }
+                            ?: "Chamada em andamento",
+                        style = MaterialTheme.typography.bodyLarge
+                    )
+                    val modeLine = if (
+                        callMode != CallModes.Mode.NENHUM
+                    ) {
+                        "${callMode.label} — fale " +
+                            "\"continuar\" para desativar"
+                    } else ""
+                    val cursorLine =
+                        ScreenMarkers.cursorInfo(context)
+                    listOf(modeLine, cursorLine)
+                        .filter { it.isNotBlank() }
+                        .forEach { line ->
+                            Text(
+                                line,
+                                style = MaterialTheme.typography
+                                    .bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        }
+                    if (callTranscript.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            callTranscript,
+                            style = MaterialTheme.typography
+                                .bodyMedium,
+                            color = MaterialTheme.colorScheme
+                                .onSurfaceVariant,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    liveError?.let { err ->
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            err,
+                            style = MaterialTheme.typography
+                                .bodyMedium,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    if (pendingChoiceLabel.isNotBlank() ||
+                        pendingCommonControl != null ||
+                        pendingTrevorEmail != null ||
+                        pendingNotebookText != null
+                    ) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement =
+                                Arrangement.spacedBy(8.dp),
+                            verticalAlignment =
+                                Alignment.CenterVertically
+                        ) {
+                            Text(
+                                pendingChoiceLabel
+                                    .ifBlank { "Você confirma?" },
+                                style = MaterialTheme.typography
+                                    .bodyMedium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { answerChoice(true) }
+                            ) { Text("Sim") }
+                            OutlinedButton(
+                                onClick = { answerChoice(false) }
+                            ) { Text("Não") }
+                        }
+                    }
+                    if (notebookPaired) {
+                        Spacer(Modifier.height(10.dp))
+                        Text(
+                            "Notebook" +
+                                if (notebookStale) {
+                                    " (última captura)"
+                                } else "",
+                            style = MaterialTheme.typography
+                                .bodyMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                )
+                        )
+                        Spacer(Modifier.height(4.dp))
+                        val bmp = notebookBitmap
+                        if (bmp != null) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription =
+                                    "Tela do notebook",
+                                modifier = Modifier.fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme
+                                            .outline,
+                                        RoundedCornerShape(10.dp)
+                                    ),
+                                contentScale =
+                                    androidx.compose.ui.layout
+                                        .ContentScale.FillWidth
+                            )
+                        } else {
+                            Text(
+                                "Buscando a tela do notebook...",
+                                style = MaterialTheme.typography
+                                    .bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Passos",
+                        style = MaterialTheme.typography
+                            .bodyMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            )
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Column(
+                        modifier = Modifier.weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(
+                                rememberScrollState()
+                            )
+                    ) {
+                        if (recentActions.isEmpty()) {
+                            Text(
+                                "Nenhum passo ainda nesta " +
+                                    "chamada.",
+                                style = MaterialTheme.typography
+                                    .bodyMedium,
+                                color = MaterialTheme.colorScheme
+                                    .onSurfaceVariant
+                            )
+                        } else {
+                            recentActions.forEachIndexed {
+                                index, step ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 3.dp)
+                                ) {
+                                    Text(
+                                        "${index + 1}.",
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        color = MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                        modifier =
+                                            Modifier.width(34.dp)
+                                    )
+                                    Text(
+                                        step,
+                                        style = MaterialTheme
+                                            .typography.bodyMedium,
+                                        modifier =
+                                            Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Cérebro aberto pelo seletor do composer
         if (brainSheetOpen) {
             ModalBottomSheet(
@@ -6246,7 +6568,7 @@ fun ChatApp() {
  * cima, para baixo e para os lados; fica onde soltar, sempre
  * inteira dentro da área (nunca cortada na borda), posição
  * lembrada na mesma preferência da bolinha flutuante.
- * Toque abre/fecha o painel mínimo da chamada.
+ * Toque abre a tela do que ela está fazendo (v3.9).
  */
 @Composable
 private fun InAppCallBubble(
@@ -6259,7 +6581,7 @@ private fun InAppCallBubble(
     val context = LocalContext.current
     val density = LocalDensity.current
     val sizePx = with(density) { 52.dp.roundToPx() }
-    val marginPx = with(density) { 4.dp.roundToPx() }
+    val marginPx = with(density) { 8.dp.roundToPx() }
     var containerW by remember { mutableStateOf(0) }
     var containerH by remember { mutableStateOf(0) }
     var offsetX by remember { mutableStateOf(-1f) }
@@ -6348,7 +6670,8 @@ private fun InAppCallBubble(
                     Image(
                         bitmap = iconBitmap.asImageBitmap(),
                         contentDescription = "Bolinha da chamada. " +
-                            "Toque para abrir o painel, arraste " +
+                            "Toque para ver o que ela está " +
+                            "fazendo, arraste " +
                             "para mover.",
                         modifier = Modifier.size(46.dp)
                             .clip(CircleShape)
@@ -11559,6 +11882,23 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Tela do que ela está fazendo (v3.9)",
+        "Tocando na bolinha, dentro ou fora do " +
+            "aplicativo, abre uma tela mostrando o que " +
+            "ela está fazendo agora, os passos que ela " +
+            "já fez na sequência, onde o cursor está e " +
+            "o botão de desligar. Se o notebook estiver " +
+            "conectado, a tela dele aparece ali também, " +
+            "atualizando sozinha. O X ou o voltar fecha " +
+            "essa tela e volta para onde você estava, " +
+            "sem encerrar a chamada. O telefone do topo " +
+            "continua abrindo o painel mínimo de antes. " +
+            "O endereço do notebook agora aceita ser " +
+            "digitado com http:// e a porta junto, e a " +
+            "bolinha fica inteira dentro da tela, sem " +
+            "cortar na borda."
+    )
     Aviso(
         "Cursor sempre ativo, sincronização e notebook (v3.8)",
         "Durante a chamada, o cursor dela fica sempre " +

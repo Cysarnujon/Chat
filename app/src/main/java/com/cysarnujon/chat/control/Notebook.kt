@@ -58,8 +58,41 @@ object Notebook {
         )
     }
 
+    /**
+     * Normaliza o endereço digitado (v3.9): aceita com
+     * http:// ou https://, com a porta junto e com caminho
+     * no fim (ex.: http://192.168.0.127:8765), devolvendo
+     * só o endereço e a porta. Sem porta no texto, usa a
+     * porta do campo.
+     */
+    fun normalizeAddress(
+        raw: String,
+        fallbackPort: Int = DEFAULT_PORT
+    ): Pair<String, Int> {
+        var text = raw.trim().replace(" ", "")
+        text = text.removePrefix("http://")
+            .removePrefix("https://")
+            .removePrefix("HTTP://")
+            .removePrefix("HTTPS://")
+        text = text.substringBefore("/").substringBefore("?")
+        var port = fallbackPort
+        val colon = text.lastIndexOf(":")
+        if (colon > 0) {
+            val maybePort = text.substring(colon + 1)
+                .toIntOrNull()
+            if (maybePort != null && maybePort in 1..65535) {
+                port = maybePort
+                text = text.substring(0, colon)
+            }
+        }
+        return text.trim() to port
+    }
+
     fun host(context: Context): String =
-        prefs(context).getString("host", "").orEmpty()
+        normalizeAddress(
+            prefs(context).getString("host", "").orEmpty(),
+            prefs(context).getInt("port", DEFAULT_PORT)
+        ).first
 
     fun port(context: Context): Int =
         prefs(context).getInt("port", DEFAULT_PORT)
@@ -80,9 +113,10 @@ object Notebook {
         host(context).isNotBlank() && token(context).isNotBlank()
 
     fun saveAddress(context: Context, host: String, port: Int) {
+        val (cleanHost, cleanPort) = normalizeAddress(host, port)
         prefs(context).edit()
-            .putString("host", host.trim())
-            .putInt("port", port)
+            .putString("host", cleanHost)
+            .putInt("port", cleanPort)
             .apply()
     }
 
@@ -249,26 +283,41 @@ object Notebook {
         return result
     }
 
-    /** Captura a tela do notebook (PNG) e salva no aparelho. */
-    private fun captureScreen(context: Context): JSONObject {
-        if (!isPaired(context)) return notPairedResult()
+    /**
+     * PNG atual da tela do notebook (v3.9, tela da
+     * bolinha). Bloqueante, timeout curto; null se não
+     * der (quem chama mostra a última captura).
+     */
+    fun fetchScreenPng(context: Context): ByteArray? {
+        if (!isPaired(context)) return null
         return try {
             val request = Request.Builder()
                 .url(baseUrl(context) + "/tela")
                 .header("Authorization", "Bearer ${token(context)}")
                 .get()
                 .build()
-            client(30).newCall(request).execute().use { response ->
+            client(8).newCall(request).execute().use { response ->
                 val bytes = response.body?.bytes()
-                if (!response.isSuccessful || bytes == null ||
-                    bytes.isEmpty()
-                ) {
-                    JSONObject().put("ok", false).put(
-                        "erro",
-                        "O notebook não mandou a captura da tela " +
-                            "(erro ${response.code})."
-                    )
-                } else {
+                if (response.isSuccessful && bytes != null &&
+                    bytes.isNotEmpty()
+                ) bytes else null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Captura a tela do notebook (PNG) e salva no aparelho. */
+    private fun captureScreen(context: Context): JSONObject {
+        if (!isPaired(context)) return notPairedResult()
+        return try {
+            val bytes = fetchScreenPng(context)
+            if (bytes == null) {
+                JSONObject().put("ok", false).put(
+                    "erro",
+                    "O notebook não mandou a captura da tela."
+                )
+            } else {
                     val dir = File(
                         context.applicationContext.filesDir,
                         "notebook"
@@ -287,7 +336,6 @@ object Notebook {
                             "Descreva só o que ele pedir; você " +
                             "não enxerga essa imagem diretamente."
                     )
-                }
             }
         } catch (e: Exception) {
             JSONObject().put("ok", false).put(

@@ -1,5 +1,10 @@
 package com.cysarnujon.chat.net
 
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.ConcurrentHashMap
+
 /**
  * Links da chamada de voz (v2.3): quando o usuário pede falando para a
  * IA pesquisar algo, o app pesquisa com o mecanismo que já existe
@@ -64,6 +69,48 @@ object CallSearch {
         }
     }
 
+    /** ID do vídeo de uma URL do YouTube, ou null. */
+    fun youtubeVideoId(url: String): String? =
+        youtubeVideo.find(url)?.groupValues?.get(1)
+
+    private fun isYouTubeMusic(url: String): Boolean {
+        val host = url.substringAfter("://", url).substringBefore("/")
+            .substringBefore("?").lowercase()
+        return host == "music.youtube.com"
+    }
+
+    // Vídeo que pode tocar no player incorporado? O oEmbed público
+    // responde 401/403/404 quando o dono bloqueou a incorporação
+    // (comum em YouTube Music; era o erro 152 da captura do usuário).
+    private val embeddableCache = ConcurrentHashMap<String, Boolean>()
+
+    fun isEmbeddable(videoId: String): Boolean {
+        embeddableCache[videoId]?.let { return it }
+        val ok = try {
+            val encoded = URLEncoder.encode(
+                "https://www.youtube.com/watch?v=$videoId", "UTF-8"
+            )
+            val conn = URL(
+                "https://www.youtube.com/oembed?url=$encoded&format=json"
+            ).openConnection() as HttpURLConnection
+            conn.connectTimeout = 6000
+            conn.readTimeout = 6000
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
+            )
+            val code = conn.responseCode
+            try { conn.disconnect() } catch (_: Exception) {}
+            code in 200..299
+        } catch (_: Exception) {
+            // Sem rede para conferir: não bloqueia o player por isso.
+            true
+        }
+        embeddableCache[videoId] = ok
+        return ok
+    }
+
     /**
      * Prepara os resultados da pesquisa da chamada: vídeo do YouTube
      * vira URL canônica (player), página do YouTube sem vídeo sai fora
@@ -75,13 +122,16 @@ object CallSearch {
         wantsVideo: Boolean
     ): List<WebResult> {
         val prepared = results.mapNotNull { result ->
+            // YouTube Music quase sempre bloqueia incorporação (erro
+            // 152): fora da lista, outro resultado toca no player.
+            if (isYouTubeMusic(result.url)) return@mapNotNull null
             val canonical = canonicalYouTubeUrl(result.url)
             when {
                 canonical != null -> result.copy(url = canonical)
                 isYouTubeHost(result.url) -> null
                 else -> result
             }
-        }.distinctBy { it.url }
+        }.distinctBy { youtubeVideoId(it.url) ?: it.url }
         if (!wantsVideo) return prepared
         val videos = prepared.filter { canonicalYouTubeUrl(it.url) != null }
         return videos
@@ -104,29 +154,42 @@ object CallSearch {
                     val videos = prepareResults(
                         WebSearch.search(attempt, maxResults = 8),
                         wantsVideo = true
-                    )
+                    ).filter { result ->
+                        val id = youtubeVideoId(result.url)
+                        id == null || isEmbeddable(id)
+                    }
                     if (videos.isNotEmpty()) return videos.take(5)
                 } catch (_: Exception) {
                     // Tenta a próxima forma; a última falha sobe abaixo.
                 }
             }
         }
-        return prepareResults(
-            WebSearch.search(query, maxResults = 5),
+        val prepared = prepareResults(
+            WebSearch.search(query, maxResults = 8),
             wantsVideo = wantsVideo
         )
+        // Vídeo bloqueado para incorporação sai fora se houver outro
+        // que toque; se só houver bloqueado, fica um só (o player
+        // mostra a explicação e o botão de abrir no YouTube).
+        val playable = prepared.filter { result ->
+            val id = youtubeVideoId(result.url) ?: return@filter true
+            isEmbeddable(id)
+        }
+        val chosen = if (playable.isNotEmpty()) playable else prepared.take(1)
+        return chosen.take(5)
     }
 
     /** URLs citadas pela IA, normalizadas e sem página do YouTube. */
     fun prepareCitedUrls(urls: List<String>): List<String> =
         urls.mapNotNull { url ->
+            if (isYouTubeMusic(url)) return@mapNotNull null
             val canonical = canonicalYouTubeUrl(url)
             when {
                 canonical != null -> canonical
                 isYouTubeHost(url) -> null
                 else -> url
             }
-        }.distinct()
+        }.distinctBy { youtubeVideoId(it) ?: it }
 
     /**
      * Assunto da pesquisa a partir da fala ("pesquisa pra mim receita de

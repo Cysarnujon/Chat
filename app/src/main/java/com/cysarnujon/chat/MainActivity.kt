@@ -116,6 +116,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.VpnKey
@@ -241,6 +242,8 @@ import com.cysarnujon.chat.ui.applyHighlights
 import com.cysarnujon.chat.ui.extractYouTubeVideos
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
+import com.cysarnujon.chat.control.PhoneControl
+import com.cysarnujon.chat.control.PhoneControlService
 import com.cysarnujon.chat.voice.CallForegroundService
 import com.cysarnujon.chat.voice.GeminiLiveCall
 import com.cysarnujon.chat.voice.PcmPlayer
@@ -554,6 +557,25 @@ fun ChatApp() {
     var callListening by remember { mutableStateOf(false) }
     // Erro da voz ao vivo mostrado na própria tela da chamada (com diagnóstico).
     var liveError by remember { mutableStateOf<String?>(null) }
+    // Controle do celular por voz (v2.5): indicador visível na chamada.
+    var controllingPhone by remember { mutableStateOf(false) }
+    var controlAction by remember { mutableStateOf("") }
+    var toolsUnavailable by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        PhoneControl.onStateChange = { active, action ->
+            scope.launch {
+                controllingPhone = active
+                controlAction = action
+                if (callActive) {
+                    CallForegroundService.start(
+                        context,
+                        if (active) action.ifBlank { "Controlando o celular..." }
+                        else callStatus.ifBlank { "Chamada de voz em andamento" }
+                    )
+                }
+            }
+        }
+    }
     val speaker = remember { VoiceSpeaker(context) }
     DisposableEffect(Unit) { onDispose { speaker.shutdown() } }
 
@@ -1409,8 +1431,11 @@ fun ChatApp() {
         mutableStateOf<List<Pair<String, String>>>(emptyList())
     }
     fun showCallLinks(items: List<Pair<String, String>>) {
-        val known = callLinkItems.map { it.second }.toSet()
-        val fresh = items.filter { it.second !in known }
+        // Sem duplicar o mesmo vídeo (music x youtube do mesmo ID).
+        fun key(url: String) = CallSearch.youtubeVideoId(url) ?: url
+        val known = callLinkItems.map { key(it.second) }.toSet()
+        val fresh = items.distinctBy { key(it.second) }
+            .filter { key(it.second) !in known }
         if (fresh.isNotEmpty()) callLinkItems = callLinkItems + fresh
     }
     var liveSearchJob by remember { mutableStateOf<Job?>(null) }
@@ -1487,6 +1512,144 @@ fun ChatApp() {
         }
     }
 
+
+    // Controle do celular na chamada comum (v2.5): o modelo responde
+    // com uma ação estruturada (JSON), o app executa e devolve o
+    // resultado + a tela, em laço, até concluir ou precisar do usuário.
+    var pendingCommonControl by remember {
+        mutableStateOf<List<ChatMessage>?>(null)
+    }
+
+    fun runCommonControl(spoken: String, resume: List<ChatMessage>? = null) {
+        if (effectiveModel.isBlank() || providerRemoved ||
+            (provider.needsKey && store.getKey(provider.id).isNullOrBlank())
+        ) {
+            // Sem modelo/chave: fluxo normal mostra o erro de sempre.
+            callStatus = "Pensando..."
+            sendMessage(spoken, emptyList(), { reply -> onCommonCallReply(reply) })
+            return
+        }
+        val conv = ensureConversation()
+        if (resume == null) {
+            conv.messages.add(ChatMessage(role = "user", text = spoken))
+            if (conv.title == "Nova conversa") conv.title = spoken.take(42)
+            messagesVersion++
+            persistConversations()
+        }
+        val history = (resume ?: listOf(
+            ChatMessage(role = "user", text = spoken)
+        )).toMutableList()
+        callStatus = "Controlando o celular..."
+        scope.launch {
+            var finalSpeech = ""
+            var steps = 0
+            while (currentCallActive && steps < 20) {
+                steps++
+                var reply = ""
+                var error: String? = null
+                try {
+                    ChatApi.streamChat(
+                        provider = provider,
+                        apiKey = store.getKey(provider.id).orEmpty(),
+                        accountId = store.getExtra(provider.id),
+                        model = effectiveModel,
+                        agent = agent,
+                        history = history.toList(),
+                        webSearch = false,
+                        temperature = temperature,
+                        memoryText = memoryText,
+                        brainText = brainText(),
+                        extraWebContext = PhoneControl.commonCallInstruction()
+                    ).collect { event ->
+                        when (event) {
+                            is StreamEvent.Delta -> Unit
+                            is StreamEvent.Done -> reply = event.fullText
+                            is StreamEvent.Error -> error = event.messagePt
+                        }
+                    }
+                } catch (e: Exception) {
+                    error = e.message ?: "erro ao falar com o provedor"
+                }
+                if (!currentCallActive) return@launch
+                if (error != null || reply.isBlank()) {
+                    finalSpeech = "Não consegui controlar o celular agora: " +
+                        (error ?: "o modelo não respondeu.")
+                    break
+                }
+                val jsonText = reply.substringAfter("{", "")
+                    .let { if (it.isBlank()) "" else "{$it" }
+                    .substringBeforeLast("}", "")
+                    .let { if (it.isBlank()) "" else "$it}" }
+                val parsed = try {
+                    if (jsonText.isBlank()) null else JSONObject(jsonText)
+                } catch (_: Exception) {
+                    null
+                }
+                if (parsed == null) {
+                    // Modelo não seguiu o formato: fala a resposta como está.
+                    finalSpeech = reply
+                    break
+                }
+                val speech = parsed.optString("falar").trim()
+                val action = parsed.optJSONObject("acao")
+                if (action == null || action.optString("nome").isBlank()) {
+                    finalSpeech = speech.ifBlank { "Pronto." }
+                    // Pergunta de confirmação: guarda o laço para o "sim".
+                    if (speech.contains("confirm", ignoreCase = true) ||
+                        speech.contains("posso", ignoreCase = true)
+                    ) {
+                        history.add(ChatMessage(role = "assistant", text = reply))
+                        pendingCommonControl = history.toList()
+                    }
+                    break
+                }
+                if (speech.isNotBlank()) callTranscript = speech
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context,
+                        action.optString("nome"),
+                        action.optJSONObject("argumentos") ?: JSONObject()
+                    )
+                }
+                if (!currentCallActive) return@launch
+                history.add(ChatMessage(role = "assistant", text = reply))
+                history.add(
+                    ChatMessage(
+                        role = "user",
+                        text = "[Resultado da ação executada pelo aplicativo] " +
+                            result.toString()
+                    )
+                )
+                if (result.optBoolean("precisa_confirmacao", false)) {
+                    pendingCommonControl = history.toList()
+                    finalSpeech = speech.ifBlank {
+                        "Isso é uma ação sensível. Você confirma?"
+                    }
+                    break
+                }
+                if (result.optBoolean("precisa_permissao", false)) {
+                    finalSpeech = "O controle do celular ainda não está " +
+                        "ligado. Abra Configurações, em Controlar o " +
+                        "celular, e siga o passo a passo para ligar. " +
+                        "Quer que eu abra a tela de acessibilidade?"
+                    pendingCommonControl = history.toList()
+                    break
+                }
+            }
+            PhoneControl.finishTask()
+            if (!currentCallActive) return@launch
+            if (finalSpeech.isBlank()) {
+                finalSpeech = "Parei por aqui para não ficar em laço. " +
+                    "Me diga como quer continuar."
+            }
+            conv.messages.add(ChatMessage(role = "assistant", text = finalSpeech))
+            conv.updatedAt = System.currentTimeMillis()
+            messagesVersion++
+            persistConversations()
+            onCommonCallReply(finalSpeech)
+        }
+    }
+
     /**
      * Fala do usuário na chamada comum. Pediu para pesquisar (ou a busca
      * está ligada): o app pesquisa antes, os links entram na conversa
@@ -1494,6 +1657,45 @@ fun ChatApp() {
      */
     fun handleCommonCallSpeech(spoken: String) {
         callTranscript = spoken
+        // Controle do celular (v2.5): parar, confirmar ou novo pedido.
+        if (PhoneControl.noteUserSpeech(spoken)) {
+            pendingCommonControl = null
+            callStatus = "Parei de controlar o celular."
+            speakReply("Parei de controlar o celular.") {
+                if (currentCallActive) startListeningInCall()
+            }
+            return
+        }
+        val pending = pendingCommonControl
+        if (pending != null) {
+            pendingCommonControl = null
+            val normalized = spoken.lowercase()
+            if (Regex("\\b(sim|pode|confirmo|isso|manda|abre)\\b")
+                    .containsMatchIn(normalized) &&
+                !normalized.contains("não") && !normalized.contains("nao")
+            ) {
+                runCommonControl(
+                    spoken,
+                    resume = pending + ChatMessage(
+                        role = "user",
+                        text = "Sim, eu confirmo. Pode executar a ação " +
+                            "que você perguntou, com confirmado=true. " +
+                            "Se for abrir a tela de acessibilidade, use " +
+                            "pedir_permissao."
+                    )
+                )
+                return
+            }
+            callStatus = "Tudo bem, não fiz."
+            speakReply("Tudo bem, não fiz.") {
+                if (currentCallActive) startListeningInCall()
+            }
+            return
+        }
+        if (PhoneControl.isControlRequest(spoken)) {
+            runCommonControl(spoken)
+            return
+        }
         if (!CallSearch.isSearchRequest(spoken) && !webSearch) {
             callStatus = "Pensando..."
             sendMessage(spoken, emptyList(), { reply -> onCommonCallReply(reply) })
@@ -1626,6 +1828,9 @@ fun ChatApp() {
             )
         }
         lastLiveSearchQuery = ""
+        toolsUnavailable = false
+        pendingCommonControl = null
+        PhoneControl.resetForCall()
         CallForegroundService.start(context, "Conectando a chamada...")
         val geminiKey = store.getKey("gemini")
         if (!geminiKey.isNullOrBlank()) {
@@ -1640,7 +1845,8 @@ fun ChatApp() {
                     provider, liveModel, agent,
                     memoryText = memoryText, brainText = brainText()
                 ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
-                    "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta.",
+                    "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta." +
+                    PhoneControl.systemInstruction(),
                 onStatus = { status -> scope.launch { if (callActive) callStatus = status } },
                 onTranscript = { text -> scope.launch { if (callActive) callTranscript = text } },
                 onError = { msg ->
@@ -1655,12 +1861,42 @@ fun ChatApp() {
                     }
                 },
                 onUserTranscript = { text ->
-                    scope.launch { if (callActive) maybeLiveSearch(text) }
+                    scope.launch {
+                        if (!callActive) return@launch
+                        // Parar/confirmar o controle do celular (v2.5).
+                        if (PhoneControl.noteUserSpeech(text)) {
+                            liveCall?.sendTextContext(
+                                "[Mensagem do aplicativo: o usuário mandou " +
+                                    "parar de controlar o celular. Pare " +
+                                    "agora e confirme falando que parou.]"
+                            )
+                            return@launch
+                        }
+                        // Pedido de controle não é pesquisa na internet.
+                        if (!PhoneControl.isControlRequest(text)) {
+                            maybeLiveSearch(text)
+                        }
+                    }
                 },
                 onTurnComplete = { _, modelText ->
                     scope.launch {
                         if (callActive && modelText.isNotBlank()) {
                             addCitedCallLinks(modelText)
+                        }
+                        if (callActive) PhoneControl.finishTask()
+                    }
+                },
+                toolDeclarations = PhoneControl.toolDeclarations(),
+                onToolCall = { name, args ->
+                    // Executado fora da thread do WebSocket (v2.5).
+                    PhoneControl.execute(context, name, args)
+                },
+                onToolsUnavailable = {
+                    scope.launch {
+                        toolsUnavailable = true
+                        if (callActive) {
+                            callStatus = "Controle do celular indisponível " +
+                                "neste modelo; chamada segue sem controle."
                         }
                     }
                 }
@@ -1675,6 +1911,8 @@ fun ChatApp() {
     }
 
     fun endCall() {
+        PhoneControl.stop()
+        pendingCommonControl = null
         callActive = false
         CallState.active = false
         liveError = null
@@ -3017,7 +3255,7 @@ fun ChatApp() {
         if (callActive) {
             CallOverlay(
                 inPip = CallState.inPip,
-                providerName = if (callUsesLive) "Google Gemini — voz ao vivo" else provider.name,
+                providerName = if (callUsesLive) "Gemini ao vivo" else provider.name,
                 status = callStatus,
                 transcript = callTranscript,
                 listening = callListening,
@@ -3032,6 +3270,8 @@ fun ChatApp() {
                     startCall()
                 },
                 callLinks = callLinkItems,
+                controlling = controllingPhone,
+                controlAction = controlAction,
                 liveError = liveError,
                 onRetryLive = {
                     liveCall?.stop(); liveCall = null
@@ -3130,9 +3370,9 @@ private fun MessageList(
     }
     LazyColumn(
         state = listState,
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp),
+        // Sem margem lateral na lista (v2.5): o vídeo ocupa a largura
+        // inteira da tela; balão e cartão têm o próprio respiro.
+        modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(
             when (messageSpacing) {
                 "juntinhas" -> 3.dp
@@ -3156,7 +3396,7 @@ private fun MessageList(
         if (sending) {
             item(key = "streaming") {
                 if (streamingText.isEmpty()) {
-                    Row(Modifier.fillMaxWidth()) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
                         Surface(
                             shape = RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp),
                             color = MaterialTheme.colorScheme.surface
@@ -3334,7 +3574,7 @@ private fun MessageBubble(
                 containerPos = IntOffset(pos.x.toInt(), pos.y.toInt())
             }
     ) {
-    Box(Modifier.fillMaxWidth()) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
         // Ícone de responder que aparece atrás do balão durante o arrasto.
         if (canQuote && offsetX.value > 4f) {
             Icon(
@@ -3651,7 +3891,9 @@ private fun MessageBubble(
     }
     previewLinks.forEach { link ->
         Spacer(Modifier.height(8.dp))
-        LinkPreviewCard(link, Modifier.fillMaxWidth())
+        Box(Modifier.padding(horizontal = 14.dp)) {
+            LinkPreviewCard(link, Modifier.fillMaxWidth())
+        }
     }
 
         // Menu flutuante da seleção PERTO da palavra selecionada (pedido do
@@ -4617,6 +4859,8 @@ private fun CallOverlay(
     liveModel: String? = null,
     onLiveModelChange: ((String) -> Unit)? = null,
     callLinks: List<Pair<String, String>> = emptyList(),
+    controlling: Boolean = false,
+    controlAction: String = "",
     liveError: String? = null,
     onRetryLive: (() -> Unit)? = null,
     onUseCommonCall: (() -> Unit)? = null,
@@ -4663,6 +4907,19 @@ private fun CallOverlay(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (controlling) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        controlAction.ifBlank { "Controlando o celular..." },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color(0xFF4ADE80),
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (transcript.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -4686,10 +4943,13 @@ private fun CallOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp)
+                .padding(vertical = 12.dp)
         ) {
             Box(
-                modifier = Modifier.fillMaxWidth().height(56.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -4708,21 +4968,21 @@ private fun CallOverlay(
                     contentColor = Color.White,
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .size(48.dp)
+                        .size(42.dp)
                         .clickable { onEnd() }
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             Icons.Filled.CallEnd,
                             contentDescription = "Encerrar chamada",
-                            modifier = Modifier.size(24.dp)
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
             }
             Spacer(Modifier.height(6.dp))
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -4743,11 +5003,118 @@ private fun CallOverlay(
                     textAlign = TextAlign.Center
                 )
             }
+            if (controlling) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Filled.TouchApp,
+                        contentDescription = null,
+                        tint = Color(0xFF4ADE80),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        controlAction.ifBlank { "Controlando o celular..." },
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = Color(0xFF4ADE80),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            val listState = rememberLazyListState()
+            LaunchedEffect(callLinks.size) {
+                if (callLinks.isNotEmpty()) {
+                    listState.animateScrollToItem(
+                        listState.layoutInfo.totalItemsCount - 1
+                    )
+                }
+            }
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxWidth().weight(1f),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (transcript.isNotBlank()) {
+                    item(key = "transcript") {
+                        Text(
+                            transcript,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                        )
+                    }
+                }
+                if (liveError != null) {
+                    item(key = "live-error") {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(horizontal = 20.dp)
+                        ) {
+                            Text(
+                                liveError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (onRetryLive != null) {
+                                    Button(onClick = onRetryLive) {
+                                        Text("Tentar de novo")
+                                    }
+                                }
+                                if (onUseCommonCall != null) {
+                                    OutlinedButton(onClick = onUseCommonCall) {
+                                        Text("Usar chamada comum")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                items(callLinks, key = { it.second }) { (title, url) ->
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        val videos = extractYouTubeVideos(url)
+                        // Vídeo já mostra o título uma vez (embaixo do
+                        // player); site mostra o título aqui em cima.
+                        if (title.isNotBlank() && videos.isEmpty()) {
+                            Text(
+                                title,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp
+                                ),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 20.dp)
+                            )
+                            Spacer(Modifier.height(6.dp))
+                        }
+                        if (videos.isNotEmpty()) {
+                            videos.forEach { video ->
+                                YouTubeEmbed(video, Modifier.fillMaxWidth())
+                            }
+                        } else {
+                            Box(Modifier.padding(horizontal = 20.dp)) {
+                                LinkPreviewCard(url, Modifier.fillMaxWidth())
+                            }
+                        }
+                    }
+                }
+            }
             if (liveModel != null && onLiveModelChange != null) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 var modelMenuOpen by remember { mutableStateOf(false) }
                 Box(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Row(
@@ -4761,12 +5128,12 @@ private fun CallOverlay(
                                 RoundedCornerShape(999.dp)
                             )
                             .clickable { modelMenuOpen = true }
-                            .padding(horizontal = 16.dp, vertical = 9.dp)
+                            .padding(horizontal = 12.dp, vertical = 5.dp)
                     ) {
                         Text(
                             liveModel,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontWeight = FontWeight.SemiBold, fontSize = 14.sp
+                                fontWeight = FontWeight.SemiBold, fontSize = 13.sp
                             ),
                             maxLines = 1
                         )
@@ -4774,7 +5141,7 @@ private fun CallOverlay(
                         Icon(
                             Icons.Filled.KeyboardArrowDown,
                             contentDescription = "Escolher modelo de voz ao vivo",
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                     DropdownMenu(
@@ -4800,79 +5167,6 @@ private fun CallOverlay(
                                     }
                                 }
                             )
-                        }
-                    }
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-            val listState = rememberLazyListState()
-            LaunchedEffect(callLinks.size) {
-                if (callLinks.isNotEmpty()) {
-                    listState.animateScrollToItem(
-                        listState.layoutInfo.totalItemsCount - 1
-                    )
-                }
-            }
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxWidth().weight(1f),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (transcript.isNotBlank()) {
-                    item(key = "transcript") {
-                        Text(
-                            transcript,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-                if (liveError != null) {
-                    item(key = "live-error") {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(
-                                liveError,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                if (onRetryLive != null) {
-                                    Button(onClick = onRetryLive) {
-                                        Text("Tentar de novo")
-                                    }
-                                }
-                                if (onUseCommonCall != null) {
-                                    OutlinedButton(onClick = onUseCommonCall) {
-                                        Text("Usar chamada comum")
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                items(callLinks, key = { it.second }) { (title, url) ->
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        if (title.isNotBlank()) {
-                            Text(
-                                title,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp
-                                ),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(Modifier.height(6.dp))
-                        }
-                        val videos = extractYouTubeVideos(url)
-                        if (videos.isNotEmpty()) {
-                            videos.forEach { video ->
-                                YouTubeEmbed(video, Modifier.fillMaxWidth())
-                            }
-                        } else {
-                            LinkPreviewCard(url, Modifier.fillMaxWidth())
                         }
                     }
                 }
@@ -5009,6 +5303,7 @@ private fun SidebarContent(
                         "backup" -> "Backup e restauração"
                         "respostas" -> "Respostas"
                         "voz" -> "Voz"
+                        "controle" -> "Controlar o celular"
                         "projetos" -> "Projetos futuros"
                         "ideias" -> "Ideias"
                         "seguranca" -> "Segurança"
@@ -5248,6 +5543,15 @@ private fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("voz") }
                     SidebarTab(
+                        label = "Controlar o celular",
+                        icon = Icons.Filled.TouchApp,
+                        selected = false, modifier = Modifier.fillMaxWidth(),
+                        trailing = if (PhoneControlService.isEnabled(
+                                LocalContext.current
+                            )
+                        ) "Ligado" else "Desligado"
+                    ) { onTabChange("controle") }
+                    SidebarTab(
                         label = "Prompts prontos", icon = Icons.Filled.Bolt,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("prompts") }
@@ -5295,6 +5599,10 @@ private fun SidebarContent(
                         onGeminiVoiceChange = onGeminiVoiceChange,
                         onPreviewVoice = onPreviewVoice
                     )
+                }
+
+                "controle" -> {
+                    PhoneControlSettingsSection()
                 }
 
                 "projetos" -> {
@@ -5852,12 +6160,89 @@ private fun UpdateSection() {
     }
 }
 
+
+/**
+ * Controlar o celular por voz (v2.5): mostra ligado/desligado e abre a
+ * tela de acessibilidade do Android, com o passo a passo simples.
+ */
+@Composable
+private fun PhoneControlSettingsSection() {
+    val context = LocalContext.current
+    var enabled by remember {
+        mutableStateOf(PhoneControlService.isEnabled(context))
+    }
+    // Atualiza sozinho ao voltar da tela do Android.
+    LaunchedEffect(Unit) {
+        while (true) {
+            enabled = PhoneControlService.isEnabled(context)
+            kotlinx.coroutines.delay(1000)
+        }
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                Icons.Filled.TouchApp,
+                contentDescription = null,
+                tint = if (enabled) Color(0xFF4ADE80)
+                else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(26.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                if (enabled) "Ligado" else "Desligado",
+                style = MaterialTheme.typography.titleMedium
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Com isso ligado, na chamada de voz você pode pedir falando " +
+                "para a IA controlar o celular: abrir aplicativo pelo " +
+                "nome, tocar em botão, rolar a tela, escrever em campo, " +
+                "voltar, ir para a tela inicial e ver o que está na tela.",
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Para ligar (o Android pede a sua confirmação):\n" +
+                "1. Toque no botão aqui embaixo.\n" +
+                "2. Na tela que abrir, toque em \"Aplicativos instalados\" " +
+                "(ou \"Serviços instalados\").\n" +
+                "3. Toque em \"Controlar o celular (Chat)\".\n" +
+                "4. Ligue a chavinha e toque em \"Permitir\".\n" +
+                "5. Volte para cá: aqui em cima tem que aparecer \"Ligado\".",
+            style = MaterialTheme.typography.bodyLarge
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = { PhoneControlService.openSettings(context) },
+            modifier = Modifier.fillMaxWidth().height(50.dp)
+        ) {
+            Text(
+                if (enabled) "Abrir acessibilidade do Android"
+                else "Ligar nas configurações do Android"
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Text(
+            "Para desligar, é o mesmo caminho: botão aqui em cima e " +
+                "desligar a chavinha de \"Controlar o celular (Chat)\". " +
+                "A tela só é lida e enviada ao Gemini durante o controle " +
+                "que você pedir falando. Diga \"para\" na chamada para " +
+                "parar na hora. Senha e código ela nunca digita; " +
+                "pagamento, apagar e enviar só depois do seu sim.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
 @Composable
 private fun SidebarTab(
     label: String,
     icon: ImageVector,
     selected: Boolean,
     modifier: Modifier = Modifier,
+    trailing: String = "",
     onClick: () -> Unit
 ) {
     // Padrão único das Configurações (pedido do usuário): linha simples
@@ -5885,6 +6270,14 @@ private fun SidebarTab(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (trailing.isNotBlank()) {
+                Text(
+                    trailing,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.width(4.dp))
+            }
             Icon(
                 Icons.Filled.ChevronRight, contentDescription = null,
                 modifier = Modifier.size(22.dp),
@@ -7084,7 +7477,36 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "sem ler os endereços em voz alta. Na tela da chamada, o " +
             "botão de desligar fica em cima, no canto onde fica o " +
             "botão de chamar, e os modelos da voz ao vivo ficam num " +
-            "seletor."
+            "seletor compacto embaixo. Vídeo do YouTube toca no " +
+            "player ocupando a largura inteira da tela; vídeo que o " +
+            "dono bloqueou para tocar fora do YouTube (comum no " +
+            "YouTube Music) é evitado na pesquisa e, se só houver " +
+            "ele, aparece uma vez só com o botão de abrir no YouTube."
+    )
+    Aviso(
+        "Controlar o celular por voz",
+        "Em Configurações → Controlar o celular você liga a permissão " +
+            "de acessibilidade do Android (o passo a passo está lá). " +
+            "Com ela ligada, na chamada de voz você pode pedir falando " +
+            "para a IA controlar o celular, dentro de outros " +
+            "aplicativos também: abrir aplicativo pelo nome, tocar em " +
+            "botão ou item pelo nome, rolar e deslizar, escrever em " +
+            "campo, voltar, ir para a tela inicial, ver os recentes e " +
+            "as notificações, esperar e ler o que está na tela para " +
+            "decidir o próximo passo. O conteúdo da tela (textos e " +
+            "botões) é enviado ao Gemini só durante o controle que " +
+            "você pedir falando — fora disso, a tela não é lida. Para " +
+            "desligar, Configurações → Controlar o celular → abrir a " +
+            "acessibilidade do Android e desligar a chavinha. " +
+            "Segurança: diga \"para\" ou \"cancela\" na chamada e ela " +
+            "para na hora; senha e código ela nunca digita; pagar, " +
+            "comprar, apagar e enviar mensagem ou e-mail só depois de " +
+            "perguntar e você confirmar falando; se não achar o item " +
+            "na tela, ela diz o que viu e pede orientação em vez de " +
+            "tocar aleatório. Telas protegidas, como banco e senha, " +
+            "podem bloquear a leitura e o toque. Enquanto ela " +
+            "controla, aparece o aviso verde na tela da chamada, na " +
+            "janelinha e na notificação."
     )
     Aviso(
         "Janelinha flutuante da chamada",

@@ -42,7 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -67,6 +66,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.cysarnujon.chat.net.CallSearch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -172,7 +172,11 @@ private fun Context.findActivity(): Activity? {
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
+fun YouTubeEmbed(
+    video: YouTubeVideo,
+    modifier: Modifier = Modifier,
+    showTitle: Boolean = true
+) {
     val context = LocalContext.current
     var playing by remember(video.id) { mutableStateOf(false) }
     var playerError by remember(video.id) { mutableStateOf<String?>(null) }
@@ -180,10 +184,17 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
     var menuExpanded by remember(video.id) { mutableStateOf(false) }
     var thumbnail by remember(video.id) { mutableStateOf(thumbnailCache[video.id]) }
     var title by remember(video.id) { mutableStateOf(titleCache[video.id]) }
+    // Vídeo bloqueado para incorporação (YouTube Music/direitos, erro
+    // 152 da captura): mostra uma vez só, com explicação e botão de
+    // abrir no YouTube, em vez da página de erro do player.
+    var embeddable by remember(video.id) { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(video.id) {
         if (thumbnail == null) thumbnail = loadThumbnail(video.id, video.isShort)
         if (title == null) title = loadTitle(video)
+        embeddable = withContext(Dispatchers.IO) {
+            CallSearch.isEmbeddable(video.id)
+        }
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -194,9 +205,15 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
                 // 16:9; Shorts 9:16 com largura contida (largura total
                 // virava um bloco altíssimo/esticado na conversa).
                 .fillMaxWidth(if (video.isShort) 0.78f else 1f)
-                .widthIn(max = if (video.isShort) 300.dp else 560.dp)
+                .then(
+                    if (video.isShort) Modifier.widthIn(max = 300.dp)
+                    else Modifier
+                )
                 .aspectRatio(if (video.isShort) 9f / 16f else 16f / 9f)
-                .then(if (playing) Modifier else Modifier.clip(RoundedCornerShape(14.dp)))
+                .then(
+                    if (playing || !video.isShort) Modifier
+                    else Modifier.clip(RoundedCornerShape(14.dp))
+                )
                 .background(Color.Black)
         ) {
             if (playing) {
@@ -272,17 +289,48 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
                         contentScale = ContentScale.Crop
                     )
                 }
+                if (embeddable == false) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(16.dp)
+                    ) {
+                        Text(
+                            "Este vídeo não toca dentro do aplicativo " +
+                                "(o dono bloqueou a incorporação).",
+                            color = Color.White,
+                            style = MaterialTheme.typography.bodyMedium,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Button(onClick = {
+                            try {
+                                context.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(video.url))
+                                )
+                            } catch (_: Exception) {
+                            }
+                        }) { Text("Abrir no YouTube") }
+                    }
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = if (bmp != null) 0.18f else 0f))
                         .combinedClickable(
-                            onClick = { playerError = null; playing = true },
+                            onClick = {
+                                if (embeddable != false) {
+                                    playerError = null; playing = true
+                                }
+                            },
                             onLongClick = { menuExpanded = true }
                         )
                 ) {
-                    Box(
+                    if (embeddable != false) Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
                             .width(68.dp)
@@ -313,7 +361,7 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
                 )
             }
         }
-        if (!title.isNullOrBlank()) {
+        if (showTitle && !title.isNullOrBlank()) {
             Spacer(Modifier.height(6.dp))
             Text(
                 title!!,
@@ -321,40 +369,8 @@ fun YouTubeEmbed(video: YouTubeVideo, modifier: Modifier = Modifier) {
                     fontWeight = FontWeight.SemiBold, fontSize = 14.sp
                 ),
                 maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Spacer(Modifier.height(4.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start,
-            modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .combinedClickable(
-                    onClick = {
-                        try {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(video.url))
-                            )
-                        } catch (e: Exception) {
-                            // Sem app para abrir: o player embutido continua valendo.
-                        }
-                    },
-                    onLongClick = { menuExpanded = true }
-                )
-                .padding(vertical = 3.dp, horizontal = 2.dp)
-        ) {
-            Icon(
-                Icons.Filled.OpenInNew,
-                contentDescription = null,
-                modifier = Modifier.size(15.dp)
-            )
-            Spacer(Modifier.width(5.dp))
-            Text(
-                video.url,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.5.sp),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 14.dp)
             )
         }
         // Segurar o dedo na miniatura ou no link: copiar/compartilhar/abrir.

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="widget_description">Abrir uma conversa nova no Chat</string>
+    <string name="phone_control_description">Permite à IA da chamada de voz do Chat tocar na tela e controlar o celular quando você pedir falando. A tela só é lida durante o controle pedido. Desligue aqui quando quiser.</string>
 </resources>

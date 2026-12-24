@@ -198,7 +198,16 @@ class GeminiLiveCall(
     /** Transcrição acumulada da fala do usuário no turno atual (v2.3). */
     private val onUserTranscript: (String) -> Unit = {},
     /** Fim de um turno: (fala do usuário, resposta da IA) transcritas. */
-    private val onTurnComplete: (String, String) -> Unit = { _, _ -> }
+    private val onTurnComplete: (String, String) -> Unit = { _, _ -> },
+    /**
+     * Ferramentas de controle do celular (v2.5): declaradas no setup
+     * (functionDeclarations) e executadas pelo aplicativo quando o
+     * modelo pede (toolCall). Devolve o resultado em JSON.
+     */
+    private val toolDeclarations: JSONArray? = null,
+    private val onToolCall: ((String, JSONObject) -> JSONObject)? = null,
+    /** Modelo recusou as ferramentas: chamada segue sem controle. */
+    private val onToolsUnavailable: () -> Unit = {}
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -215,6 +224,11 @@ class GeminiLiveCall(
     private val modelTranscript = StringBuilder()
     private var recordThread: Thread? = null
     private var timeoutThread: Thread? = null
+    // Ferramentas (v2.5): se o modelo recusar o setup com ferramentas,
+    // reconecta uma vez sem elas para não quebrar a chamada normal.
+    @Volatile private var toolsEnabled = toolDeclarations != null && onToolCall != null
+    @Volatile private var retriedWithoutTools = false
+    private val cancelledToolIds = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private val cleanModel = model.trim().ifBlank { "gemini-4-live" }
     private val cleanVoice = voiceName.trim().ifBlank { "Kore" }
@@ -225,6 +239,19 @@ class GeminiLiveCall(
 
     /** Falha uma única vez, fecha o socket e avisa com diagnóstico. */
     private fun fail(message: String) {
+        // Modelo que não aceita ferramentas recusa o setup: reconecta
+        // uma vez sem ferramentas (chamada normal segue; o controle
+        // fica indisponível nesta chamada e o usuário é avisado).
+        if (running.get() && !setupDone && toolsEnabled && !retriedWithoutTools) {
+            retriedWithoutTools = true
+            toolsEnabled = false
+            try { webSocket?.close(1000, "sem ferramentas") } catch (_: Exception) {}
+            webSocket = null
+            onToolsUnavailable()
+            onStatus("Este modelo não aceitou o controle do celular. Reconectando a chamada sem controle...")
+            startConnection()
+            return
+        }
         if (!running.get() || !failed.compareAndSet(false, true)) return
         running.set(false)
         setupDone = false
@@ -236,6 +263,13 @@ class GeminiLiveCall(
     fun start() {
         running.set(true)
         failed.set(false)
+        retriedWithoutTools = false
+        toolsEnabled = toolDeclarations != null && onToolCall != null
+        cancelledToolIds.clear()
+        startConnection()
+    }
+
+    private fun startConnection() {
         setupDone = false
         onStatus("Conectando na voz ao vivo do Gemini ($cleanModel)...")
         val url = HttpUrl.Builder()
@@ -271,6 +305,19 @@ class GeminiLiveCall(
                     ))
                     .put("inputAudioTranscription", JSONObject())
                     .put("outputAudioTranscription", JSONObject())
+                    .apply {
+                        if (toolsEnabled && toolDeclarations != null) {
+                            put(
+                                "tools",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "functionDeclarations",
+                                        toolDeclarations
+                                    )
+                                )
+                            )
+                        }
+                    }
                 )
                 if (!ws.send(setup.toString())) {
                     fail(
@@ -379,6 +426,13 @@ class GeminiLiveCall(
             )
             return
         }
+        obj.optJSONObject("toolCallCancellation")?.optJSONArray("ids")?.let { ids ->
+            for (i in 0 until ids.length()) cancelledToolIds.add(ids.optString(i))
+        }
+        obj.optJSONObject("toolCall")?.optJSONArray("functionCalls")?.let { calls ->
+            handleToolCalls(calls)
+            return
+        }
         val server = obj.optJSONObject("serverContent") ?: return
         if (server.optBoolean("interrupted")) player.flush()
         server.optJSONObject("inputTranscription")?.optString("text")
@@ -420,6 +474,58 @@ class GeminiLiveCall(
                 onTurnComplete(userText, modelText)
             }
         }
+    }
+
+    /**
+     * Pedido de ferramenta do modelo (controle do celular, v2.5):
+     * executa fora da thread do WebSocket (gestos/esperas bloqueiam)
+     * e devolve toolResponse para a IA continuar falando/agindo.
+     */
+    private fun handleToolCalls(calls: JSONArray) {
+        val handler = onToolCall ?: return
+        val snapshot = JSONArray(calls.toString())
+        Thread {
+            val responses = JSONArray()
+            for (i in 0 until snapshot.length()) {
+                val call = snapshot.optJSONObject(i) ?: continue
+                val id = call.optString("id")
+                val name = call.optString("name")
+                val args = call.optJSONObject("args") ?: JSONObject()
+                val response = if (id.isNotBlank() && cancelledToolIds.contains(id)) {
+                    JSONObject()
+                        .put("ok", false)
+                        .put("mensagem", "Ação cancelada antes de executar.")
+                } else {
+                    try {
+                        handler(name, args)
+                    } catch (e: Exception) {
+                        JSONObject()
+                            .put("ok", false)
+                            .put(
+                                "mensagem",
+                                "A ação falhou: ${sanitize(e.message)}"
+                            )
+                    }
+                }
+                responses.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("name", name)
+                        .put("response", JSONObject().put("result", response))
+                        .put("scheduling", "WHEN_IDLE")
+                )
+            }
+            if (running.get()) {
+                val msg = JSONObject().put(
+                    "toolResponse",
+                    JSONObject().put("functionResponses", responses)
+                )
+                try {
+                    webSocket?.send(msg.toString())
+                } catch (_: Exception) {
+                }
+            }
+        }.apply { isDaemon = true; start() }
     }
 
     @SuppressLint("MissingPermission")

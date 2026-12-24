@@ -166,6 +166,42 @@ private fun writePdf(file: File, text: String) {
     doc.close()
 }
 
+/** Ela te chama (v3.6): terminou algo ou deu erro, sem ele perguntar. */
+fun notifyCallEvent(context: Context, title: String, text: String, silent: Boolean = false) {
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    if (Build.VERSION.SDK_INT >= 26) {
+        manager.createNotificationChannel(
+            NotificationChannel(
+                if (silent) "chamada-silenciosa" else "respostas",
+                if (silent) "Avisos silenciosos da chamada" else "Respostas da IA",
+                if (silent) NotificationManager.IMPORTANCE_LOW
+                else NotificationManager.IMPORTANCE_DEFAULT
+            ).apply { description = "Avisa quando ela termina ou algo dá errado" }
+        )
+    }
+    val open = PendingIntent.getActivity(
+        context, 8,
+        Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    )
+    val notif = NotificationCompat.Builder(
+        context, if (silent) "chamada-silenciosa" else "respostas"
+    )
+        .setSmallIcon(android.R.drawable.ic_dialog_info)
+        .setContentTitle(title)
+        .setContentText(text.take(140))
+        .setContentIntent(open)
+        .setAutoCancel(true)
+        .setSilent(silent)
+        .build()
+    try {
+        NotificationManagerCompat.from(context).notify(1002, notif)
+    } catch (_: SecurityException) {
+    }
+}
+
 /** Notificação de "resposta pronta" (só chamada com o app em segundo plano). */
 fun notifyReplyDone(context: Context, convTitle: String) {
     val manager = context.getSystemService(NotificationManager::class.java) ?: return

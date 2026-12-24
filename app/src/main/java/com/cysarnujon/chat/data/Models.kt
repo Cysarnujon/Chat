@@ -47,6 +47,10 @@ data class ChatMessage(
      * provedor/modelo recebe esse texto como conteúdo da mensagem).
      */
     val hiddenTranscript: String? = null,
+    /** Reação dele nesta mensagem (v3.6): coração/emoji, sem contagem. */
+    val reaction: String = "",
+    /** Ações executadas ligadas a esta resposta (v3.6), expansível. */
+    val actions: List<String> = emptyList(),
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -93,6 +97,10 @@ fun conversationsToJson(list: List<Conversation>): String {
             }
             if (!m.hiddenTranscript.isNullOrBlank()) {
                 mo.put("hiddenTranscript", m.hiddenTranscript)
+            }
+            if (m.reaction.isNotBlank()) mo.put("reaction", m.reaction)
+            if (m.actions.isNotEmpty()) {
+                mo.put("actions", JSONArray(m.actions.take(30)))
             }
             if (m.highlights.isNotEmpty()) {
                 val hs = JSONArray()
@@ -170,6 +178,12 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                         audioFileName = mo.optString("audioFileName").ifBlank { null },
                         audioDurationMs = mo.optLong("audioDurationMs", 0),
                         hiddenTranscript = mo.optString("hiddenTranscript").ifBlank { null },
+                        reaction = mo.optString("reaction"),
+                        actions = run {
+                            val aa = mo.optJSONArray("actions") ?: JSONArray()
+                            (0 until aa.length()).map { aa.optString(it) }
+                                .filter { it.isNotBlank() }
+                        },
                         highlights = run {
                             val hs = mutableListOf<TextHighlight>()
                             val hArr = mo.optJSONArray("highlights") ?: JSONArray()

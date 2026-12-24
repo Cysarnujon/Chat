@@ -97,6 +97,14 @@ object PhoneControl {
     @Volatile
     var onUnderstandingChange: ((String) -> Unit)? = null
 
+    /** Ação executada (v3.6): entra expansível na conversa. */
+    @Volatile
+    var onActionLog: ((String) -> Unit)? = null
+
+    /** Confirmação sensível pendente (v3.6): botões Sim/Não. */
+    @Volatile
+    var onConfirmationNeeded: ((String) -> Unit)? = null
+
     @Volatile
     var understandingLine: String = ""
         private set
@@ -1811,6 +1819,23 @@ object PhoneControl {
                             .trimEnd('.', '…')
                 }
             )
+        }
+        // Ações na conversa (v3.6): registro curto e seguro do
+        // passo, sem chave/senha/código (padrões removidos).
+        if (name != "ver_tela" && name != "esperar") {
+            val raw = describeAction(name, args)
+                .replace(Regex("(?i)(senha|password|token|api[_ -]?key|código|codigo|pin|cvv)\\s*[:=]?\\s*\\S+"), "$1 •••")
+                .take(160)
+            val entry = when {
+                outcome.optBoolean("precisa_confirmacao", false) ->
+                    "Esperando confirmação: $raw"
+                outcome.optBoolean("ok", false) -> "Feito: $raw"
+                else -> "Não consegui: $raw"
+            }
+            try { onActionLog?.invoke(entry) } catch (_: Exception) {}
+            if (outcome.optBoolean("precisa_confirmacao", false)) {
+                try { onConfirmationNeeded?.invoke(raw) } catch (_: Exception) {}
+            }
         }
         // Registro de falhas (v3.0): sucesso de ação limpa as
         // falhas intermediárias; falha de verdade fica pendente

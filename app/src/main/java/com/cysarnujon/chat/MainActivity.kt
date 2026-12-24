@@ -106,6 +106,8 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.HistoryToggleOff
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
@@ -657,6 +659,14 @@ fun ChatApp() {
     var callMode by remember {
         mutableStateOf(CallModes.Mode.NENHUM)
     }
+    // Uma coisa só (v3.6): ações da chamada aguardando a
+    // resposta dela para entrar expansíveis na conversa,
+    // escolha pendente (botões Sim/Não) e retomada.
+    val pendingCallActions = remember { mutableStateListOf<String>() }
+    var pendingChoiceLabel by remember { mutableStateOf("") }
+    var resumeNote by remember { mutableStateOf("") }
+    var lastLiveUserSaved by remember { mutableStateOf("") }
+    var callStartedAt by remember { mutableStateOf(0L) }
     // E-mail para o Trevor aguardando o sim dele (v2.8).
     var pendingTrevorEmail by remember {
         mutableStateOf<Pair<String, String>?>(null)
@@ -687,6 +697,28 @@ fun ChatApp() {
     LaunchedEffect(Unit) {
         PhoneControl.onUnderstandingChange = { line ->
             scope.launch { understandingLine = line }
+        }
+        PhoneControl.onActionLog = { entry ->
+            scope.launch {
+                if (entry !in pendingCallActions) {
+                    pendingCallActions.add(entry)
+                }
+                // Ela te chama (v3.6): erro em segundo plano
+                // avisa sem ele precisar perguntar; modo
+                // quieta/vídeo/espera = aviso silencioso.
+                if (entry.startsWith("Não consegui") &&
+                    appInBackground
+                ) {
+                    notifyCallEvent(
+                        context, "Não consegui",
+                        entry.removePrefix("Não consegui: "),
+                        silent = CallModes.voiceSilenced
+                    )
+                }
+            }
+        }
+        PhoneControl.onConfirmationNeeded = { label ->
+            scope.launch { pendingChoiceLabel = label }
         }
         PhoneControl.onStateChange = { active, action ->
             scope.launch {
@@ -926,7 +958,24 @@ fun ChatApp() {
         if (prefs.biometricLock) locked = true
         conversations.clear()
         conversations.addAll(conversationsFromJson(prefs.conversationsJson))
-        activeConversationId = conversations.firstOrNull()?.id
+        val resumePrefs = context.getSharedPreferences(
+            "retomada", Context.MODE_PRIVATE
+        )
+        val resumeConvId = resumePrefs.getString("convId", "") ?: ""
+        activeConversationId = conversations
+            .firstOrNull { it.id == resumeConvId }?.id
+            ?: conversations.firstOrNull()?.id
+        // Continuar de onde parou (v3.6): conversa e estado
+        // voltam; chamada com processo morto não sobrevive —
+        // diz honestamente em vez de fingir que continua.
+        if (resumePrefs.getLong("callStartedAt", 0L) > 0L) {
+            resumeNote = "A conversa voltou de onde parou. " +
+                "A chamada anterior não sobreviveu ao " +
+                "fechamento do aplicativo; toque no telefone " +
+                "para ligar de novo."
+            resumePrefs.edit().remove("callStartedAt")
+                .remove("status").apply()
+        }
         loaded = true
         refreshNoteAgents()
         refreshNoteSkills()
@@ -2023,7 +2072,22 @@ fun ChatApp() {
                     "Me diga como quer continuar."
                 FailureLog.record(context, spoken, finalSpeech)
             }
-            conv.messages.add(ChatMessage(role = "assistant", text = finalSpeech))
+            conv.messages.add(
+                ChatMessage(
+                    role = "assistant", text = finalSpeech,
+                    actions = pendingCallActions.toList()
+                )
+            )
+            val hadActions = pendingCallActions.isNotEmpty()
+            pendingCallActions.clear()
+            pendingChoiceLabel = ""
+            if (hadActions && appInBackground) {
+                notifyCallEvent(
+                    context, "Terminei",
+                    finalSpeech.ifBlank { "A tarefa da chamada terminou." },
+                    silent = CallModes.voiceSilenced
+                )
+            }
             conv.updatedAt = System.currentTimeMillis()
             messagesVersion++
             persistConversations()
@@ -3302,6 +3366,42 @@ fun ChatApp() {
     }
     DisposableEffect(Unit) { onDispose { callRecognizer.stop() } }
 
+    /**
+     * Botões de escolha (v3.6): tocar Sim/Não vale igual a
+     * falar; a trava sensível continua conferida pelo app,
+     * uma vez só, sem loop.
+     */
+    fun answerChoice(yes: Boolean) {
+        val label = pendingChoiceLabel
+        pendingChoiceLabel = ""
+        if (pendingTrevorEmail != null) {
+            handleModeCommand(
+                if (yes) "sim" else "não", live = callUsesLive
+            )
+            return
+        }
+        if (callUsesLive) {
+            if (yes) {
+                PhoneControl.noteUserSpeech("sim")
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: ele confirmou " +
+                        "tocando em Sim" +
+                        (if (label.isNotBlank()) " ($label)" else "") +
+                        ". Execute a ação perguntada uma vez, " +
+                        "com confirmado=true, e confirme curto.]"
+                )
+            } else {
+                liveCall?.sendTextContext(
+                    "[Mensagem do aplicativo: ele recusou " +
+                        "tocando em Não. Não execute a ação " +
+                        "perguntada; confirme curto que não fez.]"
+                )
+            }
+            return
+        }
+        handleCommonCallSpeech(if (yes) "sim" else "não")
+    }
+
     fun startCall() {
         // v2.6: chamada nova só nasce depois de matar qualquer
         // sessão anterior (inclusive órfã de tela recriada).
@@ -3312,7 +3412,19 @@ fun ChatApp() {
         speakGeneration++
         val gen = ++callGeneration
         callActive = true
-        callScreenVisible = true
+        // Uma coisa só (v3.6): a chamada vive na conversa;
+        // nada de tela separada como experiência principal.
+        callScreenVisible = false
+        callStartedAt = System.currentTimeMillis()
+        pendingCallActions.clear()
+        pendingChoiceLabel = ""
+        lastLiveUserSaved = ""
+        context.getSharedPreferences("retomada", Context.MODE_PRIVATE)
+            .edit()
+            .putString("convId", activeConversationId ?: "")
+            .putLong("callStartedAt", callStartedAt)
+            .putString("status", "Chamada em andamento")
+            .apply()
         CallState.active = true
         callTranscript = ""
         liveError = null
@@ -3371,6 +3483,12 @@ fun ChatApp() {
                         callListening = false
                         callStatus = "Não consegui conectar na voz ao vivo."
                         liveError = msg
+                        if (appInBackground) {
+                            notifyCallEvent(
+                                context, "A chamada deu erro", msg,
+                                silent = CallModes.voiceSilenced
+                            )
+                        }
                         FailureLog.record(
                             context,
                             lastCallSpeech.ifBlank {
@@ -3507,6 +3625,24 @@ fun ChatApp() {
                                 return@launch
                             }
                             handledLiveCommand = text
+                            if (text.isNotBlank() &&
+                                text != lastLiveUserSaved
+                            ) {
+                                lastLiveUserSaved = text
+                                val conv = ensureConversation()
+                                if (conv.messages.lastOrNull()?.let {
+                                        it.role == "user" && it.text == text
+                                    } != true
+                                ) {
+                                    conv.messages.add(
+                                        ChatMessage(role = "user", text = text)
+                                    )
+                                    conv.updatedAt =
+                                        System.currentTimeMillis()
+                                    messagesVersion++
+                                    persistConversations()
+                                }
+                            }
                             if (handleModeCommand(
                                     text, live = true
                                 )
@@ -3550,6 +3686,35 @@ fun ChatApp() {
                         liveCommandJob?.cancel()
                         liveCommandJob = null
                         if (callActive && gen == callGeneration && modelText.isNotBlank()) {
+                            val conv = ensureConversation()
+                            if (conv.messages.lastOrNull()?.let {
+                                    it.role == "assistant" &&
+                                        it.text == modelText.trim()
+                                } != true
+                            ) {
+                                conv.messages.add(
+                                    ChatMessage(
+                                        role = "assistant",
+                                        text = modelText.trim(),
+                                        actions = pendingCallActions.toList()
+                                    )
+                                )
+                                conv.updatedAt =
+                                    System.currentTimeMillis()
+                                messagesVersion++
+                                persistConversations()
+                            }
+                            if (pendingCallActions.isNotEmpty() &&
+                                appInBackground
+                            ) {
+                                notifyCallEvent(
+                                    context, "Terminei",
+                                    modelText.trim().take(140),
+                                    silent = CallModes.voiceSilenced
+                                )
+                            }
+                            pendingCallActions.clear()
+                            pendingChoiceLabel = ""
                             addCitedCallLinks(modelText)
                         }
                         if (callActive && gen == callGeneration) PhoneControl.finishTask()
@@ -3634,6 +3799,9 @@ fun ChatApp() {
         VoiceSessions.stopAll(context)
         callStatus = ""
         callTranscript = ""
+        pendingChoiceLabel = ""
+        context.getSharedPreferences("retomada", Context.MODE_PRIVATE)
+            .edit().remove("callStartedAt").remove("status").apply()
         CallForegroundService.stop(context)
     }
 
@@ -3932,7 +4100,7 @@ fun ChatApp() {
     LaunchedEffect(PendingIntents.showCall) {
         if (PendingIntents.showCall) {
             PendingIntents.showCall = false
-            if (callActive) callScreenVisible = true
+            if (callActive) callScreenVisible = true // detalhes na conversa
         }
     }
     LaunchedEffect(PendingIntents.endCall) {
@@ -4423,6 +4591,13 @@ fun ChatApp() {
         }
     }
 
+    SideEffect {
+        if (loaded) {
+            context.getSharedPreferences("retomada", Context.MODE_PRIVATE)
+                .edit().putString("convId", activeConversationId ?: "")
+                .apply()
+        }
+    }
     val fontFamily = rememberFontFamily(fontId)
 
     ChatTheme(themeName = themeName, fontFamily = fontFamily, accentHex = accentColor) {
@@ -4596,14 +4771,14 @@ fun ChatApp() {
                         }
                         IconButton(onClick = {
                             if (callActive) {
-                                callScreenVisible = true
+                                callScreenVisible = !callScreenVisible
                             } else {
                                 withMicPermission { startCall() }
                             }
                         }) {
                             Icon(
                                 Icons.Filled.Phone,
-                                contentDescription = if (callActive) "Voltar para a chamada" else "Chamada de voz",
+                                contentDescription = if (callActive) "Detalhes da chamada na conversa" else "Chamada de voz",
                                 modifier = Modifier.size(28.dp)
                             )
                         }
@@ -4671,6 +4846,15 @@ fun ChatApp() {
                             aiAvatarUri = aiAvatarUri,
                             messageSpacing = messageSpacing,
                             onSpeakMessage = { msg -> toggleSpeak(msg) },
+                            onReactionChange = { msg, reaction ->
+                                val conv = activeConversation()
+                                val idx = conv?.messages?.indexOfFirst { it.id == msg.id } ?: -1
+                                if (conv != null && idx >= 0) {
+                                    conv.messages[idx] = conv.messages[idx].copy(reaction = reaction)
+                                    messagesVersion++
+                                    persistConversations()
+                                }
+                            },
                             speakingMsgId = speakingMsgId,
                             onHighlightsChange = { msg, highlights ->
                                 val conv = activeConversation()
@@ -4782,6 +4966,177 @@ fun ChatApp() {
                         }
                     }
 
+                    if (resumeNote.isNotBlank()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                        ) {
+                            Text(
+                                resumeNote,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { resumeNote = "" }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Fechar aviso")
+                            }
+                        }
+                    }
+
+                    // Uma coisa só (v3.6): chamada dentro da
+                    // conversa — status, Agora:, modo, erro,
+                    // links/player, modelo e desligar aqui,
+                    // composer utilizável logo abaixo.
+                    if (callActive) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(16.dp))
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier.size(10.dp).clip(CircleShape)
+                                        .background(
+                                            when {
+                                                controllingPhone -> Color(0xFFFB923C)
+                                                callListening -> Color(0xFF4ADE80)
+                                                else -> MaterialTheme.colorScheme.outline
+                                            }
+                                        )
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        if (callUsesLive) "Gemini ao vivo" else provider.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        listOf(
+                                            understandingLine,
+                                            callStatus,
+                                            if (callMode != CallModes.Mode.NENHUM)
+                                                "${callMode.label} — fale \"continuar\" para desativar" else "",
+                                            if (controllingPhone)
+                                                controlAction.ifBlank { "Controlando o celular..." } else ""
+                                        ).firstOrNull { it.isNotBlank() }
+                                            ?: "Chamada em andamento",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1, overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                if (callUsesLive) {
+                                    var modelMenuOpen by remember { mutableStateOf(false) }
+                                    Box {
+                                        Text(
+                                            liveModel,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                                            maxLines = 1,
+                                            modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable { modelMenuOpen = true }
+                                                .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        )
+                                        DropdownMenu(
+                                            expanded = modelMenuOpen,
+                                            onDismissRequest = { modelMenuOpen = false }
+                                        ) {
+                                            GEMINI_LIVE_MODELS.forEach { model ->
+                                                DropdownMenuItem(
+                                                    text = { Text(model) },
+                                                    onClick = {
+                                                        modelMenuOpen = false
+                                                        if (model != liveModel) {
+                                                            liveModel = model
+                                                            scope.launch { store.setLiveModel(model) }
+                                                            liveCall?.stop(); liveCall = null
+                                                            liveError = null
+                                                            callActive = false
+                                                            startCall()
+                                                        }
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                }
+                                Surface(
+                                    shape = CircleShape,
+                                    color = Color(0xFFE03131),
+                                    contentColor = Color.White,
+                                    modifier = Modifier.size(40.dp).clickable { endCall() }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Filled.CallEnd, contentDescription = "Encerrar chamada", modifier = Modifier.size(24.dp))
+                                    }
+                                }
+                            }
+                            if (callScreenVisible && callTranscript.isNotBlank()) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(callTranscript, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                            liveError?.let { err ->
+                                Spacer(Modifier.height(6.dp))
+                                Text(err, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Button(onClick = {
+                                        liveCall?.stop(); liveCall = null
+                                        liveError = null; callActive = false; startCall()
+                                    }) { Text("Tentar de novo") }
+                                    OutlinedButton(onClick = {
+                                        liveCall?.stop(); liveCall = null
+                                        liveError = null; callUsesLive = false
+                                        callStatus = "Ouvindo... pode falar"
+                                        startListeningInCall(force = true)
+                                    }) { Text("Usar chamada comum") }
+                                }
+                            }
+                            if (callScreenVisible) {
+                                callLinkItems.forEach { (title, url) ->
+                                    val videos = extractYouTubeVideos(url)
+                                    if (title.isNotBlank() && videos.isEmpty()) {
+                                        Text(title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    }
+                                    if (videos.isNotEmpty()) {
+                                        videos.forEach { YouTubeEmbed(it, Modifier.fillMaxWidth()) }
+                                    } else {
+                                        LinkPreviewCard(url, Modifier.fillMaxWidth())
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Botões de escolha (v3.6)
+                    if (callActive && (pendingChoiceLabel.isNotBlank() ||
+                            pendingCommonControl != null ||
+                            pendingTrevorEmail != null)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                pendingChoiceLabel.ifBlank { "Você confirma?" },
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = { answerChoice(true) }) { Text("Sim") }
+                            OutlinedButton(onClick = { answerChoice(false) }) { Text("Não") }
+                        }
+                    }
+
                     // Caixa de digitar
                     Composer(
                         input = input,
@@ -4834,7 +5189,29 @@ fun ChatApp() {
                             input = ""
                             pendingAttachments.clear()
                             pendingQuote = null
-                            sendMessage(text, atts, quote = quote)
+                            if (callActive && atts.isEmpty() &&
+                                text.isNotBlank()
+                            ) {
+                                // Falar e escrever juntos (v3.6):
+                                // digitado entra na mesma
+                                // conversa/chamada, sem tela nova.
+                                if (callUsesLive) {
+                                    val conv = ensureConversation()
+                                    conv.messages.add(
+                                        ChatMessage(role = "user", text = text.trim())
+                                    )
+                                    conv.updatedAt = System.currentTimeMillis()
+                                    messagesVersion++
+                                    persistConversations()
+                                    lastLiveUserSaved = text.trim()
+                                    PhoneControl.noteRequest(text)
+                                    liveCall?.sendTextContext(text.trim())
+                                } else {
+                                    handleCommonCallSpeech(text.trim())
+                                }
+                            } else {
+                                sendMessage(text, atts, quote = quote)
+                            }
                             }
                         },
                         onStop = { stopSending() },
@@ -5383,7 +5760,7 @@ fun ChatApp() {
             }
         }
 
-        if (callActive && callScreenVisible) {
+        if (callActive && CallState.inPip) {
             CallOverlay(
                 inPip = CallState.inPip,
                 providerName = if (callUsesLive) "Gemini ao vivo" else provider.name,
@@ -5496,6 +5873,7 @@ private fun MessageList(
     onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
     onDeleteMessage: ((ChatMessage) -> Unit)? = null,
     onSpeakMessage: ((ChatMessage) -> Unit)? = null,
+    onReactionChange: ((ChatMessage, String) -> Unit)? = null,
     speakingMsgId: String? = null,
     bubbleStyle: String = "arredondado",
     showAvatars: Boolean = false,
@@ -5529,7 +5907,8 @@ private fun MessageList(
                 onSaveToFolder = onSaveToFolder, onHighlightsChange = onHighlightsChange,
                 fontScale = fontScale, onEditMessage = onEditMessage,
                 onRegenerateMessage = onRegenerateMessage, onDeleteMessage = onDeleteMessage,
-                onSpeakMessage = onSpeakMessage, speaking = speakingMsgId == msg.id,
+                onSpeakMessage = onSpeakMessage, onReactionChange = onReactionChange,
+                speaking = speakingMsgId == msg.id,
                 bubbleStyle = bubbleStyle, showAvatars = showAvatars,
                 userAvatarUri = userAvatarUri, aiAvatarUri = aiAvatarUri
             )
@@ -5670,6 +6049,7 @@ private fun MessageBubble(
     onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
     onDeleteMessage: ((ChatMessage) -> Unit)? = null,
     onSpeakMessage: ((ChatMessage) -> Unit)? = null,
+    onReactionChange: ((ChatMessage, String) -> Unit)? = null,
     speaking: Boolean = false,
     bubbleStyle: String = "arredondado",
     showAvatars: Boolean = false,
@@ -5902,6 +6282,51 @@ private fun MessageBubble(
                             color = LocalContentColor.current.copy(alpha = 0.65f)
                         )
                     }
+                    // Ações na conversa (v3.6): recolhidas,
+                    // abre para ver o que ela fez.
+                    if (msg.actions.isNotEmpty()) {
+                        var actionsOpen by remember(msg.id) { mutableStateOf(false) }
+                        Spacer(Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.align(Alignment.Start)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable { actionsOpen = !actionsOpen }
+                                .padding(vertical = 3.dp, horizontal = 2.dp)
+                        ) {
+                            Text(
+                                if (msg.actions.size == 1) "Executou 1 ação"
+                                else "Executou ${msg.actions.size} ações",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                color = LocalContentColor.current.copy(alpha = 0.75f)
+                            )
+                            Icon(
+                                if (actionsOpen) Icons.Filled.KeyboardArrowUp
+                                else Icons.Filled.KeyboardArrowDown,
+                                contentDescription = if (actionsOpen) "Recolher ações" else "Ver ações",
+                                modifier = Modifier.size(17.dp),
+                                tint = LocalContentColor.current.copy(alpha = 0.75f)
+                            )
+                        }
+                        if (actionsOpen) {
+                            msg.actions.forEach { action ->
+                                Text(
+                                    "• $action",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = LocalContentColor.current.copy(alpha = 0.85f),
+                                    modifier = Modifier.align(Alignment.Start)
+                                        .padding(start = 8.dp, top = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (msg.reaction.isNotBlank()) {
+                        Text(
+                            msg.reaction,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                            modifier = Modifier.align(Alignment.Start).padding(top = 2.dp)
+                        )
+                    }
                 }
                 if (onQuoteMessage != null && !isError) {
                     var menuOpen by remember(msg.id) { mutableStateOf(false) }
@@ -5931,6 +6356,31 @@ private fun MessageBubble(
                                         )
                                     }
                                 )
+                                if (onReactionChange != null) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                if (msg.reaction.isBlank()) "Reagir com coração"
+                                                else "Tirar coração"
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                if (msg.reaction.isBlank())
+                                                    Icons.Filled.FavoriteBorder
+                                                else Icons.Filled.Favorite,
+                                                contentDescription = null
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onReactionChange(
+                                                msg,
+                                                if (msg.reaction.isBlank()) "❤️" else ""
+                                            )
+                                        }
+                                    )
+                                }
                                 if (canQuote) {
                                     DropdownMenuItem(
                                         text = { Text("Responder citando") },
@@ -10311,6 +10761,30 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Uma coisa só: conversa e chamada juntas (v3.6)",
+        "A chamada agora vive na própria conversa: o telefone " +
+            "continua onde estava, e ao ligar você continua vendo " +
+            "e usando a conversa — pode escrever no meio da " +
+            "chamada e falar no meio da conversa, sem trocar de " +
+            "tela. O que ela executa aparece na conversa como " +
+            "\"Executou N ações\", recolhido, abrindo para ver. " +
+            "Quando ela pergunta algo, aparecem botões Sim/Não " +
+            "além de responder falando; confirmação sensível " +
+            "continua conferida pelo aplicativo, uma vez só. " +
+            "A bolinha flutuante fica livre: arraste para " +
+            "qualquer lado, em qualquer tela, e ela lembra onde " +
+            "você deixou; tocar volta para a conversa e " +
+            "arrastar para baixo encerra. Dá para reagir com " +
+            "coração nas mensagens (três pontinhos). Se ela " +
+            "terminar algo ou der erro com o aplicativo em " +
+            "segundo plano, ela te avisa por notificação — " +
+            "silenciosa nos modos quieta/vídeo/espera. Fechar e " +
+            "reabrir volta para a mesma conversa; uma chamada " +
+            "que estava aberta não sobrevive ao fechamento do " +
+            "aplicativo, e o app diz isso em vez de fingir. " +
+            "Nada do que já existia foi removido."
+    )
     Aviso(
         "Suas chaves de API",
         "Suas chaves ficam criptografadas só neste aparelho. Elas nunca são " +

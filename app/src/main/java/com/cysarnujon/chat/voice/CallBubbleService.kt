@@ -145,8 +145,12 @@ class CallBubbleService : Service() {
             // Inteira e nítida dentro da tela (v2.8: antes ficava
             // cortada/apagada na borda na captura do usuário).
             alpha = 1f
-            x = resources.displayMetrics.widthPixels - size - dp(10)
-            y = dp(140)
+            // Posição lembrada (v3.6): ela fica onde ele deixar.
+            val prefs = getSharedPreferences("bolinha", MODE_PRIVATE)
+            x = prefs.getInt("x", resources.displayMetrics.widthPixels - size - dp(10))
+                .coerceIn(dp(4), resources.displayMetrics.widthPixels - size - dp(4))
+            y = prefs.getInt("y", dp(140))
+                .coerceIn(dp(24), resources.displayMetrics.heightPixels - size - dp(24))
         }
         params = layoutParams
         root.setOnTouchListener(BubbleTouchListener())
@@ -352,19 +356,21 @@ class CallBubbleService : Service() {
                         // novo volta; o X some sozinho.
                         return true
                     }
-                    // Gruda no canto mais perto.
+                    // Livre (v3.6, pedido dele): fica exatamente
+                    // onde ele soltar, em qualquer lado/tela, sem
+                    // grudar no canto; só nunca cortada na borda.
                     val size = dp(BUBBLE_DP)
-                    layoutParams.x = if (layoutParams.x + size / 2 <
-                        screenW / 2
-                    ) {
-                        dp(10)
-                    } else {
-                        screenW - size - dp(10)
-                    }
-                    layoutParams.y = layoutParams.y.coerceIn(
-                        dp(48),
-                        screenH - size - dp(80)
+                    layoutParams.x = layoutParams.x.coerceIn(
+                        dp(4), screenW - size - dp(4)
                     )
+                    layoutParams.y = layoutParams.y.coerceIn(
+                        dp(24), screenH - size - dp(24)
+                    )
+                    getSharedPreferences("bolinha", MODE_PRIVATE)
+                        .edit()
+                        .putInt("x", layoutParams.x)
+                        .putInt("y", layoutParams.y)
+                        .apply()
                     try {
                         wm.updateViewLayout(view, layoutParams)
                     } catch (_: Exception) {

@@ -14421,7 +14421,7 @@ private fun TvSection() {
             }
         },
         enabled = !busy,
-        modifier = Modifier.fillMaxWidth().height(48.dp)
+        modifier = Modifier.fillMaxWidth().height(40.dp)
     ) {
         Text("Procurar TV na rede")
     }
@@ -14435,7 +14435,7 @@ private fun TvSection() {
                     "(${tv.host}). Toque em Parear."
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(46.dp)
+            modifier = Modifier.fillMaxWidth().height(40.dp)
         ) {
             Text("${tv.name} · ${tv.host}")
         }
@@ -14451,7 +14451,7 @@ private fun TvSection() {
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(13.dp)
     )
-    Spacer(Modifier.height(12.dp))
+    Spacer(Modifier.height(8.dp))
     Button(
         onClick = {
             busy = true
@@ -14472,7 +14472,7 @@ private fun TvSection() {
             }
         },
         enabled = !busy && host.isNotBlank(),
-        modifier = Modifier.fillMaxWidth().height(48.dp)
+        modifier = Modifier.fillMaxWidth().height(40.dp)
     ) {
         Text(if (paired) "Parear de novo" else "Parear")
     }
@@ -14514,7 +14514,7 @@ private fun TvSection() {
                 }
             },
             enabled = !busy && code.length == 6,
-            modifier = Modifier.fillMaxWidth().height(48.dp)
+            modifier = Modifier.fillMaxWidth().height(40.dp)
         ) {
             Text("Confirmar código")
         }
@@ -14543,7 +14543,7 @@ private fun TvSection() {
             }
         },
         enabled = !busy && host.isNotBlank(),
-        modifier = Modifier.fillMaxWidth().height(46.dp)
+        modifier = Modifier.fillMaxWidth().height(40.dp)
     ) {
         Text("Testar conexão")
     }
@@ -14557,7 +14557,7 @@ private fun TvSection() {
                 statusText = "Desconectada neste aparelho."
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(46.dp)
+            modifier = Modifier.fillMaxWidth().height(40.dp)
         ) {
             Text("Desconectar")
         }
@@ -14574,12 +14574,12 @@ private fun TvSection() {
                     "outra vez."
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(46.dp)
+            modifier = Modifier.fillMaxWidth().height(40.dp)
         ) {
             Text("Revogar pareamento")
         }
     }
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(10.dp))
     Text(
         "Como conectar, uma vez só:\\n" +
             "1. Ligue a TV Philips (sistema do Google) e " +
@@ -14841,6 +14841,21 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Pareamento da TV corrigido (v3.16.1)",
+        "No primeiro teste a TV foi achada na rede, " +
+            "mas o pareamento falhava com um erro " +
+            "técnico gigante na tela. A causa era a " +
+            "forma de assinar a conexão segura com a " +
+            "TV; agora a conexão usa o modo que a TV " +
+            "espera, o erro (se acontecer) é curto e " +
+            "em português, e os botões da página TV " +
+            "ficaram compactos. Para parear: TV ligada " +
+            "no mesmo Wi-Fi, Configurações, TV, " +
+            "Procurar TV na rede, escolha a sua, " +
+            "Parear e digite o código de 6 caracteres " +
+            "que a TV mostrar."
+    )
     Aviso(
         "TV, direcional, confirmação e voz normal (v3.16)",
         "Na tela do que ela está fazendo, a prévia do " +

@@ -261,7 +261,11 @@ object TvControl {
                     KeyProperties.DIGEST_SHA1
                 )
                 .setSignaturePaddings(
-                    KeyProperties.SIGNATURE_PADDING_RSA_PKCS1
+                    KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
+                    // TLS 1.3 assina com RSA-PSS; sem isto o
+                    // handshake morria com erro RSA interno
+                    // (teste real dele, 2026-12-25).
+                    KeyProperties.SIGNATURE_PADDING_RSA_PSS
                 )
                 .build()
         )
@@ -310,6 +314,13 @@ object TvControl {
     private fun connectTls(host: String, port: Int): SSLSocket {
         val socket = sslContext().socketFactory
             .createSocket() as SSLSocket
+        // O protocolo da TV é TLS 1.2 (como nas
+        // implementações conhecidas do Android TV Remote
+        // v2). Com TLS 1.3 o certificado cliente teria
+        // que assinar em RSA-PSS e a chave já criada no
+        // aparelho dele (só PKCS1) fazia o handshake
+        // falhar com "RSA routines internal error".
+        socket.enabledProtocols = arrayOf("TLSv1.2")
         socket.connect(InetSocketAddress(host, port), 8000)
         socket.soTimeout = 12000
         socket.startHandshake()
@@ -420,6 +431,7 @@ object TvControl {
     class PairingSession internal constructor(
         val host: String,
         internal val socket: SSLSocket,
+        internal val input: BufferedInputStream,
         internal val serverCert: X509Certificate?
     )
 
@@ -511,18 +523,18 @@ object TvControl {
             } catch (_: Exception) {
                 null
             }
-            pairingSession = PairingSession(host, socket, serverCert)
+            pairingSession = PairingSession(host, socket, input, serverCert)
             saveAddress(context, host)
             JSONObject().put("ok", true).put(
                 "mensagem",
                 "A TV deve estar mostrando um código de 6 " +
                     "caracteres. Digite ele aqui no aplicativo."
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             err(
                 "Não consegui falar com a TV em $host. " +
                     "Confira se ela está ligada e no mesmo " +
-                    "Wi-Fi. (${e.message ?: "erro de rede"})"
+                    "Wi-Fi, e toque em Parear de novo."
             )
         }
     }
@@ -583,9 +595,9 @@ object TvControl {
                 )
             }
             val output = session.socket.outputStream
-            val input = BufferedInputStream(
-                session.socket.inputStream
-            )
+            // Mesmo fluxo da abertura: criar outro
+            // BufferedInputStream perderia bytes já lidos.
+            val input = session.input
             val message = intField(1, 2) + intField(2, 200) +
                 bytesField(40, bytesField(1, digest))
             output.write(frame(message))
@@ -623,11 +635,11 @@ object TvControl {
                 "TV pareada. Agora ela pode controlar a TV " +
                     "quando você pedir."
             )
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             cancelPairing()
             err(
-                "O pareamento falhou (${e.message ?: "erro"}). " +
-                    "Tente de novo com a TV ligada."
+                "O pareamento falhou. Toque em Parear e " +
+                    "tente de novo com a TV ligada."
             )
         }
     }
@@ -709,7 +721,7 @@ object TvControl {
                                         stringField(
                                             5, "com.cysarnujon.chat"
                                         ) +
-                                        stringField(6, "3.16")
+                                        stringField(6, "3.16.1")
                                 sendRemote(
                                     socket,
                                     bytesField(

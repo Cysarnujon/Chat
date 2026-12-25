@@ -107,6 +107,9 @@ object PhoneControl {
     @Volatile
     var onConfirmationNeeded: ((String) -> Unit)? = null
 
+    /** Ela desligar a própria chamada (v3.16). */
+    var onEndCallRequested: (() -> Unit)? = null
+
     @Volatile
     var understandingLine: String = ""
         private set
@@ -785,7 +788,15 @@ object PhoneControl {
                 "\\b(troca|muda) (o |a )?(modelo|agente|provedor)\\b|" +
                 // v3.8: cursor e notebook.
                 "\\b(cursor|notebook|computador)\\b|" +
-                "\\b(instala|instalar|desinstala)\\b.*\\b(notebook|computador|programa)\\b"
+                "\\b(instala|instalar|desinstala)\\b.*\\b(notebook|computador|programa)\\b|" +
+                // v3.16: TV Philips/Google TV (verbo + TV;
+                // só mencionar TV no papo não executa).
+                "\\b(liga|ligar|desliga|desligar|aumenta|aumentar|" +
+                "diminui|diminuir|abaixa|abaixar|sobe|subir|abre|" +
+                "abrir|troca|trocar|muda|mudar|coloca|colocar|" +
+                "pausa|pausar|aperta|apertar)\\b.*\\b(tv|televisao)\\b|" +
+                "\\b(tv|televisao)\\b.*\\b(volume|hdmi|entrada|canal)\\b|" +
+                "\\b(volume|hdmi) (da|na|do) (tv|televisao)\\b"
         ).containsMatchIn(text)
     }
 
@@ -1509,6 +1520,103 @@ object PhoneControl {
                     "notebook_tela",
                     "Captura a tela do notebook dele e coloca " +
                         "a imagem na conversa para ele ver.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "tv_status",
+                    "Vê se a TV Philips/Google TV dele está " +
+                        "conectada na rede local e se está " +
+                        "ligada. Se não estiver conectada, diga " +
+                        "curto para parear em Configurações, " +
+                        "TV, com a TV ligada no mesmo Wi-Fi.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "tv_tecla",
+                    "Aperta uma tecla na TV dele: cima, " +
+                        "baixo, esquerda, direita, ok, voltar, " +
+                        "home, menu, play_pause, mudo, canal_mais, " +
+                        "canal_menos. Use em sequência para " +
+                        "navegar nos aplicativos da TV.",
+                    JSONObject().put(
+                        "tecla", strProp("Tecla, ex.: ok")
+                    ),
+                    listOf("tecla")
+                )
+            )
+            .put(
+                tool(
+                    "tv_volume",
+                    "Volume da TV: subir, descer, mudo ou " +
+                        "definir o nível de 0 a 100. passos " +
+                        "repete subir/descer.",
+                    JSONObject()
+                        .put(
+                            "acao",
+                            strProp("subir/descer/mudo/definir")
+                        )
+                        .put("nivel", numProp("Nível 0 a 100"))
+                        .put(
+                            "passos",
+                            numProp("Repetições de subir/descer")
+                        ),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
+                    "tv_ligar_desligar",
+                    "Liga ou desliga a TV dele. acao: ligar, " +
+                        "desligar ou alternar. Se a TV estiver " +
+                        "em descanso profundo e não responder " +
+                        "na rede, diga isso sem fingir que ligou.",
+                    JSONObject().put(
+                        "acao", strProp("ligar/desligar/alternar")
+                    ),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
+                    "tv_abrir_aplicativo",
+                    "Abre um aplicativo na TV dele, ex.: " +
+                        "YouTube, Netflix, Prime Video, " +
+                        "Globoplay, Spotify.",
+                    JSONObject().put(
+                        "aplicativo",
+                        strProp("Nome do aplicativo")
+                    ),
+                    listOf("aplicativo")
+                )
+            )
+            .put(
+                tool(
+                    "tv_entrada",
+                    "Troca a entrada da TV: hdmi1, hdmi2, " +
+                        "hdmi3, hdmi4 ou entradas (abre a " +
+                        "lista de entradas). Nem todo modelo " +
+                        "aceita direto; se não aceitar, a lista " +
+                        "abre e você navega com tv_tecla.",
+                    JSONObject().put(
+                        "entrada", strProp("hdmi1/hdmi2/entradas")
+                    ),
+                    listOf("entrada")
+                )
+            )
+            .put(
+                tool(
+                    "encerrar_chamada",
+                    "Encerra esta chamada. Use quando ele " +
+                        "pedir para desligar/encerrar, ou " +
+                        "quando ele se despedir e o assunto " +
+                        "tiver acabado. Não desligue no meio " +
+                        "de uma tarefa sem ele pedir. Diga " +
+                        "uma despedida curta antes, se fizer " +
+                        "sentido.",
                     JSONObject()
                 )
             )
@@ -2783,7 +2891,7 @@ object PhoneControl {
                 "pinca" -> pinch(args)
                 "texto_campo" -> fieldTextAction(args.optString("acao"))
                 "trocar_aplicativo" -> switchApp()
-                "fechar_aplicativo" -> closeApp(args)
+                "fechar_aplicativo" -> closeApp(context, args)
                 "limpar_notificacoes" -> clearNotifications(args)
                 "captura_tela" -> takeScreenshot(context)
                 "bloquear_tela" -> lockScreen()
@@ -5006,8 +5114,9 @@ object PhoneControl {
         )
     }
 
-    private fun closeApp(args: JSONObject): JSONObject {
-        val svc = service() ?: return notEnabledResult()
+    private fun closeApp(
+        context: Context, args: JSONObject
+    ): JSONObject {
         val name = args.optString("nome").trim()
         sensitiveGate(
             key = "fechar_aplicativo:$name",
@@ -5015,23 +5124,136 @@ object PhoneControl {
                 if (name.isNotBlank()) " $name" else "",
             confirmedArg = args.optBoolean("confirmado", false)
         )?.let { return it }
+        // v3.16 — pedido dele: fechar direto em segundo
+        // plano, sem abrir a tela do aplicativo para
+        // fechar (antes abria os recentes e arrastava).
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = try {
+            pm.queryIntentActivities(launcher, 0)
+        } catch (_: Exception) {
+            emptyList()
+        }
+        val target = normalize(name)
+        val match = if (name.isBlank()) null else {
+            apps.firstOrNull {
+                normalize(it.loadLabel(pm).toString()) == target
+            } ?: apps.firstOrNull {
+                normalize(it.loadLabel(pm).toString())
+                    .contains(target) ||
+                    target.contains(
+                        normalize(it.loadLabel(pm).toString())
+                    )
+            }
+        }
+        if (name.isNotBlank() && match == null) {
+            return result(
+                false,
+                "Não achei aplicativo chamado \"$name\" " +
+                    "neste celular para fechar. Pergunte o " +
+                    "nome certo, sem inventar.",
+                screenSummary()
+            )
+        }
+        val pkg = match?.activityInfo?.packageName
+        val label = match?.loadLabel(pm)?.toString()
+            ?: name.ifBlank { "o aplicativo" }
+        if (pkg == context.packageName) {
+            return result(
+                false,
+                "Esse é o próprio Chat; não vou fechar ele " +
+                    "no meio da chamada.",
+                screenSummary()
+            )
+        }
+        val svc = service()
+        // Se ele estiver na frente, sai dele primeiro (Home)
+        // sem abrir a tela dele para fechar.
+        val foreground = try {
+            svc?.rootInActiveWindow?.packageName?.toString()
+        } catch (_: Exception) {
+            null
+        }
+        if (pkg != null && foreground == pkg && svc != null) {
+            try {
+                svc.performGlobalAction(
+                    AccessibilityService.GLOBAL_ACTION_HOME
+                )
+            } catch (_: Exception) {
+            }
+            Thread.sleep(700)
+        }
+        var killed = false
+        if (pkg != null) {
+            try {
+                val am = context.getSystemService(
+                    android.app.ActivityManager::class.java
+                )
+                am?.killBackgroundProcesses(pkg)
+                Thread.sleep(500)
+                val running = am?.runningAppProcesses
+                    ?.any {
+                        it.processName == pkg ||
+                            it.pkgList?.contains(pkg) == true
+                    } ?: false
+                killed = !running
+            } catch (_: Exception) {
+            }
+        }
+        if (killed) {
+            return result(
+                true,
+                "Fechei o $label em segundo plano, sem " +
+                    "abrir a tela dele.",
+                screenSummary()
+            )
+        }
+        // Limite honesto do Android: aplicativo comum não
+        // força parada de outro. Melhor rota restante sem
+        // abrir o aplicativo alvo: recentes + arrastar o
+        // cartão (tira dos recentes/encerra a tarefa).
+        if (svc == null) {
+            return result(
+                false,
+                "Não consegui fechar o $label em segundo " +
+                    "plano e o controle do celular não está " +
+                    "ligado para usar os recentes.",
+                screenSummary()
+            )
+        }
         try {
-            svc.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)
+            svc.performGlobalAction(
+                AccessibilityService.GLOBAL_ACTION_RECENTS
+            )
         } catch (_: Exception) {
         }
         Thread.sleep(1100)
         val (width, height) = screenSize()
-        val card = if (name.isNotBlank()) findNode(name) else null
+        val card = if (name.isNotBlank()) {
+            findNode(label) ?: findNode(name)
+        } else {
+            null
+        }
         if (name.isNotBlank() && card == null) {
+            try {
+                svc.performGlobalAction(
+                    AccessibilityService.GLOBAL_ACTION_BACK
+                )
+            } catch (_: Exception) {
+            }
             return result(
                 false,
-                "Abri os recentes, mas não achei o cartão do \"$name\". " +
-                    "Veja os itens e diga o que apareceu.",
+                "O Android não deixou encerrar o $label em " +
+                    "segundo plano e ele não estava nos " +
+                    "recentes (pode já estar fechado).",
                 screenSummary()
             )
         }
-        val cx = card?.bounds?.centerX()?.toFloat() ?: width / 2f
-        val cy = card?.bounds?.centerY()?.toFloat() ?: height / 2f
+        val cx = card?.bounds?.centerX()?.toFloat()
+            ?: width / 2f
+        val cy = card?.bounds?.centerY()?.toFloat()
+            ?: height / 2f
         val path = Path().apply {
             moveTo(cx, cy)
             lineTo(cx, height * 0.08f)
@@ -5041,12 +5263,11 @@ object PhoneControl {
         return result(
             ok,
             if (ok) {
-                "Fechei o aplicativo" +
-                    (if (name.isNotBlank()) " $name" else "") +
-                    " pelos recentes (sem forçar parada)."
+                "Tirei o $label dos recentes. O Android " +
+                    "não deixa um aplicativo forçar a parada " +
+                    "de outro, então não foi força parada."
             } else {
-                "Não consegui fechar pelos recentes. O usuário pode " +
-                    "arrastar o cartão para cima ele mesmo."
+                "Não consegui fechar o $label."
             },
             screenSummary()
         )

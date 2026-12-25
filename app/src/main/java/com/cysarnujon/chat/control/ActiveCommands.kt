@@ -162,6 +162,27 @@ object CommandToggles {
             permission = "sobreposicao"
         ),
         Toggle(
+            "direcional_flutuante", "Direcional flutuante",
+            "Bolinha tipo direcional de jogo na chamada " +
+                "para você mover a mãozinha dela e tocar " +
+                "onde ela está",
+            "Capacidades", permission = "sobreposicao"
+        ),
+        Toggle(
+            "confirmar_pesquisa", "Confirmar antes de pesquisar",
+            "Pedir Sim/Não na tela antes de qualquer " +
+                "pesquisa na internet (a regra escrita no " +
+                "Cérebro também vale)",
+            "Capacidades", defaultOn = false
+        ),
+        Toggle(
+            "tv", "TV",
+            "Ela controla sua TV Philips/Google TV na " +
+                "rede local (ligar, volume, setinhas, " +
+                "aplicativos)",
+            "Capacidades"
+        ),
+        Toggle(
             "notebook", "Notebook",
             "Ela mexe no seu notebook conectado " +
                 "(terminal, arquivos, mouse e tela)",
@@ -238,6 +259,9 @@ object CommandToggles {
         "notebook_listar", "notebook_ler",
         "notebook_escrever", "notebook_mouse",
         "notebook_teclas", "notebook_tela" -> "notebook"
+        "tv_status", "tv_tecla", "tv_volume",
+        "tv_ligar_desligar", "tv_abrir_aplicativo",
+        "tv_entrada" -> "tv"
         "navegar_app" -> "navegar_app"
         "atalho" -> "atalhos"
         "criar_lembrete", "anotar_ideia" -> "lembretes_ideias"

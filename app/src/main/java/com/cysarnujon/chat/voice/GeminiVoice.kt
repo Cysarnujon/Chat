@@ -98,10 +98,13 @@ class PcmPlayer(
         if (stopped) return
         ensureStarted()
         if (stopped) return
-        // Na comunicação o ganho alto vira eco: ganho
-        // moderado, o volume é o da chamada.
+        // v3.16: a voz ficou estranha/mais baixa na
+        // v3.15 (ganho 1,35 + volume da chamada baixo).
+        // Ganho de volta perto do normal, com clip suave;
+        // quem segura o eco é o AEC + microfone atenuado
+        // + EchoGuard, não o volume baixo.
         val amplified = amplifyPcm16(
-            pcm, if (communication) 1.35 else GAIN
+            pcm, if (communication) 2.0 else GAIN
         )
         val now = System.currentTimeMillis()
         val durationMs = amplified.size * 1000L /
@@ -314,6 +317,8 @@ class GeminiLiveCall(
     @Volatile private var recentModelSpeech = ""
     @Volatile private var recentModelSpeechAt = 0L
     private var previousAudioMode = AudioManager.MODE_NORMAL
+    private var previousCallVolume = -1
+    @Volatile private var greeted = false
 
     /**
      * Modo de comunicação durante a chamada (v3.15): sem
@@ -331,8 +336,33 @@ class GeminiLiveCall(
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = true
+                // v3.16: o volume da chamada (STREAM_VOICE_CALL)
+                // é separado do volume de mídia e costumava
+                // estar baixo — era a voz "mais baixa" da
+                // v3.15. Sobe para um nível normal no começo
+                // (ele ajusta nos botões durante a chamada)
+                // e devolve o anterior ao encerrar.
+                val stream = AudioManager.STREAM_VOICE_CALL
+                previousCallVolume =
+                    am.getStreamVolume(stream)
+                val max = am.getStreamMaxVolume(stream)
+                val target = (max * 0.8f).toInt()
+                    .coerceAtLeast(1)
+                if (previousCallVolume < target) {
+                    am.setStreamVolume(stream, target, 0)
+                }
             } else {
                 am.mode = previousAudioMode
+                if (previousCallVolume >= 0) {
+                    try {
+                        am.setStreamVolume(
+                            AudioManager.STREAM_VOICE_CALL,
+                            previousCallVolume, 0
+                        )
+                    } catch (_: Exception) {
+                    }
+                    previousCallVolume = -1
+                }
             }
         } catch (_: Exception) {
         }
@@ -610,6 +640,19 @@ class GeminiLiveCall(
             setupDone = true
             onStatus("Ouvindo... pode falar (voz ao vivo do Gemini)")
             startMicrophone()
+            // Saudação (v3.16 — pedido dele: ao começar a
+            // chamada ela fala "oi, pode falar", para ele
+            // saber que já está ativa). Uma vez só, mesmo
+            // se reconectar sem ferramentas/vídeo.
+            if (!greeted) {
+                greeted = true
+                sendTextContext(
+                    "[Mensagem do aplicativo: a chamada " +
+                        "acabou de começar. Diga exatamente, " +
+                        "curto e natural: \"Oi, pode falar.\" " +
+                        "Nada além disso; depois espere ele.]"
+                )
+            }
             return
         }
         obj.optJSONObject("goAway")?.let {

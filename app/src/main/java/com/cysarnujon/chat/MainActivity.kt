@@ -27,6 +27,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.Canvas
@@ -274,7 +275,9 @@ import com.cysarnujon.chat.control.Notebook
 import com.cysarnujon.chat.control.PhoneControl
 import com.cysarnujon.chat.control.PhoneControlService
 import com.cysarnujon.chat.control.ScreenMarkers
+import com.cysarnujon.chat.control.JoystickOverlay
 import com.cysarnujon.chat.control.ScreenVision
+import com.cysarnujon.chat.control.TvControl
 import com.cysarnujon.chat.control.TrevorEmail
 import com.cysarnujon.chat.voice.CallBubbleService
 import com.cysarnujon.chat.voice.CallModes
@@ -714,6 +717,16 @@ fun ChatApp() {
     // escolha pendente (botões Sim/Não) e retomada.
     val pendingCallActions = remember { mutableStateListOf<String>() }
     var pendingChoiceLabel by remember { mutableStateOf("") }
+    // Confirmação de pesquisa (v3.16): regra dele no
+    // Cérebro manda pedir Sim/Não na tela antes de
+    // pesquisar; a validação é do aplicativo.
+    var pendingSearchAction by remember {
+        mutableStateOf<(() -> Unit)?>(null)
+    }
+    var pendingSearchQuery by remember { mutableStateOf("") }
+    var bypassSearchConfirm by remember {
+        mutableStateOf(false)
+    }
     var resumeNote by remember { mutableStateOf("") }
     var lastLiveUserSaved by remember { mutableStateOf("") }
     var callStartedAt by remember { mutableStateOf(0L) }
@@ -1453,6 +1466,35 @@ fun ChatApp() {
                 "notebook|computador|\\bpc\\b|windows|" +
                     "terminal|powershell"
             ).containsMatchIn(lastUserText)
+            // TV no texto (v3.16): mesmo laço de ação JSON.
+            val tvIntent = CommandToggles.isOn(
+                context, "tv"
+            ) && Regex(
+                "\\btv\\b|televis|philips|google tv"
+            ).containsMatchIn(lastUserText)
+            val tvContext = if (tvIntent) {
+                TvControl.instruction(context) +
+                    "\nPara AGIR na TV nesta conversa por " +
+                    "texto, responda SOMENTE com este JSON, " +
+                    "sem texto fora dele: " +
+                    "{\"tv_acao\":{\"nome\":" +
+                    "\"tv_volume\",\"argumentos\":" +
+                    "{\"acao\":\"subir\"}}}. Nomes: " +
+                    "tv_status {}, tv_tecla {tecla: cima/" +
+                    "baixo/esquerda/direita/ok/voltar/home/" +
+                    "menu/play_pause/mudo/canal_mais/" +
+                    "canal_menos}, tv_volume {acao: subir/" +
+                    "descer/mudo/definir, nivel, passos}, " +
+                    "tv_ligar_desligar {acao: ligar/" +
+                    "desligar/alternar}, " +
+                    "tv_abrir_aplicativo {aplicativo}, " +
+                    "tv_entrada {entrada: hdmi1/hdmi2/" +
+                    "hdmi3/hdmi4/entradas}. O aplicativo " +
+                    "executa e te devolve o resultado; aí " +
+                    "responda normal ou peça a próxima ação. " +
+                    "Se não precisar agir, responda normal, " +
+                    "sem JSON."
+            } else ""
             val notebookContext = if (notebookIntent) {
                 Notebook.instruction(context) +
                     "\nPara AGIR no notebook nesta conversa " +
@@ -1476,7 +1518,7 @@ fun ChatApp() {
                     "normal, sem JSON."
             } else ""
             val attemptContext = listOf(
-                extraWebContext, notebookContext
+                extraWebContext, notebookContext, tvContext
             ).filter { it.isNotBlank() }.joinToString("\n\n")
             // Visão do notebook no texto (v3.10): a imagem
             // atual da tela dele entra na requisição quando
@@ -1518,7 +1560,9 @@ fun ChatApp() {
                 runAttempt(provider, effectiveModel, textHistory, folderContext, attemptContext)
             var via: String? = null
             val notebookActions = mutableListOf<String>()
-            if (notebookIntent && errorText == null) {
+            if ((notebookIntent || tvIntent) &&
+                errorText == null
+            ) {
                 var loopHistory = textHistory
                 var steps = 0
                 while (steps < 12) {
@@ -1530,12 +1574,19 @@ fun ChatApp() {
                     val action = try {
                         if (jsonText.isBlank()) null
                         else org.json.JSONObject(jsonText)
-                            .optJSONObject("notebook_acao")
+                            .let {
+                                it.optJSONObject("notebook_acao")
+                                    ?: it.optJSONObject("tv_acao")
+                            }
                     } catch (_: Exception) {
                         null
                     } ?: break
                     val name = action.optString("nome")
-                    if (name !in Notebook.toolNames) break
+                    if (name !in Notebook.toolNames &&
+                        name !in TvControl.toolNames
+                    ) {
+                        break
+                    }
                     steps++
                     streamingText = ""
                     val args = action.optJSONObject(
@@ -1744,6 +1795,47 @@ fun ChatApp() {
             }
             return
         }
+
+        // Confirmação de pesquisa no texto (v3.16): só
+        // quando a mensagem vai pesquisar de verdade
+        // (internet ligada ou pedido claro) e a regra
+        // dele pede confirmação. Conversa comum não
+        // ganha Sim/Não.
+        if (!callActive && attachments.isEmpty() &&
+            (webSearch ||
+                CallSearch.isSearchRequest(trimmed)) &&
+            (CommandToggles.isOn(
+                context, "confirmar_pesquisa"
+            ) || CallSearch.ruleRequiresConfirmation(
+                regras
+            ) || CallSearch.ruleRequiresConfirmation(
+                brainText()
+            )) &&
+            !bypassSearchConfirm
+        ) {
+            val query = CallSearch.extractQuery(trimmed)
+            pendingSearchQuery = query
+            pendingChoiceLabel =
+                "Pesquisar \"$query\" na internet?"
+            callStatus = "Posso pesquisar \"$query\"?"
+            ActionSteps.record(
+                context,
+                ActionSteps.Side.CELULAR,
+                "Aguardando confirmação para pesquisar",
+                "Regra dele: confirmar antes de pesquisar.",
+                "Consulta: $query",
+                ActionSteps.Status.FAZENDO
+            )
+            pendingSearchAction = {
+                bypassSearchConfirm = true
+                sendMessage(
+                    text, attachments, onAssistantDone,
+                    quote, callSearch, extraWebContext
+                )
+            }
+            return
+        }
+        if (!callActive) bypassSearchConfirm = false
 
         if (providerRemoved) {
             val conv = ensureConversation()
@@ -3694,10 +3786,83 @@ fun ChatApp() {
      * está ligada): o app pesquisa antes, os links entram na conversa
      * igual ao chat e a IA responde falando sobre os resultados.
      */
+    fun searchNeedsConfirmation(): Boolean =
+        toggleOn("confirmar_pesquisa") ||
+            CallSearch.ruleRequiresConfirmation(regras) ||
+            CallSearch.ruleRequiresConfirmation(brainText())
+
+    /**
+     * Pede Sim/Não na tela antes de pesquisar (v3.16).
+     * Sim executa a ação guardada uma vez; Não cancela
+     * sem pesquisar. Vale Live, comum e texto.
+     */
+    fun askSearchConfirmation(
+        query: String, action: () -> Unit
+    ) {
+        pendingSearchQuery = query
+        pendingSearchAction = action
+        pendingChoiceLabel =
+            "Pesquisar \"$query\" na internet?"
+        callStatus = "Posso pesquisar \"$query\"?"
+        ActionSteps.record(
+            context,
+            ActionSteps.Side.CELULAR,
+            "Aguardando confirmação para pesquisar",
+            "Regra dele: confirmar antes de pesquisar.",
+            "Consulta: $query",
+            ActionSteps.Status.FAZENDO
+        )
+        if (callActive && callUsesLive) {
+            liveCall?.sendTextContext(
+                "[Mensagem do aplicativo: ele pediu para " +
+                    "pesquisar \"$query\", mas a regra dele " +
+                    "manda confirmar antes. A pergunta " +
+                    "Sim/Não já está na tela. Diga curto: " +
+                    "\"Posso pesquisar $query?\" e aguarde " +
+                    "a resposta dele; não pesquise ainda.]"
+            )
+        } else if (callActive) {
+            speakReply("Posso pesquisar $query?") {
+                if (currentCallActive) {
+                    startListeningInCall()
+                }
+            }
+        }
+    }
+
     fun handleCommonCallSpeech(spoken: String) {
         callTranscript = spoken
         lastCallSpeech = spoken
         PhoneControl.noteRequest(spoken)
+        // Sim/Não da confirmação de pesquisa (v3.16).
+        if (pendingSearchAction != null) {
+            when {
+                PhoneControl.isShortConfirm(spoken) -> {
+                    val action = pendingSearchAction
+                    pendingSearchAction = null
+                    pendingChoiceLabel = ""
+                    action?.invoke()
+                    return
+                }
+                PhoneControl.isShortRefusal(spoken) -> {
+                    pendingSearchAction = null
+                    pendingChoiceLabel = ""
+                    pendingSearchQuery = ""
+                    callStatus = "Tudo bem, não pesquisei."
+                    speakReply("Tudo bem, não pesquisei.") {
+                        if (currentCallActive) {
+                            startListeningInCall()
+                        }
+                    }
+                    return
+                }
+                else -> {
+                    // Pedido novo vence: cancela a pendência.
+                    pendingSearchAction = null
+                    pendingChoiceLabel = ""
+                }
+            }
+        }
         // Modos/e-mail/comandos ativos (v2.8): o aplicativo trata
         // na hora; comando atual vence o anterior.
         if (handleModeCommand(spoken, live = false) { rest ->
@@ -3796,6 +3961,16 @@ fun ChatApp() {
             return
         }
         val query = CallSearch.extractQuery(spoken)
+        if (searchNeedsConfirmation() &&
+            !bypassSearchConfirm
+        ) {
+            askSearchConfirmation(query) {
+                bypassSearchConfirm = true
+                handleCommonCallSpeech(spoken)
+            }
+            return
+        }
+        bypassSearchConfirm = false
         callStatus = "Pesquisando na internet..."
         scope.launch {
             try {
@@ -3885,8 +4060,21 @@ fun ChatApp() {
             )
             return
         }
+        val query0 = CallSearch.extractQuery(userText)
+        if (searchNeedsConfirmation() &&
+            !bypassSearchConfirm
+        ) {
+            if (pendingSearchAction == null) {
+                askSearchConfirmation(query0) {
+                    bypassSearchConfirm = true
+                    maybeLiveSearch(userText)
+                }
+            }
+            return
+        }
+        bypassSearchConfirm = false
         val gen = callGeneration
-        val query = CallSearch.extractQuery(userText)
+        val query = query0
         val now = System.currentTimeMillis()
         if (query == lastLiveSearchQuery && now - lastLiveSearchAt < 60_000) return
         liveSearchJob?.cancel()
@@ -4084,6 +4272,62 @@ fun ChatApp() {
     fun answerChoice(yes: Boolean) {
         val label = pendingChoiceLabel
         pendingChoiceLabel = ""
+        // Confirmação de pesquisa (v3.16) vem primeiro.
+        val searchAction = pendingSearchAction
+        if (searchAction != null) {
+            pendingSearchAction = null
+            if (yes) {
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Pesquisa confirmada por ele",
+                    "Ele tocou/falou Sim.",
+                    "Consulta: $pendingSearchQuery"
+                )
+                searchAction()
+            } else {
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Pesquisa cancelada por ele",
+                    "Ele tocou/falou Não; nada foi " +
+                        "pesquisado.",
+                    "Consulta: $pendingSearchQuery",
+                    ActionSteps.Status.NAO_CONSEGUI
+                )
+                callStatus = "Tudo bem, não pesquisei."
+                if (callActive && callUsesLive) {
+                    liveCall?.sendTextContext(
+                        "[Mensagem do aplicativo: ele " +
+                            "recusou a pesquisa tocando/" +
+                            "falando Não. Não pesquise; " +
+                            "confirme curto que não " +
+                            "pesquisou e continue a conversa.]"
+                    )
+                } else if (callActive) {
+                    speakReply("Tudo bem, não pesquisei.") {
+                        if (currentCallActive) {
+                            startListeningInCall()
+                        }
+                    }
+                } else {
+                    val conv = ensureConversation()
+                    conv.messages.add(
+                        ChatMessage(
+                            role = "assistant",
+                            text = "Não pesquisei, como " +
+                                "você pediu."
+                        )
+                    )
+                    conv.updatedAt =
+                        System.currentTimeMillis()
+                    messagesVersion++
+                    persistConversations()
+                }
+            }
+            pendingSearchQuery = ""
+            return
+        }
         // Notebook por texto (v3.8): Sim executa uma vez,
         // conferido pelo aplicativo; Não não executa.
         val pendingNotebook = pendingNotebookText
@@ -4451,6 +4695,20 @@ fun ChatApp() {
                             ) {
                                 startScreenVision()
                             }
+                            // Sim/Não falado da confirmação
+                            // de pesquisa (v3.16).
+                            if (pendingSearchAction != null &&
+                                (PhoneControl.isShortConfirm(
+                                    text
+                                ) || PhoneControl
+                                    .isShortRefusal(text))
+                            ) {
+                                answerChoice(
+                                    PhoneControl
+                                        .isShortConfirm(text)
+                                )
+                                return@launch
+                            }
                             // Pedido de controle não é pesquisa.
                             if (!PhoneControl.isControlRequest(text)) {
                                 maybeLiveSearch(text)
@@ -4509,7 +4767,10 @@ fun ChatApp() {
                     scope.launch {
                         if (name.startsWith("notebook_")) {
                             startNotebookVision()
-                        } else {
+                        } else if (
+                            !name.startsWith("tv_") &&
+                            name != "encerrar_chamada"
+                        ) {
                             startScreenVision()
                         }
                     }
@@ -4545,7 +4806,14 @@ fun ChatApp() {
         } else {
             callUsesLive = false
             callStatus = "Ouvindo... pode falar"
-            startListeningInCall(force = true)
+            // Saudação (v3.16): "oi, pode falar" uma vez,
+            // para ele saber que ela já está ativa. Só
+            // depois começa a ouvir (sem eco virar fala).
+            speakReply("Oi, pode falar.") {
+                if (currentCallActive) {
+                    startListeningInCall(force = true)
+                }
+            }
         }
     }
 
@@ -4555,6 +4823,9 @@ fun ChatApp() {
         callGeneration++
         speakGeneration++
         ScreenMarkers.setPersistentCursor(context, false)
+        JoystickOverlay.setForCall(context, false)
+        pendingSearchAction = null
+        pendingSearchQuery = ""
         stopScreenVision()
         stopNotebookVision()
         earlyStartJob?.cancel(); earlyStartJob = null
@@ -4895,6 +5166,17 @@ fun ChatApp() {
         // Cursor sempre ativo (v3.8): visível durante toda
         // a chamada, some quando ela termina.
         ScreenMarkers.setPersistentCursor(context, callActive)
+        // Direcional flutuante (v3.16): junto da chamada,
+        // se a chavinha estiver ligada e houver permissão
+        // de sobrepor (senão não aparece; a chavinha em
+        // Comandos ativos mostra onde permitir).
+        JoystickOverlay.setForCall(context, callActive)
+        // Ela desligar a própria chamada (v3.16).
+        PhoneControl.onEndCallRequested = {
+            scope.launch {
+                if (callActive) endCall()
+            }
+        }
     }
     // Sincronização imediata (v3.8): trocou Modelos,
     // Agentes ou Cérebro (inclusive habilidades e texto
@@ -5379,6 +5661,7 @@ fun ChatApp() {
                 "notebook" -> openSettings(
                     "notebook", "o Notebook"
                 )
+                "tv" -> openSettings("tv", "a TV")
                 "fontes", "temas", "letra", "cor", "papel",
                 "balao", "avatares", "espacamento" -> {
                     personalizacaoTab =
@@ -6110,7 +6393,8 @@ fun ChatApp() {
                             (pendingChoiceLabel.isNotBlank() ||
                                 pendingCommonControl != null ||
                                 pendingTrevorEmail != null)) ||
-                        pendingNotebookText != null
+                        pendingNotebookText != null ||
+                        pendingSearchAction != null
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
@@ -6507,7 +6791,7 @@ fun ChatApp() {
                 phoneFy = fy.coerceIn(0f, 1f)
                 userMovedPhoneAt = System.currentTimeMillis()
                 PhoneControl.userTookControl()
-                ScreenMarkers.moveCursorToFraction(
+                ScreenMarkers.moveCursorDirect(
                     context, phoneFx, phoneFy
                 )
             }
@@ -6642,17 +6926,61 @@ fun ChatApp() {
                             MaterialTheme.colorScheme.outline,
                             RoundedCornerShape(12.dp)
                         )
+                        // Gesto único (v3.16): antes arrastar e
+                        // tocar eram dois detectores brigando
+                        // e o toque curto do touchpad do
+                        // notebook não clicava. Agora: arrasto
+                        // move, toque curto sem arrastar clica
+                        // onde o cursor está.
                         .pointerInput(label) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                onDrag(
-                                    drag.x / 260f,
-                                    drag.y / 260f
-                                )
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val down = awaitFirstDown()
+                                    down.consume()
+                                    val start = down.position
+                                    var last = down.position
+                                    var total = 0f
+                                    var up = false
+                                    while (!up) {
+                                        val event =
+                                            awaitPointerEvent()
+                                        val change =
+                                            event.changes
+                                                .firstOrNull()
+                                                ?: break
+                                        if (!change.pressed) {
+                                            up = true
+                                        } else {
+                                            val dx =
+                                                change.position.x -
+                                                    last.x
+                                            val dy =
+                                                change.position.y -
+                                                    last.y
+                                            total += kotlin.math
+                                                .hypot(dx, dy)
+                                            if (total > 14f) {
+                                                onDrag(
+                                                    dx / 260f,
+                                                    dy / 260f
+                                                )
+                                            }
+                                            last = change.position
+                                            change.consume()
+                                        }
+                                    }
+                                    val movedTotal = kotlin.math
+                                        .hypot(
+                                            last.x - start.x,
+                                            last.y - start.y
+                                        )
+                                    if (total <= 14f &&
+                                        movedTotal <= 14f
+                                    ) {
+                                        onTap()
+                                    }
+                                }
                             }
-                        }
-                        .pointerInput(label + "-tap") {
-                            detectTapGestures { onTap() }
                         }
                         .padding(vertical = 8.dp),
                     horizontalAlignment =
@@ -6912,29 +7240,60 @@ fun ChatApp() {
                             MaterialTheme.colorScheme.outline,
                             RoundedCornerShape(12.dp)
                         )
+                        // Gesto único (v3.16), igual ao
+                        // touchpad: arrastar move o cursor,
+                        // toque curto clica ali.
                         .pointerInput(description) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                val w = size.width
-                                    .coerceAtLeast(1)
-                                val h = size.height
-                                    .coerceAtLeast(1)
-                                onDragImage(
-                                    drag.x / w, drag.y / h
-                                )
-                            }
-                        }
-                        .pointerInput(description + "-tap") {
-                            // Toque curto clica ali (v3.14).
-                            detectTapGestures { offset ->
-                                val w = size.width
-                                    .coerceAtLeast(1)
-                                val h = size.height
-                                    .coerceAtLeast(1)
-                                onTapImage(
-                                    offset.x / w,
-                                    offset.y / h
-                                )
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val down = awaitFirstDown()
+                                    down.consume()
+                                    val start = down.position
+                                    var last = down.position
+                                    var total = 0f
+                                    var up = false
+                                    while (!up) {
+                                        val event =
+                                            awaitPointerEvent()
+                                        val change =
+                                            event.changes
+                                                .firstOrNull()
+                                                ?: break
+                                        if (!change.pressed) {
+                                            up = true
+                                        } else {
+                                            val w = size.width
+                                                .coerceAtLeast(1)
+                                            val h = size.height
+                                                .coerceAtLeast(1)
+                                            val dx =
+                                                change.position.x -
+                                                    last.x
+                                            val dy =
+                                                change.position.y -
+                                                    last.y
+                                            total += kotlin.math
+                                                .hypot(dx, dy)
+                                            if (total > 14f) {
+                                                onDragImage(
+                                                    dx / w, dy / h
+                                                )
+                                            }
+                                            last = change.position
+                                            change.consume()
+                                        }
+                                    }
+                                    if (total <= 14f) {
+                                        val w = size.width
+                                            .coerceAtLeast(1)
+                                        val h = size.height
+                                            .coerceAtLeast(1)
+                                        onTapImage(
+                                            start.x / w,
+                                            start.y / h
+                                        )
+                                    }
+                                }
                             }
                         }
                 ) {
@@ -6943,9 +7302,11 @@ fun ChatApp() {
                             bitmap = bitmap.asImageBitmap(),
                             contentDescription = description,
                             modifier = Modifier.fillMaxSize(),
+                            // Sem espremer (v3.16): a
+                            // imagem mantém a proporção.
                             contentScale =
                                 androidx.compose.ui.layout
-                                    .ContentScale.FillBounds
+                                    .ContentScale.Fit
                         )
                     } else {
                         Text(
@@ -7046,6 +7407,42 @@ fun ChatApp() {
                                             w * 0.80f,
                                             h * 0.92f
                                         )
+                                // Sombra (v3.16): mãozinha
+                                // desenhada, não chapada.
+                                drawRoundRect(
+                                    Color.Black.copy(
+                                        alpha = 0.35f
+                                    ),
+                                    topLeft = androidx.compose
+                                        .ui.geometry.Offset(
+                                            finger.left + w * 0.05f,
+                                            finger.top + h * 0.05f
+                                        ),
+                                    size = finger.size,
+                                    cornerRadius =
+                                        androidx.compose.ui
+                                            .geometry
+                                            .CornerRadius(
+                                                w * 0.09f
+                                            )
+                                )
+                                drawRoundRect(
+                                    Color.Black.copy(
+                                        alpha = 0.35f
+                                    ),
+                                    topLeft = androidx.compose
+                                        .ui.geometry.Offset(
+                                            palm.left + w * 0.05f,
+                                            palm.top + h * 0.05f
+                                        ),
+                                    size = palm.size,
+                                    cornerRadius =
+                                        androidx.compose.ui
+                                            .geometry
+                                            .CornerRadius(
+                                                w * 0.16f
+                                            )
+                                )
                                 drawRoundRect(
                                     cursorColor,
                                     topLeft = finger.topLeft,
@@ -7422,7 +7819,8 @@ fun ChatApp() {
                         if (pendingChoiceLabel.isNotBlank() ||
                             pendingCommonControl != null ||
                             pendingTrevorEmail != null ||
-                            pendingNotebookText != null
+                            pendingNotebookText != null ||
+                            pendingSearchAction != null
                         ) {
                             Spacer(Modifier.height(6.dp))
                             Row(
@@ -7498,12 +7896,18 @@ fun ChatApp() {
                                 )
                             }
                             Spacer(Modifier.height(6.dp))
+                            // Prévia do Celular (v3.16): ele
+                            // disse que ficava espremida e não
+                            // dava para ver. Agora retrato,
+                            // alta e centralizada, proporção
+                            // de celular de verdade.
                             Row(
                                 modifier = Modifier.fillMaxWidth()
-                                    .height(168.dp),
+                                    .height(360.dp),
                                 horizontalArrangement =
                                     Arrangement.spacedBy(8.dp)
                             ) {
+                                Spacer(Modifier.weight(1f))
                                 PreviewBox(
                                     bitmap = phoneBitmap,
                                     description =
@@ -7530,9 +7934,10 @@ fun ChatApp() {
                                         tapPhoneAt(fx, fy)
                                     },
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .width(198.dp)
                                         .fillMaxHeight()
                                 )
+                                Spacer(Modifier.weight(1f))
                                 Touchpad(
                                     label = "Touchpad do celular",
                                     onDrag = { dx, dy ->
@@ -7586,7 +7991,7 @@ fun ChatApp() {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(168.dp),
+                                        .height(196.dp),
                                     horizontalArrangement =
                                         Arrangement.spacedBy(8.dp)
                                 ) {
@@ -10386,6 +10791,7 @@ private fun SidebarContent(
                         "voz" -> "Voz"
                         "controle" -> "Controlar o celular"
                         "notebook" -> "Notebook"
+                        "tv" -> "TV"
                         "comandos" -> "Comandos"
                         "comandos_ativos" -> "Comandos ativos"
                         "nao_consegui" -> "Não consegui"
@@ -10728,6 +11134,15 @@ private fun SidebarContent(
                         ) "Conectado" else "Não conectado"
                     ) { onTabChange("notebook") }
                     SidebarTab(
+                        label = "TV",
+                        icon = Icons.Filled.Movie,
+                        selected = false, modifier = Modifier.fillMaxWidth(),
+                        trailing = if (TvControl.isPaired(
+                                LocalContext.current
+                            )
+                        ) "Conectada" else "Não conectada"
+                    ) { onTabChange("tv") }
+                    SidebarTab(
                         label = "Comandos", icon = Icons.Filled.Terminal,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("comandos") }
@@ -10796,6 +11211,10 @@ private fun SidebarContent(
 
                 "notebook" -> {
                     NotebookSection()
+                }
+
+                "tv" -> {
+                    TvSection()
                 }
 
                 "comandos" -> {
@@ -13947,6 +14366,242 @@ private fun FutureIdeasSection() {
  * padrão compacto das Configurações, sem bloco.
  */
 @Composable
+private fun TvSection() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var host by remember { mutableStateOf(TvControl.host(context)) }
+    var code by remember { mutableStateOf("") }
+    var paired by remember {
+        mutableStateOf(TvControl.isPaired(context))
+    }
+    var found by remember {
+        mutableStateOf<List<TvControl.FoundTv>>(emptyList())
+    }
+    var statusText by remember {
+        mutableStateOf(
+            if (paired) {
+                "Conectada" + TvControl.tvName(context)
+                    .takeIf { it.isNotBlank() }
+                    ?.let { " em $it" }.orEmpty() +
+                    " ($host)."
+            } else if (host.isNotBlank()) {
+                "Endereço salvo ($host), falta parear."
+            } else {
+                "Não conectada ainda."
+            }
+        )
+    }
+    var busy by remember { mutableStateOf(false) }
+    var pairing by remember { mutableStateOf(false) }
+
+    Text(
+        statusText,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontWeight = FontWeight.SemiBold
+        )
+    )
+    Spacer(Modifier.height(10.dp))
+    Button(
+        onClick = {
+            busy = true
+            statusText = "Procurando a TV na rede..."
+            scope.launch {
+                val list = withContext(Dispatchers.IO) {
+                    TvControl.discover(context)
+                }
+                busy = false
+                found = list
+                statusText = if (list.isEmpty()) {
+                    "Não achei a TV. Ela precisa estar " +
+                        "ligada e no mesmo Wi-Fi do celular."
+                } else {
+                    "Achei ${list.size} TV(s). Toque numa " +
+                        "para parear."
+                }
+            }
+        },
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) {
+        Text("Procurar TV na rede")
+    }
+    found.forEach { tv ->
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                host = tv.host
+                TvControl.saveAddress(context, tv.host, tv.name)
+                statusText = "TV escolhida: ${tv.name} " +
+                    "(${tv.host}). Toque em Parear."
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text("${tv.name} · ${tv.host}")
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(
+        value = host,
+        onValueChange = { host = it.trim() },
+        label = {
+            Text("Endereço da TV (ex.: 192.168.0.20)")
+        },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(13.dp)
+    )
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = {
+            busy = true
+            statusText = "Pedindo pareamento... a TV vai " +
+                "mostrar um código."
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    TvControl.startPairing(context, host)
+                }
+                busy = false
+                pairing = result.optBoolean("ok", false)
+                statusText = result.optString("mensagem")
+                    .ifBlank {
+                        result.optString("erro").ifBlank {
+                            "Não consegui parear."
+                        }
+                    }
+            }
+        },
+        enabled = !busy && host.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().height(48.dp)
+    ) {
+        Text(if (paired) "Parear de novo" else "Parear")
+    }
+    if (pairing) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = code,
+            onValueChange = {
+                code = it.filter { c ->
+                    c.isDigit() ||
+                        c.lowercaseChar() in 'a'..'f'
+                }.uppercase().take(6)
+            },
+            label = { Text("Código que a TV mostra") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(13.dp)
+        )
+        Spacer(Modifier.height(10.dp))
+        Button(
+            onClick = {
+                busy = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        TvControl.finishPairing(context, code)
+                    }
+                    busy = false
+                    paired = TvControl.isPaired(context)
+                    if (paired) {
+                        pairing = false
+                        code = ""
+                    }
+                    statusText = result.optString("mensagem")
+                        .ifBlank {
+                            result.optString("erro").ifBlank {
+                                "Código não aceito."
+                            }
+                        }
+                }
+            },
+            enabled = !busy && code.length == 6,
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) {
+            Text("Confirmar código")
+        }
+    }
+    Spacer(Modifier.height(10.dp))
+    OutlinedButton(
+        onClick = {
+            busy = true
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    if (host.isNotBlank()) {
+                        TvControl.saveAddress(context, host)
+                    }
+                    TvControl.execute(
+                        context, "tv_status",
+                        org.json.JSONObject()
+                    )
+                }
+                busy = false
+                statusText = result.optString("mensagem")
+                    .ifBlank {
+                        result.optString("erro").ifBlank {
+                            "A TV não respondeu."
+                        }
+                    }
+            }
+        },
+        enabled = !busy && host.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        Text("Testar conexão")
+    }
+    if (paired || host.isNotBlank()) {
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = {
+                TvControl.disconnect(context)
+                paired = false
+                pairing = false
+                statusText = "Desconectada neste aparelho."
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text("Desconectar")
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedButton(
+            onClick = {
+                TvControl.revoke(context)
+                paired = false
+                pairing = false
+                host = ""
+                found = emptyList()
+                statusText = "Pareamento revogado neste " +
+                    "aparelho. Para usar de novo, pareie " +
+                    "outra vez."
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().height(46.dp)
+        ) {
+            Text("Revogar pareamento")
+        }
+    }
+    Spacer(Modifier.height(16.dp))
+    Text(
+        "Como conectar, uma vez só:\\n" +
+            "1. Ligue a TV Philips (sistema do Google) e " +
+            "deixe no mesmo Wi-Fi do celular.\\n" +
+            "2. Toque em Procurar TV na rede e escolha a " +
+            "sua TV (ou digite o endereço dela).\\n" +
+            "3. Toque em Parear: a TV mostra um código; " +
+            "digite o código aqui e confirme.\\n" +
+            "Pronto: ela pode ligar/desligar, mexer no " +
+            "volume, usar as setinhas/OK, abrir " +
+            "aplicativos como YouTube e trocar a " +
+            "entrada, quando você pedir na conversa ou " +
+            "na chamada. Só rede local. Se a TV estiver " +
+            "em descanso profundo e a rede dela " +
+            "desligar, ela pode não acordar pelo " +
+            "aplicativo.",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+@Composable
 private fun NotebookSection() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -14186,6 +14841,51 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "TV, direcional, confirmação e voz normal (v3.16)",
+        "Na tela do que ela está fazendo, a prévia do " +
+            "Celular ficou alta em retrato, sem espremer, " +
+            "dá para ver direito; o toque curto do " +
+            "touchpad do notebook (e da prévia e da tela " +
+            "cheia) agora clica onde o cursor está. " +
+            "Conversa não é comando: falar a palavra " +
+            "pesquisa no papo não executa nada, só pedido " +
+            "de verdade. E a regra de confirmar antes de " +
+            "pesquisar vale de verdade no aplicativo: " +
+            "antes de qualquer pesquisa aparece Sim/Não " +
+            "na tela (também dá para falar sim/não), e " +
+            "só pesquisa depois do Sim; a chavinha " +
+            "\"Confirmar antes de pesquisar\" fica em " +
+            "Comandos ativos. A mãozinha ficou mais " +
+            "bonita, menor, com contorno, sombra e cor " +
+            "do tema, e se mexe fluida na tela, sem " +
+            "travar. Na chamada aparece um direcional " +
+            "flutuante redondo, tipo jogo: empurrar move " +
+            "a mãozinha dela, tocar clica onde ela está, " +
+            "arrastar pela borda move a janelinha e " +
+            "segurar esconde; desliga em Comandos ativos, " +
+            "em \"Direcional flutuante\" (precisa da " +
+            "permissão de exibir sobre outros " +
+            "aplicativos). Ela agora controla sua TV " +
+            "Philips com sistema do Google na rede " +
+            "local: pareie uma vez em Configurações, " +
+            "TV, com o código que a TV mostra, e peça " +
+            "na conversa ou na chamada para ligar/" +
+            "desligar, volume, setinhas/OK, abrir o " +
+            "YouTube e trocar de entrada; só rede " +
+            "local, e se a TV estiver em descanso " +
+            "profundo ela pode não acordar pelo " +
+            "aplicativo. A voz da chamada voltou ao " +
+            "volume normal, mantendo a correção de eco. " +
+            "Fechar aplicativo agora é direto em " +
+            "segundo plano, sem abrir a tela dele (o " +
+            "Android não deixa forçar parada de outro " +
+            "aplicativo; se só der para tirar dos " +
+            "recentes, ela diz). Ela desliga a própria " +
+            "chamada quando você pedir ou o assunto " +
+            "acabar, e ao começar a chamada ela fala " +
+            "\"oi, pode falar\"."
+    )
     Aviso(
         "Sem se autorresponder, sem números e cursor do tema (v3.15)",
         "Na chamada ela não se autorresponde mais: a " +

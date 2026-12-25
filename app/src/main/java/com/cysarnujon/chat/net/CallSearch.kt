@@ -55,9 +55,104 @@ object CallSearch {
         ).containsMatchIn(after)
     }
 
-    /** A fala é um pedido de pesquisa? Negado não é (v3.3). */
-    fun isSearchRequest(spoken: String): Boolean =
-        !isNegatedSearch(spoken) && trigger.containsMatchIn(spoken)
+    private fun plain(text: String): String =
+        java.text.Normalizer.normalize(
+            text.lowercase(), java.text.Normalizer.Form.NFD
+        ).replace(Regex("\\p{Mn}+"), "")
+
+    /**
+     * Conversa x comando (v3.16 — relato dele: conversando,
+     * falar a palavra "pesquisa" fazia ela executar; não
+     * havia diferenciação). Só é pedido de pesquisa quando
+     * a frase é ORDEM de verdade:
+     * - começa com o verbo no imperativo ("pesquisa X",
+     *   "procura pra mim X", "me mostra um vídeo de X");
+     * - ou pede explicitamente ("quero que pesquise X",
+     *   "pode pesquisar X?", "faz uma pesquisa sobre X");
+     * - ou pergunta que só se responde pesquisando com
+     *   marcador claro ("pesquisa na internet quanto...").
+     * Menção no papo NÃO executa: "eu falei pesquisa",
+     * "a palavra pesquisa", "sobre pesquisa", "ela
+     * pesquisou", "quando eu peço pra pesquisar..." são
+     * conversa. Pedido claro continua executando.
+     */
+    fun isSearchRequest(spoken: String): Boolean {
+        if (isNegatedSearch(spoken)) return false
+        val text = plain(spoken).trim()
+            .trimStart('"', '\'', '“')
+        if (text.isBlank()) return false
+        // Menções/metaconversa: falando SOBRE pesquisar.
+        val mention = Regex(
+            "^(eu )?(falei|disse|falo|estava falando|to falando|" +
+                "estou falando|quando eu|se eu|a palavra|" +
+                "essa palavra|o comando|nas regras|na regra|" +
+                "voce pesquisou|ela pesquisou|ele pesquisou|" +
+                "pesquisou|pesquisando|pesquisa e|pesquisar e)\\b"
+        )
+        if (mention.containsMatchIn(text)) return false
+        if (Regex(
+                "\\b(a palavra|o comando|nas regras|na regra|" +
+                    "falei|estava falando)\\b.*\\b" +
+                    "(pesquis\\w*|procur\\w*|busc\\w*)\\b"
+            ).containsMatchIn(text)
+        ) {
+            return false
+        }
+        // Imperativo no começo (com educação antes).
+        val imperative = Regex(
+            "^(por favor[, ]*)?(ei[, ]*|o[, ]*)?" +
+                "(pesquisa|pesquise|procura|procurar|busca|" +
+                "buscar|acha|encontra|me mostra|mostra|" +
+                "me manda|manda|me passa|passa)\\b"
+        )
+        if (imperative.containsMatchIn(text)) return true
+        // Pedido explícito em qualquer ponto da frase curta.
+        val explicit = Regex(
+            "\\b(quero que (voce )?|preciso que (voce )?|" +
+                "pode|consegue|faz|faca|faz uma|fazer uma) " +
+                "(pesquis\\w*|procur\\w*|busc\\w*|ach[ae]|" +
+                "encontr\\w*)\\b|" +
+                "\\b(pesquisa|procura|busca) " +
+                "(na internet|no google|na web|no youtube|" +
+                "pra mim|para mim)\\b|" +
+                "\\b(me )?(mostra|manda|passa) " +
+                "(um |o )?(video|link)\\b"
+        )
+        if (explicit.containsMatchIn(text)) return true
+        // "vídeo de X" / "no youtube" soltos no começo são
+        // pedido; no meio do papo, não.
+        if (Regex(
+                "^(um |o )?video (de|do|da|sobre)\\b"
+            ).containsMatchIn(text)
+        ) {
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Regra dele de confirmação (v3.16): ele escreveu no
+     * Cérebro para não pesquisar automaticamente sem
+     * autorização, pedindo Sim/Não na tela — e ela sabia
+     * da regra mas executou direto no teste ("pesquisa
+     * Fer Studio"). A validação agora é do aplicativo:
+     * se a regra escrita menciona pesquisa + confirmação/
+     * autorização, nenhuma pesquisa sai sem o Sim dele.
+     */
+    fun ruleRequiresConfirmation(brainOrRules: String): Boolean {
+        val text = plain(brainOrRules)
+        if (!Regex("pesquis\\w*|busc\\w*|procur\\w*")
+                .containsMatchIn(text)
+        ) {
+            return false
+        }
+        return Regex(
+            "confirm|autoriz|sim ou nao|pergunt\\w* antes|" +
+                "nao pesquis\\w* (de forma )?automatic|" +
+                "sem (a minha |minha )?autorizacao|" +
+                "antes de pesquisar"
+        ).containsMatchIn(text)
+    }
 
     /** O pedido é de vídeo (YouTube)? */
     fun wantsVideo(spoken: String): Boolean =

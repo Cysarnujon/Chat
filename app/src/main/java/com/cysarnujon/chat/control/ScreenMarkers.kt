@@ -1,6 +1,10 @@
 package com.cysarnujon.chat.control
 
+import android.animation.ValueAnimator
 import android.content.Context
+import android.graphics.LinearGradient
+import android.graphics.Shader
+import android.view.animation.DecelerateInterpolator
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -121,9 +125,30 @@ object ScreenMarkers {
             super.onDraw(canvas)
             val w = width.toFloat()
             val h = height.toFloat()
+            // Mãozinha mais bonita (v3.16): degradê da cor
+            // do tema clareando para cima + sombra suave,
+            // em vez da cor chapada que ele achou feia.
+            val baseColor = cursorWithAlpha(240)
+            val lightColor = Color.argb(
+                240,
+                (Color.red(baseColor) +
+                    (255 - Color.red(baseColor)) * 0.45f).toInt(),
+                (Color.green(baseColor) +
+                    (255 - Color.green(baseColor)) * 0.45f).toInt(),
+                (Color.blue(baseColor) +
+                    (255 - Color.blue(baseColor)) * 0.45f).toInt()
+            )
             val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = cursorWithAlpha(235)
+                shader = LinearGradient(
+                    0f, 0f, 0f, h,
+                    lightColor, baseColor,
+                    Shader.TileMode.CLAMP
+                )
                 style = Paint.Style.FILL
+                setShadowLayer(
+                    w * 0.06f, w * 0.03f, h * 0.045f,
+                    Color.argb(140, 0, 0, 0)
+                )
             }
             val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = Color.argb(235, 20, 20, 20)
@@ -541,8 +566,51 @@ object ScreenMarkers {
         )
     }
 
+    /**
+     * Move o cursor NA HORA, sem animação (v3.16): o
+     * direcional flutuante e o touchpad dele precisam de
+     * resposta imediata ao dedo, sem fila de animação.
+     */
+    fun moveCursorDirect(
+        context: Context, fx: Float, fy: Float
+    ): Boolean {
+        val metrics = context.applicationContext
+            .resources.displayMetrics
+        val x = (fx.coerceIn(0f, 1f) * metrics.widthPixels).toInt()
+        val y = (fy.coerceIn(0f, 1f) * metrics.heightPixels).toInt()
+        cursorX = x
+        cursorY = y
+        mainHandler.post {
+            cursorAnimator?.cancel()
+            val view = cursorView
+            if (view == null) {
+                showCursor(
+                    context, "cursor", Rect(x, y, x + 1, y + 1),
+                    allowOwnPackage = true
+                )
+                return@post
+            }
+            val wm = windowManager ?: return@post
+            val params =
+                view.layoutParams as WindowManager.LayoutParams
+            params.x = x - params.width / 2
+            params.y = y - params.height / 2
+            try {
+                wm.updateViewLayout(view, params)
+            } catch (_: Exception) {
+            }
+        }
+        return true
+    }
+
     private var highlightView: View? = null
     private var cursorHideRunnable: Runnable? = null
+    // Animador único do cursor (v3.16): antes cada movimento
+    // enfileirava 10 passos com atraso e os movimentos se
+    // atropelavam — na tela dele a mãozinha andava bugada/
+    // travando, em qualquer tema. Agora um animador só,
+    // cancelando o anterior, com desaceleração suave.
+    private var cursorAnimator: ValueAnimator? = null
 
     /**
      * Move o cursor até o centro do alvo (thread qualquer).
@@ -580,7 +648,7 @@ object ScreenMarkers {
             windowManager = wm
             val density = appContext.resources.displayMetrics.density
             fun dp(value: Int): Int = (value * density).toInt()
-            val size = dp(30)
+            val size = dp(28)
             var view = cursorView
             if (view == null) {
                 view = HandCursorView(appContext).apply {
@@ -621,23 +689,47 @@ object ScreenMarkers {
             val params = view.layoutParams as WindowManager.LayoutParams
             val fromX = params.x + size / 2
             val fromY = params.y + size / 2
-            val steps = 10
-            for (step in 1..steps) {
-                mainHandler.postDelayed({
-                    if (cursorView !== view) return@postDelayed
-                    val fraction = step.toFloat() / steps
+            cursorX = targetX
+            cursorY = targetY
+            cursorAnimator?.cancel()
+            val distance = kotlin.math.hypot(
+                (targetX - fromX).toFloat(),
+                (targetY - fromY).toFloat()
+            )
+            if (distance < 2f) {
+                params.x = targetX - size / 2
+                params.y = targetY - size / 2
+                try {
+                    wm.updateViewLayout(view, params)
+                } catch (_: Exception) {
+                }
+            } else {
+                val animator = ValueAnimator.ofFloat(0f, 1f)
+                animator.duration =
+                    (160 + distance * 0.28f).toLong()
+                        .coerceIn(160L, 480L)
+                animator.interpolator =
+                    DecelerateInterpolator(1.6f)
+                animator.addUpdateListener { anim ->
+                    if (cursorView !== view) {
+                        anim.cancel()
+                        return@addUpdateListener
+                    }
+                    val fraction = anim.animatedValue as Float
                     params.x = (fromX +
-                        (targetX - fromX) * fraction).toInt() - size / 2
+                        (targetX - fromX) * fraction)
+                        .toInt() - size / 2
                     params.y = (fromY +
-                        (targetY - fromY) * fraction).toInt() - size / 2
+                        (targetY - fromY) * fraction)
+                        .toInt() - size / 2
                     try {
                         wm.updateViewLayout(view, params)
                     } catch (_: Exception) {
                     }
-                }, step * 32L)
+                }
+                cursorAnimator = animator
+                animator.start()
             }
-            cursorX = targetX
-            cursorY = targetY
             cursorLabel = pkg
             cursorHideRunnable?.let {
                 mainHandler.removeCallbacks(it)
@@ -657,6 +749,8 @@ object ScreenMarkers {
     }
 
     private fun hideCursorLocked() {
+        cursorAnimator?.cancel()
+        cursorAnimator = null
         cursorHideRunnable?.let { mainHandler.removeCallbacks(it) }
         cursorHideRunnable = null
         val view = cursorView

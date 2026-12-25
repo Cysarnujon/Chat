@@ -7,11 +7,14 @@ import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
+import android.net.wifi.WifiManager
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
@@ -21,11 +24,19 @@ import java.net.SocketTimeoutException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.security.KeyFactory
 import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.Signature
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.spec.PKCS8EncodedKeySpec
+import java.util.Calendar
+import java.util.Date
+import java.util.TimeZone
 import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -38,7 +49,6 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
-import javax.security.auth.x500.X500Principal
 
 /**
  * Controle da TV (v3.16 — pedido dele: "será que a gente
@@ -52,7 +62,9 @@ import javax.security.auth.x500.X500Principal
  *    o código de 6 caracteres que a TV mostra (ele digita
  *    no aplicativo, nunca no chat) e controle na 6466,
  *    tudo TLS com certificado próprio guardado no
- *    AndroidKeyStore do aparelho. Mensagens protobuf
+ *    arquivo PKCS12 interno do aplicativo, do mesmo
+ *    jeito do teclado dele que já conecta nesta TV
+ *    (v3.16.3). Mensagens protobuf
  *    escritas à mão (varint + campos), sem biblioteca nova.
  * 2. JointSpace da Philips (HTTP 1925) como reserva para
  *    modelos que aceitam sem pareamento.
@@ -99,8 +111,14 @@ object TvControl {
     private const val KEY_ALIAS = "chat_tv_remote"
     private const val PAIR_PORT = 6467
     private const val REMOTE_PORT = 6466
-    // PING|KEY|POWER|VOLUME|APP_LINK
-    private const val FEATURES = 1 or 2 or 32 or 64 or 512
+    // PING|KEY|IME|POWER|VOLUME|APP_LINK = 615, como
+    // no teclado; intersectado com o que a TV anuncia.
+    private const val FEATURES = 615
+    private const val IDENTITY_FILE = "tv_identity.p12"
+    private const val IDENTITY_ALIAS = "tv"
+    // Senha interna do arquivo de identidade; nunca vai
+    // para tela, diagnóstico nem conversa.
+    private const val IDENTITY_PASS = "chat-tv-identidade"
 
     data class FoundTv(val name: String, val host: String)
 
@@ -116,9 +134,22 @@ object TvControl {
     fun tvName(context: Context): String =
         prefs(context).getString("name", "") ?: ""
 
-    fun isPaired(context: Context): Boolean =
-        prefs(context).getBoolean("paired", false) &&
-            host(context).isNotBlank()
+    fun isPaired(context: Context): Boolean {
+        if (!prefs(context).getBoolean("paired", false) ||
+            host(context).isBlank()
+        ) {
+            return false
+        }
+        // v3.16.3: identidade nova em arquivo PKCS12
+        // (jeito do teclado). Pareamento Google antigo,
+        // do AndroidKeyStore, não vale mais: parear de
+        // novo uma vez. Philips continua valendo.
+        return route(context) == "philips" ||
+            identityFile(context).exists()
+    }
+
+    private fun identityFile(context: Context): File =
+        File(context.applicationContext.filesDir, IDENTITY_FILE)
 
     /** Rota pareada: "google", "philips" ou "" (nenhuma). */
     fun route(context: Context): String =
@@ -241,6 +272,10 @@ object TvControl {
         } catch (_: Exception) {
         }
         clearJsCreds(context)
+        try {
+            identityFile(context).delete()
+        } catch (_: Exception) {
+        }
         prefs(context).edit().clear().apply()
     }
 
@@ -273,9 +308,67 @@ object TvControl {
     fun discover(context: Context, timeoutMs: Long = 4500): List<FoundTv> {
         val found = LinkedHashMap<String, FoundTv>()
         val latch = CountDownLatch(1)
-        val nsd = context.applicationContext
-            .getSystemService(NsdManager::class.java)
+        val app = context.applicationContext
+        val nsd = app.getSystemService(NsdManager::class.java)
             ?: return emptyList()
+        // Multicast lock como no teclado: sem ele alguns
+        // aparelhos não enxergam a TV na descoberta.
+        val multicastLock = try {
+            (app.getSystemService(Context.WIFI_SERVICE)
+                as? WifiManager)
+                ?.createMulticastLock("chat-tv-discovery")
+                ?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+        } catch (_: Exception) {
+            null
+        }
+        // Resoluções serializadas em fila (antes do
+        // Android 14 só uma por vez é confiável), igual
+        // ao teclado.
+        val resolveQueue = ArrayDeque<NsdServiceInfo>()
+        var resolving = false
+        fun resolveNextLocked() {
+            if (resolving) return
+            val next = resolveQueue.removeFirstOrNull() ?: return
+            resolving = true
+            try {
+                nsd.resolveService(
+                    next,
+                    object : NsdManager.ResolveListener {
+                        override fun onResolveFailed(
+                            info: NsdServiceInfo, errorCode: Int
+                        ) {
+                            synchronized(resolveQueue) {
+                                resolving = false
+                                resolveNextLocked()
+                            }
+                        }
+
+                        override fun onServiceResolved(
+                            info: NsdServiceInfo
+                        ) {
+                            synchronized(resolveQueue) {
+                                resolving = false
+                                resolveNextLocked()
+                            }
+                            val ip = info.host?.hostAddress
+                                ?: return
+                            synchronized(found) {
+                                found[ip] = FoundTv(
+                                    info.serviceName
+                                        .ifBlank { "TV" },
+                                    ip
+                                )
+                            }
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+                resolving = false
+            }
+        }
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) {}
             override fun onDiscoveryStopped(serviceType: String) {}
@@ -291,30 +384,9 @@ object TvControl {
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
             override fun onServiceFound(serviceInfo: NsdServiceInfo) {
-                try {
-                    nsd.resolveService(
-                        serviceInfo,
-                        object : NsdManager.ResolveListener {
-                            override fun onResolveFailed(
-                                info: NsdServiceInfo, errorCode: Int
-                            ) {}
-
-                            override fun onServiceResolved(
-                                info: NsdServiceInfo
-                            ) {
-                                val ip = info.host?.hostAddress
-                                    ?: return
-                                synchronized(found) {
-                                    found[ip] = FoundTv(
-                                        info.serviceName
-                                            .ifBlank { "TV" },
-                                        ip
-                                    )
-                                }
-                            }
-                        }
-                    )
-                } catch (_: Exception) {
+                synchronized(resolveQueue) {
+                    resolveQueue.addLast(serviceInfo)
+                    resolveNextLocked()
                 }
             }
         }
@@ -331,106 +403,292 @@ object TvControl {
                 nsd.stopServiceDiscovery(listener)
             } catch (_: Exception) {
             }
+            try {
+                if (multicastLock?.isHeld == true) {
+                    multicastLock.release()
+                }
+            } catch (_: Exception) {
+            }
         }
-        // Espera resoluções atrasadas um instante.
         Thread.sleep(400)
         return synchronized(found) { found.values.toList() }
     }
 
     // ---------- certificado próprio ----------
 
-    private fun ensureKeyPair() {
-        val ks = KeyStore.getInstance("AndroidKeyStore")
-        ks.load(null)
-        if (ks.containsAlias(KEY_ALIAS)) return
-        val generator = KeyPairGenerator.getInstance(
-            KeyProperties.KEY_ALGORITHM_RSA, "AndroidKeyStore"
-        )
-        val now = System.currentTimeMillis()
-        generator.initialize(
-            KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_SIGN or
-                    KeyProperties.PURPOSE_VERIFY
-            )
-                .setKeySize(2048)
-                .setCertificateSubject(
-                    X500Principal("CN=Chat, O=Cysarnujon, C=BR")
-                )
-                .setCertificateSerialNumber(BigInteger.ONE)
-                .setCertificateNotBefore(
-                    java.util.Date(now - 86_400_000L)
-                )
-                .setCertificateNotAfter(
-                    java.util.Date(now + 10L * 365 * 86_400_000L)
-                )
-                .setDigests(
-                    KeyProperties.DIGEST_SHA256,
-                    KeyProperties.DIGEST_SHA1
-                )
-                .setSignaturePaddings(
-                    KeyProperties.SIGNATURE_PADDING_RSA_PKCS1,
-                    // TLS 1.3 assina com RSA-PSS; sem isto o
-                    // handshake morria com erro RSA interno
-                    // (teste real dele, 2026-12-25).
-                    KeyProperties.SIGNATURE_PADDING_RSA_PSS
-                )
-                .build()
-        )
-        generator.generateKeyPair()
-    }
-
-    private fun clientCertificate(): X509Certificate? {
-        ensureKeyPair()
-        val ks = KeyStore.getInstance("AndroidKeyStore")
-        ks.load(null)
-        return ks.getCertificate(KEY_ALIAS) as? X509Certificate
-    }
-
-    private fun sslContext(): SSLContext {
-        ensureKeyPair()
-        val ks = KeyStore.getInstance("AndroidKeyStore")
-        ks.load(null)
-        val kmf = KeyManagerFactory.getInstance(
-            KeyManagerFactory.getDefaultAlgorithm()
-        )
-        kmf.init(ks, null)
-        // A TV usa certificado autoassinado: aceitar é o
-        // desenho do protocolo; a confiança vem do código
-        // de pareamento, não de uma autoridade.
-        val trustAll = arrayOf<TrustManager>(
-            object : X509TrustManager {
-                override fun checkClientTrusted(
-                    chain: Array<out X509Certificate>?,
-                    authType: String?
-                ) {}
-
-                override fun checkServerTrusted(
-                    chain: Array<out X509Certificate>?,
-                    authType: String?
-                ) {}
-
-                override fun getAcceptedIssuers():
-                    Array<X509Certificate> = emptyArray()
+    /**
+     * Identidade do cliente do jeito do teclado dele
+     * (que já conecta nesta TV): RSA-2048 com
+     * certificado autoassinado DER manual (CA:TRUE,
+     * keyUsage, SAN localhost, CN único com sufixo,
+     * serial aleatório, 10 anos), guardada em arquivo
+     * PKCS12 interno. Gerar uma vez e reusar; trocar
+     * exige parear de novo.
+     */
+    private fun loadOrCreateIdentity(
+        context: Context
+    ): Pair<X509Certificate, PrivateKey> {
+        val file = identityFile(context)
+        val password = IDENTITY_PASS.toCharArray()
+        if (file.exists()) {
+            try {
+                val ks = KeyStore.getInstance("PKCS12")
+                FileInputStream(file).use {
+                    ks.load(it, password)
+                }
+                val cert = ks.getCertificate(IDENTITY_ALIAS)
+                    as? X509Certificate
+                val key = ks.getKey(IDENTITY_ALIAS, password)
+                    as? PrivateKey
+                if (cert != null && key != null) {
+                    return cert to key
+                }
+            } catch (_: Exception) {
+                try { file.delete() } catch (_: Exception) {}
             }
+        }
+        val (certDer, keyPkcs8) = generateIdentity()
+        val cert = CertificateFactory.getInstance("X.509")
+            .generateCertificate(certDer.inputStream())
+            as X509Certificate
+        val key = KeyFactory.getInstance("RSA").generatePrivate(
+            PKCS8EncodedKeySpec(keyPkcs8)
         )
-        return SSLContext.getInstance("TLS").apply {
-            init(kmf.keyManagers, trustAll, null)
+        val ks = KeyStore.getInstance("PKCS12").apply {
+            load(null, null)
+            setKeyEntry(
+                IDENTITY_ALIAS, key, password, arrayOf(cert)
+            )
+        }
+        FileOutputStream(file).use { ks.store(it, password) }
+        return cert to key
+    }
+
+    private fun generateIdentity(): Pair<ByteArray, ByteArray> {
+        val keyPair = KeyPairGenerator.getInstance("RSA").apply {
+            initialize(2048, SecureRandom())
+        }.generateKeyPair()
+        val suffix = ByteArray(4)
+            .also { SecureRandom().nextBytes(it) }
+            .joinToString("") { "%02X".format(it.toInt() and 0xFF) }
+        val name = derName("Chat $suffix")
+        val now = System.currentTimeMillis()
+        val notBefore = Date(now - 24L * 60 * 60 * 1000)
+        val notAfter = Date(now + 10L * 365 * 24 * 60 * 60 * 1000)
+        val serial = BigInteger(63, SecureRandom())
+            .add(BigInteger.ONE)
+        val algorithmId = derSequence(
+            derOid(intArrayOf(1, 2, 840, 113549, 1, 1, 11)) +
+                derNull()
+        )
+        val extensions = derSequence(
+            derSequence(
+                derOid(intArrayOf(2, 5, 29, 19)) +
+                    derBoolean(true) +
+                    derOctetString(
+                        derSequence(derBoolean(true))
+                    )
+            ) +
+                derSequence(
+                    derOid(intArrayOf(2, 5, 29, 15)) +
+                        derBoolean(true) +
+                        derOctetString(
+                            derBitString(
+                                byteArrayOf(0xA4.toByte()),
+                                unusedBits = 2
+                            )
+                        )
+                ) +
+                derSequence(
+                    derOid(intArrayOf(2, 5, 29, 17)) +
+                        derOctetString(
+                            derSequence(
+                                derTlv(
+                                    0x82,
+                                    "localhost".toByteArray(
+                                        Charsets.US_ASCII
+                                    )
+                                )
+                            )
+                        )
+                )
+        )
+        val tbs = derSequence(
+            derTlv(0xA0, derInteger(BigInteger.valueOf(2))) +
+                derInteger(serial) +
+                algorithmId +
+                name +
+                derSequence(
+                    derTime(notBefore) + derTime(notAfter)
+                ) +
+                name +
+                keyPair.public.encoded +
+                derTlv(0xA3, extensions)
+        )
+        val signature = Signature.getInstance("SHA256withRSA")
+            .apply {
+                initSign(keyPair.private)
+                update(tbs)
+            }.sign()
+        val certificate = derSequence(
+            tbs + algorithmId +
+                derBitString(signature, unusedBits = 0)
+        )
+        return certificate to keyPair.private.encoded
+    }
+
+    private fun derLength(length: Int): ByteArray = when {
+        length < 128 -> byteArrayOf(length.toByte())
+        length < 256 -> byteArrayOf(0x81.toByte(), length.toByte())
+        else -> byteArrayOf(
+            0x82.toByte(), (length ushr 8).toByte(),
+            (length and 0xFF).toByte()
+        )
+    }
+
+    private fun derTlv(tag: Int, content: ByteArray): ByteArray =
+        byteArrayOf(tag.toByte()) + derLength(content.size) + content
+
+    private fun derSequence(content: ByteArray): ByteArray =
+        derTlv(0x30, content)
+
+    private fun derSet(content: ByteArray): ByteArray =
+        derTlv(0x31, content)
+
+    private fun derInteger(value: BigInteger): ByteArray =
+        derTlv(0x02, value.toByteArray())
+
+    private fun derBoolean(value: Boolean): ByteArray =
+        derTlv(0x01, byteArrayOf(if (value) 0xFF.toByte() else 0))
+
+    private fun derNull(): ByteArray = byteArrayOf(0x05, 0x00)
+
+    private fun derOctetString(content: ByteArray): ByteArray =
+        derTlv(0x04, content)
+
+    private fun derBitString(
+        content: ByteArray, unusedBits: Int
+    ): ByteArray =
+        derTlv(0x03, byteArrayOf(unusedBits.toByte()) + content)
+
+    private fun derOid(arcs: IntArray): ByteArray {
+        val body = ArrayList<Byte>()
+        body.add((arcs[0] * 40 + arcs[1]).toByte())
+        for (arc in arcs.drop(2)) {
+            val encoded = ArrayList<Byte>()
+            var value = arc
+            encoded.add((value and 0x7F).toByte())
+            value = value ushr 7
+            while (value > 0) {
+                encoded.add(((value and 0x7F) or 0x80).toByte())
+                value = value ushr 7
+            }
+            body.addAll(encoded.reversed())
+        }
+        return derTlv(0x06, ByteArray(body.size) { body[it] })
+    }
+
+    private fun derName(commonName: String): ByteArray =
+        derSequence(
+            derSet(
+                derSequence(
+                    derOid(intArrayOf(2, 5, 4, 3)) +
+                        derTlv(
+                            0x0C,
+                            commonName.toByteArray(Charsets.UTF_8)
+                        )
+                )
+            )
+        )
+
+    private fun derTime(date: Date): ByteArray {
+        val calendar = Calendar.getInstance(
+            TimeZone.getTimeZone("UTC")
+        ).apply { time = date }
+        val year = calendar.get(Calendar.YEAR)
+        val rest = "%02d%02d%02d%02d%02dZ".format(
+            calendar.get(Calendar.MONTH) + 1,
+            calendar.get(Calendar.DAY_OF_MONTH),
+            calendar.get(Calendar.HOUR_OF_DAY),
+            calendar.get(Calendar.MINUTE),
+            calendar.get(Calendar.SECOND)
+        )
+        return if (year in 1950..2049) {
+            derTlv(
+                0x17,
+                ("%02d".format(year % 100) + rest)
+                    .toByteArray(Charsets.US_ASCII)
+            )
+        } else {
+            derTlv(
+                0x18,
+                ("%04d".format(year) + rest)
+                    .toByteArray(Charsets.US_ASCII)
+            )
         }
     }
 
-    private fun connectTls(host: String, port: Int): SSLSocket {
-        val socket = sslContext().socketFactory
-            .createSocket() as SSLSocket
-        // O protocolo da TV é TLS 1.2 (como nas
-        // implementações conhecidas do Android TV Remote
-        // v2). Com TLS 1.3 o certificado cliente teria
-        // que assinar em RSA-PSS e a chave já criada no
-        // aparelho dele (só PKCS1) fazia o handshake
-        // falhar com "RSA routines internal error".
-        socket.enabledProtocols = arrayOf("TLSv1.2")
-        socket.connect(InetSocketAddress(host, port), 8000)
-        socket.soTimeout = 12000
+    /** Captura o certificado da TV para o secret. */
+    private class CapturingTrustManager : X509TrustManager {
+        @Volatile
+        var serverChain: Array<X509Certificate>? = null
+            private set
+
+        override fun checkClientTrusted(
+            chain: Array<out X509Certificate>?,
+            authType: String?
+        ) {}
+
+        override fun checkServerTrusted(
+            chain: Array<out X509Certificate>?,
+            authType: String?
+        ) {
+            if (!chain.isNullOrEmpty()) {
+                @Suppress("UNCHECKED_CAST")
+                serverChain = chain as Array<X509Certificate>
+            }
+        }
+
+        override fun getAcceptedIssuers():
+            Array<X509Certificate> = emptyArray()
+    }
+
+    private fun clientCertificate(
+        context: Context
+    ): X509Certificate = loadOrCreateIdentity(context).first
+
+    private fun sslContext(
+        context: Context,
+        trustManager: CapturingTrustManager
+    ): SSLContext {
+        val (cert, key) = loadOrCreateIdentity(context)
+        val password = IDENTITY_PASS.toCharArray()
+        val ks = KeyStore.getInstance("PKCS12").apply {
+            load(null, null)
+            setKeyEntry(IDENTITY_ALIAS, key, password, arrayOf(cert))
+        }
+        val kmf = KeyManagerFactory.getInstance(
+            KeyManagerFactory.getDefaultAlgorithm()
+        ).apply { init(ks, password) }
+        // TV autoassinada: confiança vem do pareamento.
+        return SSLContext.getInstance("TLS").apply {
+            init(kmf.keyManagers, arrayOf<TrustManager>(trustManager), null)
+        }
+    }
+
+    private fun connectTls(
+        context: Context, host: String, port: Int,
+        trustManager: CapturingTrustManager =
+            CapturingTrustManager()
+    ): SSLSocket {
+        val socket = sslContext(context, trustManager)
+            .socketFactory.createSocket() as SSLSocket
+        // Sem forçar TLS 1.2: com a chave em arquivo
+        // (como no teclado) a assinatura RSA-PSS do
+        // TLS 1.3 funciona; o problema antigo era a
+        // chave do AndroidKeyStore.
+        socket.connect(InetSocketAddress(host, port), 10000)
+        socket.soTimeout = 15000
         socket.startHandshake()
         return socket
     }
@@ -604,9 +862,12 @@ object TvControl {
     ): JSONObject {
         var socket: SSLSocket? = null
         return try {
-            socket = connectTls(host, PAIR_PORT)
+            val trustManager = CapturingTrustManager()
+            socket = connectTls(
+                context, host, PAIR_PORT, trustManager
+            )
             recordDiag(context, "google 6467: TLS ok")
-            socket.soTimeout = 7000
+            socket.soTimeout = 15000
             val input = BufferedInputStream(socket.inputStream)
             val output = socket.outputStream
             fun send(payload: ByteArray) {
@@ -615,16 +876,41 @@ object TvControl {
                 output.write(frame(message))
                 output.flush()
             }
-            val encoding = intField(1, 3) + intField(2, 6)
-            fun sendConfiguration() {
-                send(
-                    bytesField(
-                        30,
-                        bytesField(1, encoding) + intField(2, 1)
+            // Ordem exata do teclado dele, que já conecta
+            // nesta TV: pedido -> ack, opções do cliente
+            // -> opções da TV, configuração -> ack (a TV
+            // mostra o código). Antes o Chat nunca enviava
+            // as opções do cliente e a TV não mostrava
+            // código nenhum.
+            fun expect(kind: Int) {
+                while (true) {
+                    val message = readMessage(input)
+                        ?: throw IllegalStateException(
+                            "TV fechou o pareamento"
+                        )
+                    val fields = parseFields(message)
+                    val status =
+                        (fields[2]?.firstOrNull() as? Long)
+                            ?: 200L
+                    recordDiag(
+                        context,
+                        "google 6467: campos=" +
+                            fields.keys.sorted()
+                                .joinToString(",") +
+                            " status=$status"
                     )
-                )
+                    if (status != 200L && status != 0L) {
+                        throw IllegalStateException(
+                            "TV recusou o pareamento " +
+                                "(status $status)"
+                        )
+                    }
+                    if (fields.containsKey(kind)) return
+                    // Fora de ordem: ignora até a esperada.
+                }
             }
-            // service_name é o nome do serviço do protocolo
+            val encoding = intField(1, 3) + intField(2, 6)
+            // service_name é o serviço do protocolo
             // ("atvremote"), não o pacote do aplicativo.
             send(
                 bytesField(
@@ -633,70 +919,29 @@ object TvControl {
                         stringField(2, "Chat")
                 )
             )
-            var acked = false
-            var configSent = false
-            var configured = false
-            val deadline = System.currentTimeMillis() + 25000
-            while (System.currentTimeMillis() < deadline &&
-                !configured
-            ) {
-                val message = try {
-                    readMessage(input)
-                } catch (_: SocketTimeoutException) {
-                    // TV confirmou o pedido mas não mandou
-                    // opções: manda a configuração mesmo assim.
-                    if (acked && !configSent) {
-                        sendConfiguration()
-                        configSent = true
-                        continue
-                    }
+            expect(11)
+            send(
+                bytesField(
+                    20,
+                    bytesField(1, encoding) + intField(3, 1)
+                )
+            )
+            expect(20)
+            send(
+                bytesField(
+                    30,
+                    bytesField(1, encoding) + intField(2, 1)
+                )
+            )
+            expect(31)
+            val serverCert = trustManager.serverChain
+                ?.firstOrNull()
+                ?: try {
+                    socket.session.peerCertificates
+                        .firstOrNull() as? X509Certificate
+                } catch (_: Exception) {
                     null
-                } ?: break
-                val fields = parseFields(message)
-                val status = (fields[2]?.firstOrNull() as? Long)
-                    ?: 200L
-                recordDiag(
-                    context,
-                    "google 6467: campos=" +
-                        fields.keys.sorted().joinToString(",") +
-                        " status=$status"
-                )
-                if (status != 200L) {
-                    socket.close()
-                    return err(
-                        "A TV recusou o pareamento do " +
-                            "Google (status $status)."
-                    )
                 }
-                when {
-                    fields.containsKey(31) -> configured = true
-                    fields.containsKey(20) -> {
-                        // Opções da TV: responde a configuração.
-                        if (!configSent) {
-                            sendConfiguration()
-                            configSent = true
-                        }
-                    }
-                    fields.containsKey(11) -> acked = true
-                }
-            }
-            if (!configured) {
-                socket.close()
-                recordDiag(
-                    context,
-                    "google 6467: sem ack de configuração " +
-                        "acked=$acked config=$configSent"
-                )
-                return err(
-                    "A TV não mostrou o código do Google."
-                )
-            }
-            val serverCert = try {
-                socket.session.peerCertificates
-                    .firstOrNull() as? X509Certificate
-            } catch (_: Exception) {
-                null
-            }
             pairingSession = PairingSession(
                 host, socket, input, serverCert, kind = "google"
             )
@@ -715,8 +960,10 @@ object TvControl {
             }
             val kind = when (e) {
                 is ConnectException -> "porta 6467 recusada"
-                is SocketTimeoutException -> "6467 sem resposta (timeout)"
-                is SSLException -> "6467 falhou na segurança TLS"
+                is SocketTimeoutException ->
+                    "6467 sem resposta (timeout)"
+                is SSLException ->
+                    "6467 falhou na segurança TLS"
                 else -> "6467 ${e.javaClass.simpleName}"
             }
             recordDiag(
@@ -948,7 +1195,7 @@ object TvControl {
         val input = session.input
             ?: return err("Pareamento perdido. Toque em Parear.")
         return try {
-            val clientKey = clientCertificate()?.publicKey
+            val clientKey = clientCertificate(context).publicKey
                 as? RSAPublicKey
                 ?: return err("Não consegui preparar o certificado.")
             val serverKey = session.serverCert?.publicKey
@@ -957,14 +1204,17 @@ object TvControl {
                     "A TV não apresentou certificado. " +
                         "Tente parear de novo."
                 )
+            // Bytes sem sinal no formato do teclado/
+            // referência: hex com zero à esquerda se
+            // ímpar. Secret = SHA-256(módulo cliente,
+            // expoente cliente, módulo TV, expoente TV,
+            // 4 últimos caracteres do código em bytes).
             fun unsigned(value: BigInteger): ByteArray {
-                val bytes = value.toByteArray()
-                return if (bytes.size > 1 &&
-                    bytes[0].toInt() == 0
-                ) {
-                    bytes.copyOfRange(1, bytes.size)
-                } else {
-                    bytes
+                var hex = value.toString(16).uppercase()
+                if (hex.length % 2 == 1) hex = "0$hex"
+                return ByteArray(hex.length / 2) { i ->
+                    hex.substring(i * 2, i * 2 + 2)
+                        .toInt(16).toByte()
                 }
             }
             val codeBytes = ByteArray(3) { i ->
@@ -985,6 +1235,7 @@ object TvControl {
                         "Confira os 6 caracteres na tela dela."
                 )
             }
+            socket.soTimeout = 15000
             val output = socket.outputStream
             val message = intField(1, 2) + intField(2, 200) +
                 bytesField(40, bytesField(1, digest))
@@ -1066,6 +1317,17 @@ object TvControl {
     @Volatile
     var currentApp: String = ""
         private set
+    @Volatile
+    private var remoteReady: Boolean = false
+    @Volatile
+    var tvVolumeLevel: Int? = null
+        private set
+    @Volatile
+    var tvVolumeMax: Int? = null
+        private set
+    @Volatile
+    var tvMuted: Boolean? = null
+        private set
     private val remoteLock = Any()
 
     private fun closeRemote() {
@@ -1076,6 +1338,7 @@ object TvControl {
             }
             remoteSocket = null
             remoteHost = ""
+            remoteReady = false
         }
     }
 
@@ -1083,13 +1346,23 @@ object TvControl {
      * Garante a sessão de controle aberta (com leitor de
      * ping/estado). Bloqueante; null se não conectar.
      */
-    private fun ensureRemote(host: String): SSLSocket? {
+    private fun ensureRemote(
+        context: Context, host: String
+    ): SSLSocket? {
         synchronized(remoteLock) {
             val current = remoteSocket
             if (current != null && !current.isClosed &&
                 remoteHost == host
             ) {
-                return current
+                val deadline =
+                    System.currentTimeMillis() + 3000
+                while (!remoteReady &&
+                    System.currentTimeMillis() < deadline &&
+                    !current.isClosed
+                ) {
+                    Thread.sleep(100)
+                }
+                if (remoteReady) return current
             }
             try {
                 current?.close()
@@ -1097,13 +1370,16 @@ object TvControl {
             }
             remoteSocket = null
             val socket = try {
-                connectTls(host, REMOTE_PORT)
+                connectTls(context, host, REMOTE_PORT)
             } catch (_: Exception) {
                 return null
             }
             socket.soTimeout = 0
             remoteSocket = socket
             remoteHost = host
+            remoteReady = false
+            var activeFeatures = FEATURES
+            var startedOnce = false
             Thread {
                 try {
                     val input = BufferedInputStream(
@@ -1112,45 +1388,81 @@ object TvControl {
                     while (true) {
                         val message = readMessage(input) ?: break
                         val fields = parseFields(message)
+                        fun innerOf(field: Int): Map<Int, List<Any>> {
+                            val inner = fields[field]
+                                ?.firstOrNull() as? ByteArray
+                            return inner?.let { parseFields(it) }
+                                ?: emptyMap()
+                        }
                         when {
-                            // remote_configure: responde com
-                            // os recursos e ativa.
+                            // remote_configure da TV: responde
+                            // com features intersectadas e
+                            // deviceInfo como no teclado.
+                            // NÃO manda set_active ainda: só
+                            // quando a TV pedir.
                             fields.containsKey(1) -> {
+                                val tvFeatures =
+                                    (innerOf(1)[1]
+                                        ?.firstOrNull() as? Long)
+                                        ?.toInt() ?: 0
+                                activeFeatures =
+                                    if (tvFeatures != 0) {
+                                        FEATURES and tvFeatures
+                                    } else {
+                                        FEATURES
+                                    }
                                 val deviceInfo =
-                                    stringField(1, "Chat") +
-                                        stringField(2, "Cysarnujon") +
-                                        intField(3, 1) +
+                                    stringField(
+                                        1,
+                                        Build.MODEL ?: "Android"
+                                    ) +
                                         stringField(
-                                            5, "com.cysarnujon.chat"
+                                            2,
+                                            Build.MANUFACTURER
+                                                ?: "Android"
                                         ) +
-                                        stringField(6, "3.16.2")
+                                        intField(3, 1) +
+                                        stringField(4, "1") +
+                                        stringField(
+                                            5,
+                                            "com.cysarnujon.chat"
+                                        ) +
+                                        stringField(6, "3.16.3")
                                 sendRemote(
                                     socket,
                                     bytesField(
                                         1,
                                         intField(
-                                            1, FEATURES.toLong()
-                                        ) + bytesField(2, deviceInfo)
+                                            1,
+                                            activeFeatures
+                                                .toLong()
+                                        ) +
+                                            bytesField(
+                                                2, deviceInfo
+                                            )
                                     )
                                 )
+                            }
+                            // remote_set_active da TV ->
+                            // responde o nosso.
+                            fields.containsKey(2) -> {
                                 sendRemote(
                                     socket,
                                     bytesField(
                                         2,
                                         intField(
-                                            1, FEATURES.toLong()
+                                            1,
+                                            activeFeatures
+                                                .toLong()
                                         )
                                     )
                                 )
                             }
                             // ping -> pong com o mesmo valor.
                             fields.containsKey(8) -> {
-                                val inner = fields[8]
-                                    ?.firstOrNull() as? ByteArray
-                                val value = inner?.let {
-                                    parseFields(it)[1]
-                                        ?.firstOrNull() as? Long
-                                } ?: 0L
+                                val value = (innerOf(8)[1]
+                                    ?.firstOrNull() as? Long)
+                                    ?: 0L
                                 sendRemote(
                                     socket,
                                     bytesField(
@@ -1158,17 +1470,58 @@ object TvControl {
                                     )
                                 )
                             }
-                            // remote_start: ligada/desligada.
-                            fields.containsKey(40) -> {
-                                val inner = fields[40]
+                            // remote_ime_key_inject: app atual.
+                            fields.containsKey(20) -> {
+                                val appInfo = innerOf(20)[1]
                                     ?.firstOrNull() as? ByteArray
-                                val started = inner?.let {
-                                    parseFields(it)[1]
-                                        ?.firstOrNull() as? Long
+                                val pkg = appInfo?.let {
+                                    parseFields(it)[12]
+                                        ?.firstOrNull()
+                                        as? ByteArray
+                                }?.toString(Charsets.UTF_8)
+                                if (!pkg.isNullOrBlank()) {
+                                    currentApp = pkg
                                 }
+                            }
+                            // remote_start: ligada/desligada;
+                            // pronto ~500 ms depois, como
+                            // no teclado (tecla imediata se
+                            // perde em algumas TVs).
+                            fields.containsKey(40) -> {
+                                val started = innerOf(40)[1]
+                                    ?.firstOrNull() as? Long
                                 if (started != null) {
                                     tvIsOn = started != 0L
                                 }
+                                if (!startedOnce) {
+                                    startedOnce = true
+                                    Thread {
+                                        Thread.sleep(500)
+                                        if (remoteSocket ===
+                                            socket
+                                        ) {
+                                            remoteReady = true
+                                        }
+                                    }.apply {
+                                        isDaemon = true
+                                        start()
+                                    }
+                                }
+                            }
+                            // remote_set_volume_level.
+                            fields.containsKey(50) -> {
+                                val inner = innerOf(50)
+                                tvVolumeMax =
+                                    (inner[6]?.firstOrNull()
+                                        as? Long)?.toInt()
+                                tvVolumeLevel =
+                                    (inner[7]?.firstOrNull()
+                                        as? Long)?.toInt()
+                                tvMuted =
+                                    (inner[8]?.firstOrNull()
+                                        as? Long)?.let {
+                                        it != 0L
+                                    }
                             }
                         }
                     }
@@ -1178,6 +1531,7 @@ object TvControl {
                         if (remoteSocket === socket) {
                             remoteSocket = null
                             remoteHost = ""
+                            remoteReady = false
                         }
                     }
                 }
@@ -1186,8 +1540,30 @@ object TvControl {
                 name = "tv-remote-reader"
                 start()
             }
-            // Dá um instante para o configure/ativar.
-            Thread.sleep(450)
+            // Espera o handshake fechar (configure,
+            // set_active, start + 500 ms) antes de
+            // considerar conectado, como no teclado.
+            val deadline = System.currentTimeMillis() + 8000
+            while (!remoteReady &&
+                System.currentTimeMillis() < deadline &&
+                !socket.isClosed
+            ) {
+                Thread.sleep(100)
+            }
+            if (!remoteReady) {
+                recordDiag(
+                    context,
+                    "google 6466: handshake não fechou"
+                )
+                try { socket.close() } catch (_: Exception) {}
+                synchronized(remoteLock) {
+                    if (remoteSocket === socket) {
+                        remoteSocket = null
+                        remoteHost = ""
+                    }
+                }
+                return null
+            }
             return socket
         }
     }
@@ -1200,8 +1576,10 @@ object TvControl {
         }
     }
 
-    private fun sendKey(host: String, keyCode: Int): Boolean {
-        val socket = ensureRemote(host) ?: return false
+    private fun sendKey(
+        context: Context, host: String, keyCode: Int
+    ): Boolean {
+        val socket = ensureRemote(context, host) ?: return false
         return try {
             // remote_key_inject (campo 10), direção SHORT=3.
             sendRemote(
@@ -1219,8 +1597,10 @@ object TvControl {
         }
     }
 
-    private fun launchAppLink(host: String, link: String): Boolean {
-        val socket = ensureRemote(host) ?: return false
+    private fun launchAppLink(
+        context: Context, host: String, link: String
+    ): Boolean {
+        val socket = ensureRemote(context, host) ?: return false
         return try {
             // remote_app_link_launch_request (campo 90).
             sendRemote(
@@ -1769,8 +2149,8 @@ object TvControl {
                     "e no mesmo Wi-Fi."
             )
         }
-        if (route == "google" || paired) {
-            val remote = ensureRemote(host)
+        if ((route == "google" && paired) || paired) {
+            val remote = ensureRemote(context, host)
             if (remote != null) {
                 Thread.sleep(300)
                 recordDiag(context, "google 6466: conectado")
@@ -1864,7 +2244,7 @@ object TvControl {
             if (code == null) return 0
             var sent = 0
             repeat(repeat) {
-                if (sendKey(host, code)) {
+                if (sendKey(context, host, code)) {
                     sent++
                     if (repeat > 1) Thread.sleep(220)
                 }
@@ -1927,7 +2307,7 @@ object TvControl {
             null
         }
         if (route == "google" && link != null &&
-            launchAppLink(host, link)
+            launchAppLink(context, host, link)
         ) {
             Thread.sleep(800)
             return ok("Pedi para a TV abrir $app pelo Google TV.")

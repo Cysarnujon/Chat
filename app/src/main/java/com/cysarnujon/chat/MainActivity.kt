@@ -14878,6 +14878,24 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
     }
 
     Aviso(
+        "TV do jeito do teclado (v3.16.3)",
+        "A conexão com a TV foi refeita seguindo o " +
+            "teclado que já conecta nela: descoberta " +
+            "com a trava de rede, identidade própria " +
+            "guardada em arquivo e a ordem certa das " +
+            "mensagens de pareamento, que era o que " +
+            "faltava para o código aparecer. Como a " +
+            "identidade mudou, pareie de novo uma vez: " +
+            "TV ligada no mesmo Wi-Fi, Configurações, " +
+            "TV, Procurar, toque na sua TV, Parear e " +
+            "digite o código de 6 caracteres que ela " +
+            "mostrar. Depois disso ela controla volume, " +
+            "setinhas, aplicativos e ligar/desligar. " +
+            "A rota Philips continua como reserva e o " +
+            "Copiar diagnóstico continua sem código " +
+            "nem PIN."
+    )
+    Aviso(
         "TV Philips: duas rotas de pareamento (v3.16.2)",
         "No reteste a TV foi achada, mas o código do " +
             "Google não apareceu. Agora o Parear tenta " +

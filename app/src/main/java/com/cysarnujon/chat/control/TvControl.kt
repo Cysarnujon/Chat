@@ -1,27 +1,39 @@
 package com.cysarnujon.chat.control
 
 import android.content.Context
+import android.content.SharedPreferences
+import android.util.Base64
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
+import java.net.ConnectException
 import java.net.HttpURLConnection
+import java.net.SocketTimeoutException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.security.SecureRandom
 import java.security.cert.X509Certificate
 import java.security.interfaces.RSAPublicKey
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLException
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManager
@@ -69,7 +81,8 @@ object TvControl {
             "setinhas/OK/voltar/home, abrir aplicativos " +
             "como YouTube e trocar entrada. " +
             if (paired) {
-                "A TV está pareada" +
+                "A TV está pareada pela rota " +
+                    routeLabel(context) +
                     if (name.isNotBlank()) " ($name)." else "."
             } else {
                 "A TV ainda não está pareada: diga curto " +
@@ -107,6 +120,93 @@ object TvControl {
         prefs(context).getBoolean("paired", false) &&
             host(context).isNotBlank()
 
+    /** Rota pareada: "google", "philips" ou "" (nenhuma). */
+    fun route(context: Context): String =
+        prefs(context).getString("route", "") ?: ""
+
+    fun routeLabel(context: Context): String =
+        when (route(context)) {
+            "philips" -> "Philips (JointSpace)"
+            "google" -> "Google TV"
+            else -> "nenhuma"
+        }
+
+    private fun securePrefs(context: Context): SharedPreferences {
+        val app = context.applicationContext
+        return try {
+            val master = MasterKey.Builder(app)
+                .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
+                .build()
+            EncryptedSharedPreferences.create(
+                app, "chat_secure_keys", master,
+                EncryptedSharedPreferences
+                    .PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences
+                    .PrefValueEncryptionScheme.AES256_GCM
+            )
+        } catch (_: Exception) {
+            app.getSharedPreferences(
+                "chat_tv_secure_fallback", Context.MODE_PRIVATE
+            )
+        }
+    }
+
+    private fun jsUser(context: Context): String =
+        securePrefs(context).getString("tv_js_user", "") ?: ""
+
+    private fun jsPass(context: Context): String =
+        securePrefs(context).getString("tv_js_pass", "") ?: ""
+
+    private fun saveJsCreds(
+        context: Context, user: String, pass: String
+    ) {
+        securePrefs(context).edit()
+            .putString("tv_js_user", user)
+            .putString("tv_js_pass", pass).apply()
+    }
+
+    private fun clearJsCreds(context: Context) {
+        try {
+            securePrefs(context).edit()
+                .remove("tv_js_user").remove("tv_js_pass")
+                .apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    /**
+     * Diagnóstico técnico curto (portas e resultados, sem
+     * código, PIN nem credencial) para ele copiar e mandar
+     * ao Trevor. A tela mostra só mensagem curta.
+     */
+    fun diagnostic(context: Context): String {
+        val lines = prefs(context).getString("diag", "")
+            ?.takeIf { it.isNotBlank() }
+            ?: "Sem diagnóstico ainda. Toque em Parear ou " +
+                "Testar conexão primeiro."
+        return "TV ${tvName(context)} ${host(context)} " +
+            "rota=${route(context).ifBlank { "nenhuma" }} " +
+            "pareada=${isPaired(context)}\n" + lines
+    }
+
+    internal fun recordDiag(context: Context, line: String) {
+        try {
+            val clean = line.replace(
+                Regex("(?i)(auth_key|pin|codigo|senha)\\S*"),
+                "(removido)"
+            ).take(220)
+            val old = prefs(context).getString("diag", "") ?: ""
+            val stamp = java.text.SimpleDateFormat(
+                "HH:mm:ss", java.util.Locale.US
+            ).format(java.util.Date())
+            val all = (old + "\n" + stamp + " " + clean)
+                .trim().lines().takeLast(30)
+                .joinToString("\n")
+            prefs(context).edit().putString("diag", all).apply()
+        } catch (_: Exception) {
+        }
+    }
+
     fun saveAddress(context: Context, host: String, name: String = "") {
         prefs(context).edit()
             .putString("host", normalizeHost(host))
@@ -116,10 +216,17 @@ object TvControl {
             .apply()
     }
 
-    /** Desconecta neste aparelho (mantém o certificado). */
+    /**
+     * Desconecta neste aparelho e limpa as credenciais das
+     * duas rotas (Google e Philips).
+     */
     fun disconnect(context: Context) {
         closeRemote()
-        prefs(context).edit().putBoolean("paired", false).apply()
+        cancelPairing()
+        clearJsCreds(context)
+        prefs(context).edit()
+            .putBoolean("paired", false)
+            .putString("route", "").apply()
     }
 
     /** Revoga: apaga também o certificado de pareamento. */
@@ -133,6 +240,7 @@ object TvControl {
             }
         } catch (_: Exception) {
         }
+        clearJsCreds(context)
         prefs(context).edit().clear().apply()
     }
 
@@ -430,9 +538,13 @@ object TvControl {
      */
     class PairingSession internal constructor(
         val host: String,
-        internal val socket: SSLSocket,
-        internal val input: BufferedInputStream,
-        internal val serverCert: X509Certificate?
+        internal val socket: SSLSocket?,
+        internal val input: BufferedInputStream?,
+        internal val serverCert: X509Certificate?,
+        val kind: String = "google",
+        internal val jsDeviceId: String = "",
+        internal val jsAuthKey: String = "",
+        internal val jsTimestamp: Long = 0L
     )
 
     @Volatile
@@ -441,8 +553,9 @@ object TvControl {
     fun pairingWaiting(): Boolean = pairingSession != null
 
     /**
-     * Começa o pareamento: a TV deve mostrar o código.
-     * Bloqueante. Resultado em JSON (ok/erro).
+     * Começa o pareamento: tenta Google TV (6467) e, se a
+     * TV não responder por ali, tenta Philips JointSpace
+     * automaticamente (a TV mostra um PIN). Bloqueante.
      */
     fun startPairing(context: Context, rawHost: String): JSONObject {
         val host = normalizeHost(rawHost)
@@ -453,8 +566,47 @@ object TvControl {
             )
         }
         cancelPairing()
+        saveAddress(context, host)
+        val google = startGooglePairing(context, host)
+        if (google.optBoolean("ok", false)) return google
+        val philips = startJointSpacePairing(context, host)
+        if (philips.optBoolean("ok", false)) return philips
+        val message =
+            "A TV foi achada em $host, mas não abriu o " +
+                "pareamento nem pelo Google nem pela " +
+                "Philips. Confira na TV: ela ligada, no " +
+                "mesmo Wi-Fi, e em Configurações, " +
+                "Aplicativos, o serviço de controle " +
+                "remoto da TV ativado. Depois toque em " +
+                "Parear de novo. Se continuar, toque em " +
+                "Copiar diagnóstico e me mande."
+        recordDiag(context, "pareamento: as duas rotas falharam")
+        try {
+            FailureLog.record(
+                context, "Parear a TV",
+                "TV achada em $host, mas o pareamento não " +
+                    "abriu pelo Google nem pela Philips."
+            )
+        } catch (_: Exception) {
+        }
+        return err(message)
+    }
+
+    /**
+     * Google TV Remote v2 (Polo): fluxo sequencial —
+     * pedido, ack, opções da TV, configuração, ack (a TV
+     * mostra o código). Antes as três mensagens iam
+     * juntas e com nome de serviço errado, e a TV
+     * fechava sem mostrar código.
+     */
+    private fun startGooglePairing(
+        context: Context, host: String
+    ): JSONObject {
+        var socket: SSLSocket? = null
         return try {
-            val socket = connectTls(host, PAIR_PORT)
+            socket = connectTls(host, PAIR_PORT)
+            recordDiag(context, "google 6467: TLS ok")
+            socket.soTimeout = 7000
             val input = BufferedInputStream(socket.inputStream)
             val output = socket.outputStream
             fun send(payload: ByteArray) {
@@ -463,58 +615,80 @@ object TvControl {
                 output.write(frame(message))
                 output.flush()
             }
-            // PairingRequest (campo 10).
+            val encoding = intField(1, 3) + intField(2, 6)
+            fun sendConfiguration() {
+                send(
+                    bytesField(
+                        30,
+                        bytesField(1, encoding) + intField(2, 1)
+                    )
+                )
+            }
+            // service_name é o nome do serviço do protocolo
+            // ("atvremote"), não o pacote do aplicativo.
             send(
                 bytesField(
                     10,
-                    stringField(1, "com.cysarnujon.chat") +
+                    stringField(1, "atvremote") +
                         stringField(2, "Chat")
                 )
             )
-            // PairingOption (campo 20): código hexadecimal
-            // de 6 caracteres, papel de entrada.
-            val encoding = intField(1, 3) + intField(2, 6)
-            send(
-                bytesField(
-                    20,
-                    bytesField(1, encoding) + intField(3, 1)
-                )
-            )
-            // PairingConfiguration (campo 30).
-            send(
-                bytesField(
-                    30,
-                    bytesField(1, encoding) + intField(2, 1)
-                )
-            )
-            // Lê respostas até o ack da configuração (campo
-            // 31): é quando a TV mostra o código.
             var acked = false
-            val deadline = System.currentTimeMillis() + 15000
-            while (System.currentTimeMillis() < deadline) {
-                val message = readMessage(input) ?: break
+            var configSent = false
+            var configured = false
+            val deadline = System.currentTimeMillis() + 25000
+            while (System.currentTimeMillis() < deadline &&
+                !configured
+            ) {
+                val message = try {
+                    readMessage(input)
+                } catch (_: SocketTimeoutException) {
+                    // TV confirmou o pedido mas não mandou
+                    // opções: manda a configuração mesmo assim.
+                    if (acked && !configSent) {
+                        sendConfiguration()
+                        configSent = true
+                        continue
+                    }
+                    null
+                } ?: break
                 val fields = parseFields(message)
                 val status = (fields[2]?.firstOrNull() as? Long)
                     ?: 200L
+                recordDiag(
+                    context,
+                    "google 6467: campos=" +
+                        fields.keys.sorted().joinToString(",") +
+                        " status=$status"
+                )
                 if (status != 200L) {
                     socket.close()
                     return err(
-                        "A TV recusou o pareamento " +
-                            "(código $status). Confira se ela " +
-                            "está ligada e tente de novo."
+                        "A TV recusou o pareamento do " +
+                            "Google (status $status)."
                     )
                 }
-                if (fields.containsKey(31)) {
-                    acked = true
-                    break
+                when {
+                    fields.containsKey(31) -> configured = true
+                    fields.containsKey(20) -> {
+                        // Opções da TV: responde a configuração.
+                        if (!configSent) {
+                            sendConfiguration()
+                            configSent = true
+                        }
+                    }
+                    fields.containsKey(11) -> acked = true
                 }
             }
-            if (!acked) {
+            if (!configured) {
                 socket.close()
+                recordDiag(
+                    context,
+                    "google 6467: sem ack de configuração " +
+                        "acked=$acked config=$configSent"
+                )
                 return err(
-                    "A TV não mostrou o código de pareamento. " +
-                        "Confira se ela está ligada, no mesmo " +
-                        "Wi-Fi, e tente de novo."
+                    "A TV não mostrou o código do Google."
                 )
             }
             val serverCert = try {
@@ -523,29 +697,242 @@ object TvControl {
             } catch (_: Exception) {
                 null
             }
-            pairingSession = PairingSession(host, socket, input, serverCert)
-            saveAddress(context, host)
-            JSONObject().put("ok", true).put(
-                "mensagem",
-                "A TV deve estar mostrando um código de 6 " +
-                    "caracteres. Digite ele aqui no aplicativo."
+            pairingSession = PairingSession(
+                host, socket, input, serverCert, kind = "google"
             )
-        } catch (_: Exception) {
-            err(
-                "Não consegui falar com a TV em $host. " +
-                    "Confira se ela está ligada e no mesmo " +
-                    "Wi-Fi, e toque em Parear de novo."
+            JSONObject().put("ok", true)
+                .put("rota", "google")
+                .put(
+                    "mensagem",
+                    "Esperando código (Google TV): a TV deve " +
+                        "estar mostrando um código de 6 " +
+                        "caracteres. Digite ele aqui."
+                )
+        } catch (e: Exception) {
+            try {
+                socket?.close()
+            } catch (_: Exception) {
+            }
+            val kind = when (e) {
+                is ConnectException -> "porta 6467 recusada"
+                is SocketTimeoutException -> "6467 sem resposta (timeout)"
+                is SSLException -> "6467 falhou na segurança TLS"
+                else -> "6467 ${e.javaClass.simpleName}"
+            }
+            recordDiag(
+                context,
+                "google $kind: ${e.message?.take(120)}"
             )
+            err("Google TV: $kind.")
         }
     }
 
-    /** Termina o pareamento com o código digitado por ele. */
+    /** Philips JointSpace: pede pareamento, TV mostra PIN. */
+    private fun startJointSpacePairing(
+        context: Context, host: String
+    ): JSONObject {
+        val system = jointSpaceSystem(context, host)
+        recordDiag(
+            context,
+            "philips system: " +
+                if (system != null) {
+                    "respondeu " +
+                        system.optJSONObject("featuring")
+                            ?.optJSONObject("systemfeatures")
+                            ?.optString("pairing_type")
+                            .orEmpty()
+                } else {
+                    "sem resposta 1926/1925"
+                }
+        )
+        val deviceId = randomId(16)
+        val body = JSONObject()
+            .put("scope", JSONArray(listOf("read", "write", "control")))
+            .put(
+                "access",
+                JSONObject().put(
+                    "scope",
+                    JSONArray(listOf("read", "write", "control"))
+                )
+            )
+            .put("device", jsDeviceSpec(deviceId))
+        val resp = jsRaw(
+            "https://$host:1926/6/pair/request",
+            "POST", body.toString(), "", ""
+        )
+        recordDiag(
+            context,
+            "philips pair/request 1926: " +
+                (resp?.let { "HTTP ${it.code}" } ?: "sem resposta")
+        )
+        val json = resp?.let {
+            try {
+                JSONObject(it.text)
+            } catch (_: Exception) {
+                null
+            }
+        }
+        if (resp == null || json == null ||
+            json.optString("error_id") != "SUCCESS"
+        ) {
+            recordDiag(
+                context,
+                "philips pair/request erro_id=" +
+                    (json?.optString("error_id") ?: "nenhum")
+            )
+            return err("Philips JointSpace não abriu pareamento.")
+        }
+        pairingSession = PairingSession(
+            host, null, null, null, kind = "philips",
+            jsDeviceId = deviceId,
+            jsAuthKey = json.optString("auth_key"),
+            jsTimestamp = json.optLong("timestamp")
+        )
+        return JSONObject().put("ok", true)
+            .put("rota", "philips")
+            .put(
+                "mensagem",
+                "Esperando PIN (Philips): a TV deve estar " +
+                    "mostrando um PIN. Digite ele aqui " +
+                    "rapidinho, ele vence logo."
+            )
+    }
+
+    private fun randomId(length: Int): String {
+        val chars =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        val random = SecureRandom()
+        return buildString {
+            repeat(length) {
+                append(chars[random.nextInt(chars.length)])
+            }
+        }
+    }
+
+    private fun jsDeviceSpec(deviceId: String): JSONObject =
+        JSONObject()
+            .put("device_name", "Chat")
+            .put("device_os", "Android")
+            .put("app_name", "Chat")
+            .put("type", "native")
+            .put("app_id", "app.id")
+            .put("id", deviceId)
+
+    /** Termina o pareamento com o código/PIN digitado por ele. */
     fun finishPairing(context: Context, rawCode: String): JSONObject {
         val session = pairingSession
             ?: return err(
                 "Nenhum pareamento em andamento. Toque em " +
                     "Parear primeiro, com a TV ligada."
             )
+        return if (session.kind == "philips") {
+            finishJointSpacePairing(context, session, rawCode)
+        } else {
+            finishGooglePairing(context, session, rawCode)
+        }
+    }
+
+    private fun finishJointSpacePairing(
+        context: Context, session: PairingSession, rawPin: String
+    ): JSONObject {
+        val pin = rawPin.trim().filter { it.isDigit() }
+        if (pin.length !in 3..6) {
+            return err(
+                "O PIN da TV é só números. Confira o que " +
+                    "ela mostra e digite aqui."
+            )
+        }
+        // Chave compartilhada conhecida do JointSpace
+        // (ha-philipsjs); assinatura HMAC-SHA1 de
+        // timestamp+PIN. Tenta hex em base64 (Android) e
+        // depois bytes crus (modelos mais novos).
+        val sharedKey = Base64.decode(
+            "ZmVay1EQVFOaZhwQ4Kv81ypLAZNczV9sG4KkseXWn1NEk6cXmPKO/MCa9sryslvLCFMnNe4Z4CPXzToowvhHvA==",
+            Base64.DEFAULT
+        )
+        fun signature(raw: Boolean): String {
+            val mac = Mac.getInstance("HmacSHA1")
+            mac.init(SecretKeySpec(sharedKey, "HmacSHA1"))
+            val digest = mac.doFinal(
+                ("${session.jsTimestamp}$pin")
+                    .toByteArray(Charsets.UTF_8)
+            )
+            return if (raw) {
+                Base64.encodeToString(digest, Base64.NO_WRAP)
+            } else {
+                val hex = digest.joinToString("") {
+                    "%02x".format(it)
+                }
+                Base64.encodeToString(
+                    hex.toByteArray(Charsets.UTF_8),
+                    Base64.NO_WRAP
+                )
+            }
+        }
+        for (raw in listOf(false, true)) {
+            val auth = JSONObject()
+                .put("pin", pin)
+                .put("auth_timestamp", session.jsTimestamp)
+                .put("auth_signature", signature(raw))
+                .put("auth_AppId", "1")
+                .put("auth_appId", "1")
+            val body = JSONObject()
+                .put("auth", auth)
+                .put("device", jsDeviceSpec(session.jsDeviceId))
+            val resp = jsRaw(
+                "https://${session.host}:1926/6/pair/grant",
+                "POST", body.toString(),
+                session.jsDeviceId, session.jsAuthKey
+            )
+            val json = resp?.let {
+                try {
+                    JSONObject(it.text)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+            recordDiag(
+                context,
+                "philips pair/grant raw=$raw: " +
+                    (resp?.let { "HTTP ${it.code}" }
+                        ?: "sem resposta") +
+                    " erro_id=" +
+                    (json?.optString("error_id") ?: "nenhum")
+            )
+            val ok = resp != null && resp.code in 200..299 &&
+                (json == null ||
+                    json.optString("error_id")
+                        .let { it.isBlank() || it == "SUCCESS" })
+            if (ok) {
+                pairingSession = null
+                saveJsCreds(
+                    context, session.jsDeviceId, session.jsAuthKey
+                )
+                prefs(context).edit()
+                    .putString("host", session.host)
+                    .putBoolean("paired", true)
+                    .putString("route", "philips")
+                    .apply()
+                return JSONObject().put("ok", true)
+                    .put("rota", "philips")
+                    .put(
+                        "mensagem",
+                        "TV pareada pela Philips. Agora ela " +
+                            "pode controlar a TV quando você " +
+                            "pedir."
+                    )
+            }
+        }
+        return err(
+            "A TV não aceitou o PIN (pode ter vencido). " +
+                "Toque em Parear e digite o PIN novo " +
+                "rapidinho."
+        )
+    }
+
+    private fun finishGooglePairing(
+        context: Context, session: PairingSession, rawCode: String
+    ): JSONObject {
         val code = rawCode.trim().replace(" ", "")
             .replace("-", "").uppercase()
         if (code.length != 6 ||
@@ -556,6 +943,10 @@ object TvControl {
                     "de A a F). Confira o que a TV mostra."
             )
         }
+        val socket = session.socket
+            ?: return err("Pareamento perdido. Toque em Parear.")
+        val input = session.input
+            ?: return err("Pareamento perdido. Toque em Parear.")
         return try {
             val clientKey = clientCertificate()?.publicKey
                 as? RSAPublicKey
@@ -594,21 +985,20 @@ object TvControl {
                         "Confira os 6 caracteres na tela dela."
                 )
             }
-            val output = session.socket.outputStream
-            // Mesmo fluxo da abertura: criar outro
-            // BufferedInputStream perderia bytes já lidos.
-            val input = session.input
+            val output = socket.outputStream
             val message = intField(1, 2) + intField(2, 200) +
                 bytesField(40, bytesField(1, digest))
             output.write(frame(message))
             output.flush()
             var ok = false
+            var statusSeen = 0L
             val deadline = System.currentTimeMillis() + 12000
             while (System.currentTimeMillis() < deadline) {
                 val reply = readMessage(input) ?: break
                 val fields = parseFields(reply)
                 val status = (fields[2]?.firstOrNull() as? Long)
                     ?: 200L
+                statusSeen = status
                 if (fields.containsKey(41) && status == 200L) {
                     ok = true
                     break
@@ -616,10 +1006,14 @@ object TvControl {
                 if (status != 200L) break
             }
             try {
-                session.socket.close()
+                socket.close()
             } catch (_: Exception) {
             }
             pairingSession = null
+            recordDiag(
+                context,
+                "google secret: ok=$ok status=$statusSeen"
+            )
             if (!ok) {
                 return err(
                     "A TV não aceitou o código. Toque em " +
@@ -629,13 +1023,21 @@ object TvControl {
             prefs(context).edit()
                 .putString("host", session.host)
                 .putBoolean("paired", true)
+                .putString("route", "google")
                 .apply()
-            JSONObject().put("ok", true).put(
-                "mensagem",
-                "TV pareada. Agora ela pode controlar a TV " +
-                    "quando você pedir."
+            JSONObject().put("ok", true)
+                .put("rota", "google")
+                .put(
+                    "mensagem",
+                    "TV pareada pelo Google TV. Agora ela " +
+                        "pode controlar a TV quando você pedir."
+                )
+        } catch (e: Exception) {
+            recordDiag(
+                context,
+                "google secret erro ${e.javaClass.simpleName}: " +
+                    "${e.message?.take(100)}"
             )
-        } catch (_: Exception) {
             cancelPairing()
             err(
                 "O pareamento falhou. Toque em Parear e " +
@@ -721,7 +1123,7 @@ object TvControl {
                                         stringField(
                                             5, "com.cysarnujon.chat"
                                         ) +
-                                        stringField(6, "3.16.1")
+                                        stringField(6, "3.16.2")
                                 sendRemote(
                                     socket,
                                     bytesField(
@@ -832,47 +1234,303 @@ object TvControl {
         }
     }
 
-    // ---------- JointSpace (reserva Philips) ----------
+    // ---------- JointSpace Philips (1926/1925) ----------
 
-    private fun jointSpaceKey(host: String, key: String): Boolean {
-        return try {
-            val conn = URL("http://$host:1925/6/input/key")
-                .openConnection() as HttpURLConnection
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
-            conn.requestMethod = "POST"
-            conn.setRequestProperty(
-                "Content-Type", "application/json"
+    private data class JsResp(val code: Int, val text: String)
+
+    private fun trustAllSocketFactory() =
+        SSLContext.getInstance("TLS").apply {
+            init(
+                null,
+                arrayOf<TrustManager>(
+                    object : X509TrustManager {
+                        override fun checkClientTrusted(
+                            chain: Array<out X509Certificate>?,
+                            authType: String?
+                        ) {}
+
+                        override fun checkServerTrusted(
+                            chain: Array<out X509Certificate>?,
+                            authType: String?
+                        ) {}
+
+                        override fun getAcceptedIssuers():
+                            Array<X509Certificate> = emptyArray()
+                    }
+                ),
+                null
             )
-            conn.doOutput = true
-            conn.outputStream.use {
-                it.write(
-                    JSONObject().put("key", key).toString()
-                        .toByteArray(Charsets.UTF_8)
+        }.socketFactory
+
+    private fun md5(text: String): String =
+        MessageDigest.getInstance("MD5")
+            .digest(text.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+
+    /**
+     * Requisição JointSpace com Digest manual (a TV usa
+     * certificado próprio em 1926; aceitar é o desenho do
+     * protocolo, confiança vem do PIN de pareamento).
+     */
+    private fun jsRaw(
+        urlText: String, method: String, body: String?,
+        user: String, pass: String
+    ): JsResp? {
+        fun once(authHeader: String?): JsResp? {
+            return try {
+                val url = URL(urlText)
+                val conn = url.openConnection()
+                    as HttpURLConnection
+                if (conn is HttpsURLConnection) {
+                    conn.sslSocketFactory = trustAllSocketFactory()
+                    conn.hostnameVerifier =
+                        javax.net.ssl.HostnameVerifier { _, _ -> true }
+                }
+                conn.connectTimeout = 5000
+                conn.readTimeout = 6000
+                conn.requestMethod = method
+                conn.setRequestProperty(
+                    "Content-Type", "application/json"
                 )
+                if (authHeader != null) {
+                    conn.setRequestProperty(
+                        "Authorization", authHeader
+                    )
+                }
+                if (body != null) {
+                    conn.doOutput = true
+                    conn.outputStream.use {
+                        it.write(body.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) {
+                    conn.inputStream
+                } else {
+                    conn.errorStream
+                }
+                val text = stream?.bufferedReader()?.readText()
+                    ?: ""
+                val challenge =
+                    conn.getHeaderField("WWW-Authenticate")
+                conn.disconnect()
+                if (code == 401 && user.isNotBlank() &&
+                    authHeader == null && challenge != null
+                ) {
+                    val header = digestHeader(
+                        challenge, method,
+                        url.path + (url.query?.let { "?$it" } ?: ""),
+                        user, pass
+                    )
+                    if (header != null) {
+                        return once(header)
+                    }
+                }
+                JsResp(code, text)
+            } catch (_: Exception) {
+                null
             }
-            val code = conn.responseCode
-            conn.disconnect()
-            code in 200..299
-        } catch (_: Exception) {
-            false
+        }
+        return once(null)
+    }
+
+    private fun digestHeader(
+        challenge: String, method: String, uri: String,
+        user: String, pass: String
+    ): String? {
+        fun param(name: String): String? {
+            val quoted = Regex(
+                "$name\\s*=\\s*\"([^\"]*)\""
+            ).find(challenge)?.groupValues?.get(1)
+            if (quoted != null) return quoted
+            return Regex("$name\\s*=\\s*([^,\\s]+)")
+                .find(challenge)?.groupValues?.get(1)
+        }
+        val realm = param("realm") ?: return null
+        val nonce = param("nonce") ?: return null
+        val qop = param("qop")?.split(",")
+            ?.map { it.trim() }?.firstOrNull { it == "auth" }
+        val algorithm = param("algorithm") ?: "MD5"
+        val opaque = param("opaque")
+        val cnonce = randomId(16).lowercase()
+        val nc = "00000001"
+        var ha1 = md5("$user:$realm:$pass")
+        if (algorithm.equals("MD5-sess", true)) {
+            ha1 = md5("$ha1:$nonce:$cnonce")
+        }
+        val ha2 = md5("$method:$uri")
+        val response = if (qop != null) {
+            md5("$ha1:$nonce:$nc:$cnonce:$qop:$ha2")
+        } else {
+            md5("$ha1:$nonce:$ha2")
+        }
+        return buildString {
+            append("Digest username=\"$user\", realm=\"$realm\", ")
+            append("nonce=\"$nonce\", uri=\"$uri\", ")
+            append("response=\"$response\", algorithm=$algorithm")
+            if (qop != null) {
+                append(", qop=$qop, nc=$nc, cnonce=\"$cnonce\"")
+            }
+            if (opaque != null) append(", opaque=\"$opaque\"")
         }
     }
 
-    private fun jointSpaceSystem(host: String): JSONObject? {
+    /**
+     * Chama a API Philips: 1926 HTTPS com credencial; se a
+     * rede recusar, tenta 1925 HTTP (modelos sem digest).
+     */
+    private fun jsCall(
+        context: Context, host: String, method: String,
+        path: String, body: JSONObject? = null
+    ): JsResp? {
+        val user = jsUser(context)
+        val pass = jsPass(context)
+        val secure = jsRaw(
+            "https://$host:1926$path", method,
+            body?.toString(), user, pass
+        )
+        if (secure != null && secure.code != 404) return secure
+        val plain = jsRaw(
+            "http://$host:1925$path", method,
+            body?.toString(), "", ""
+        )
+        recordDiag(
+            context,
+            "philips $method $path: 1926=" +
+                (secure?.code?.toString() ?: "sem resposta") +
+                " 1925=" +
+                (plain?.code?.toString() ?: "sem resposta")
+        )
+        return plain ?: secure
+    }
+
+    private fun jointSpaceSystem(
+        context: Context, host: String
+    ): JSONObject? {
+        for (path in listOf("/6/system", "/system")) {
+            val resp = jsCall(context, host, "GET", path)
+            if (resp != null && resp.code in 200..299) {
+                try {
+                    return JSONObject(resp.text)
+                } catch (_: Exception) {
+                }
+            }
+        }
+        return null
+    }
+
+    private fun jointSpaceKey(
+        context: Context, host: String, key: String
+    ): Boolean {
+        val resp = jsCall(
+            context, host, "POST", "/6/input/key",
+            JSONObject().put("key", key)
+        )
+        return resp != null && resp.code in 200..299
+    }
+
+    private fun jointSpacePower(
+        context: Context, host: String
+    ): String? {
+        val resp = jsCall(context, host, "GET", "/6/powerstate")
+        if (resp == null || resp.code !in 200..299) return null
         return try {
-            val conn = URL("http://$host:1925/6/system")
-                .openConnection() as HttpURLConnection
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
-            val text = conn.inputStream.bufferedReader()
-                .readText()
-            val code = conn.responseCode
-            conn.disconnect()
-            if (code in 200..299) JSONObject(text) else null
+            JSONObject(resp.text).optString("powerstate")
+                .ifBlank { null }
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun jointSpaceSetPower(
+        context: Context, host: String, on: Boolean
+    ): Boolean {
+        val resp = jsCall(
+            context, host, "POST", "/6/powerstate",
+            JSONObject().put(
+                "powerstate", if (on) "On" else "Standby"
+            )
+        )
+        return resp != null && resp.code in 200..299
+    }
+
+    private fun jointSpaceVolume(
+        context: Context, host: String
+    ): JSONObject? {
+        val resp = jsCall(context, host, "GET", "/6/audio/volume")
+        if (resp == null || resp.code !in 200..299) return null
+        return try {
+            JSONObject(resp.text)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Abre aplicativo pelo JointSpace (lista da própria TV). */
+    private fun jointSpaceOpenApp(
+        context: Context, host: String, app: String
+    ): Boolean {
+        val resp = jsCall(
+            context, host, "GET", "/6/applications"
+        ) ?: return false
+        if (resp.code !in 200..299) return false
+        val list = try {
+            JSONObject(resp.text).optJSONArray("applications")
+        } catch (_: Exception) {
+            null
+        } ?: return false
+        val wanted = app.lowercase().replace(" ", "")
+            .replace("+", "")
+        for (i in 0 until list.length()) {
+            val item = list.optJSONObject(i) ?: continue
+            val label = item.optString("label").lowercase()
+                .replace(" ", "")
+            val pkg = item.optJSONObject("intent")
+                ?.optJSONObject("component")
+                ?.optString("packageName")?.lowercase()
+                .orEmpty()
+            if (label.contains(wanted) || wanted.contains(label) ||
+                pkg.contains(wanted)
+            ) {
+                val intent = item.optJSONObject("intent")
+                    ?: continue
+                val launch = jsCall(
+                    context, host, "POST",
+                    "/6/activities/launch",
+                    JSONObject().put("intent", intent)
+                )
+                recordDiag(
+                    context,
+                    "philips launch $app: " +
+                        (launch?.code?.toString()
+                            ?: "sem resposta")
+                )
+                return launch != null &&
+                    launch.code in 200..299
+            }
+        }
+        recordDiag(
+            context,
+            "philips launch $app: não achei na lista " +
+                "(${list.length()} aplicativos)"
+        )
+        return false
+    }
+
+    /** Troca entrada HDMI pelo JointSpace. */
+    private fun jointSpaceSource(
+        context: Context, host: String, hdmi: String
+    ): Boolean {
+        val resp = jsCall(
+            context, host, "POST", "/6/sources/current",
+            JSONObject().put("id", hdmi)
+        )
+        recordDiag(
+            context,
+            "philips fonte $hdmi: " +
+                (resp?.code?.toString() ?: "sem resposta")
+        )
+        return resp != null && resp.code in 200..299
     }
 
     // ---------- ferramentas tv_* ----------
@@ -980,7 +1638,42 @@ object TvControl {
                     "desligar" -> false
                     else -> null
                 }
-                if (wantOn != null && tvIsOn == wantOn) {
+                if (wantOn != null &&
+                    route(context) == "philips"
+                ) {
+                    val state = jointSpacePower(context, host)
+                    val isOn = state?.equals("On", true)
+                    if (isOn == wantOn) {
+                        ok(
+                            if (wantOn) {
+                                "A TV já está ligada."
+                            } else {
+                                "A TV já está desligada."
+                            }
+                        )
+                    } else if (jointSpaceSetPower(
+                            context, host, wantOn
+                        ) ||
+                        keyAction(
+                            context, host, "ligar_desligar", 1
+                        ).optBoolean("ok", false)
+                    ) {
+                        ok(
+                            if (wantOn) {
+                                "Pedi para a TV ligar."
+                            } else {
+                                "Pedi para a TV desligar."
+                            }
+                        )
+                    } else {
+                        err(
+                            "A TV não aceitou ligar/desligar. " +
+                                "Se ela estiver em descanso " +
+                                "profundo, pode não acordar " +
+                                "pela rede."
+                        )
+                    }
+                } else if (wantOn != null && tvIsOn == wantOn) {
                     ok(
                         if (wantOn) {
                             "A TV já está ligada."
@@ -1044,34 +1737,86 @@ object TvControl {
     private fun status(context: Context, host: String): JSONObject {
         notReady(context, host)?.let { return it }
         val paired = isPaired(context)
-        val remote = ensureRemote(host)
-        if (remote != null) {
-            Thread.sleep(300)
-            return ok(
-                "TV conectada em $host" +
-                    (tvName(context).takeIf { it.isNotBlank() }
-                        ?.let { " ($it)" } ?: "") +
-                    when (tvIsOn) {
-                        true -> ", ligada."
-                        false -> ", desligada (standby)."
-                        null -> "."
-                    }
-            ).put("pareada", paired)
+        val route = route(context)
+        if (route == "philips") {
+            val system = jointSpaceSystem(context, host)
+            if (system != null) {
+                val power = jointSpacePower(context, host)
+                val volume = jointSpaceVolume(context, host)
+                val model = system.optString("model")
+                    .ifBlank { system.optString("name") }
+                return ok(
+                    "TV conectada pela Philips em $host" +
+                        (if (model.isNotBlank()) " ($model)" else "") +
+                        when {
+                            power.equals("On", true) -> ", ligada"
+                            power != null -> ", em descanso"
+                            else -> ""
+                        } +
+                        (volume?.let {
+                            ", volume ${it.optInt("current")}" +
+                                if (it.optBoolean("muted")) {
+                                    " (mudo)"
+                                } else {
+                                    ""
+                                }
+                        } ?: "") + "."
+                ).put("pareada", true).put("rota", "philips")
+            }
+            return err(
+                "A TV pareada pela Philips não respondeu " +
+                    "em $host. Confira se ela está ligada " +
+                    "e no mesmo Wi-Fi."
+            )
         }
-        val system = jointSpaceSystem(host)
+        if (route == "google" || paired) {
+            val remote = ensureRemote(host)
+            if (remote != null) {
+                Thread.sleep(300)
+                recordDiag(context, "google 6466: conectado")
+                return ok(
+                    "TV conectada pelo Google TV em $host" +
+                        (tvName(context).takeIf { it.isNotBlank() }
+                            ?.let { " ($it)" } ?: "") +
+                        when (tvIsOn) {
+                            true -> ", ligada."
+                            false -> ", desligada (standby)."
+                            null -> "."
+                        }
+                ).put("pareada", true).put("rota", "google")
+            }
+            recordDiag(context, "google 6466: não conectou")
+        }
+        // Sem pareamento: sonda as portas para o diagnóstico.
+        val googlePort = try {
+            Socket().use {
+                it.connect(InetSocketAddress(host, PAIR_PORT), 3000)
+            }
+            "aberta"
+        } catch (e: ConnectException) {
+            "recusada"
+        } catch (_: SocketTimeoutException) {
+            "sem resposta"
+        } catch (e: Exception) {
+            e.javaClass.simpleName
+        }
+        recordDiag(context, "google 6467 porta: $googlePort")
+        val system = jointSpaceSystem(context, host)
         if (system != null) {
             val model = system.optString("model")
                 .ifBlank { system.optString("name") }
             return ok(
-                "A TV respondeu em $host" +
+                "A TV respondeu pela Philips em $host" +
                     (if (model.isNotBlank()) " ($model)" else "") +
-                    " pelo caminho Philips. Se ela pedir " +
-                    "pareamento, conecte em Configurações, em TV."
-            )
+                    ", mas ainda falta parear em " +
+                    "Configurações, em TV."
+            ).put("pareada", false).put("rota", "philips")
         }
         return err(
-            "A TV não respondeu em $host. Confira se ela " +
-                "está ligada e no mesmo Wi-Fi do celular" +
+            "A TV não respondeu em $host (Google: porta " +
+                "$googlePort; Philips: sem resposta). " +
+                "Confira se ela está ligada e no mesmo " +
+                "Wi-Fi do celular" +
                 (if (!paired) {
                     ", e pareie em Configurações, em TV."
                 } else {
@@ -1085,46 +1830,71 @@ object TvControl {
     ): JSONObject {
         notReady(context, host)?.let { return it }
         val code = keyCodes[key]
-            ?: return err(
+        val jsKey = jointSpaceKeys[key]
+        if (code == null && jsKey == null &&
+            !key.startsWith("hdmi")
+        ) {
+            return err(
                 "Tecla \"$key\" não conhecida. Use cima, " +
                     "baixo, esquerda, direita, ok, voltar, " +
                     "home, volume_mais, volume_menos, mudo, " +
                     "ligar_desligar, entrada, hdmi1 a hdmi4."
             )
-        var sent = 0
-        repeat(repeat) {
-            if (sendKey(host, code)) {
-                sent++
-                if (repeat > 1) Thread.sleep(220)
-            }
         }
-        if (sent == repeat) {
-            if (key == "ligar_desligar") {
-                Thread.sleep(600)
+        val route = route(context)
+        fun viaPhilips(): Int {
+            if (key.startsWith("hdmi")) {
+                return if (jointSpaceSource(context, host, key)) {
+                    repeat
+                } else {
+                    0
+                }
             }
-            return ok(
-                "Mandei ${key.replace("_", " ")} para a TV" +
-                    (if (repeat > 1) " ($repeat vezes)" else "") +
-                    "."
-            )
-        }
-        // Reserva Philips (JointSpace sem pareamento).
-        val jsKey = jointSpaceKeys[key]
-        if (jsKey != null) {
-            var jsSent = 0
+            if (jsKey == null) return 0
+            var sent = 0
             repeat(repeat) {
-                if (jointSpaceKey(host, jsKey)) {
-                    jsSent++
+                if (jointSpaceKey(context, host, jsKey)) {
+                    sent++
                     if (repeat > 1) Thread.sleep(220)
                 }
             }
-            if (jsSent == repeat) {
+            return sent
+        }
+        fun viaGoogle(): Int {
+            if (code == null) return 0
+            var sent = 0
+            repeat(repeat) {
+                if (sendKey(host, code)) {
+                    sent++
+                    if (repeat > 1) Thread.sleep(220)
+                }
+            }
+            return sent
+        }
+        val order = if (route == "philips") {
+            listOf("philips" to ::viaPhilips, "google" to ::viaGoogle)
+        } else {
+            listOf("google" to ::viaGoogle, "philips" to ::viaPhilips)
+        }
+        for ((name, send) in order) {
+            // Rota Google só se pareada por ela; Philips
+            // tenta também sem pareamento (1925 aberto).
+            if (name == "google" && route != "google") continue
+            if (send() == repeat) {
+                if (key == "ligar_desligar") Thread.sleep(600)
                 return ok(
-                    "Mandei ${key.replace("_", " ")} para a " +
-                        "TV pelo caminho Philips."
+                    "Mandei ${key.replace("_", " ")} para a TV" +
+                        (if (repeat > 1) " ($repeat vezes)" else "") +
+                        " pela rota " +
+                        (if (name == "philips") {
+                            "Philips."
+                        } else {
+                            "Google TV."
+                        })
                 )
             }
         }
+        recordDiag(context, "tecla $key: nenhuma rota aceitou")
         return err(
             "A TV não aceitou o comando. Confira se ela " +
                 "está ligada, no mesmo Wi-Fi" +
@@ -1140,6 +1910,13 @@ object TvControl {
         context: Context, host: String, app: String
     ): JSONObject {
         notReady(context, host)?.let { return it }
+        val route = route(context)
+        if (route == "philips" &&
+            jointSpaceOpenApp(context, host, app)
+        ) {
+            Thread.sleep(800)
+            return ok("Pedi para a TV abrir $app pela Philips.")
+        }
         val normalized = app.lowercase()
             .replace(" ", "").replace("+", "")
         val link = appLinks.entries.firstOrNull {
@@ -1149,16 +1926,22 @@ object TvControl {
         } else {
             null
         }
-        if (link != null && launchAppLink(host, link)) {
+        if (route == "google" && link != null &&
+            launchAppLink(host, link)
+        ) {
             Thread.sleep(800)
-            return ok("Pedi para a TV abrir $app.")
+            return ok("Pedi para a TV abrir $app pelo Google TV.")
         }
-        // Sem link conhecido: home + dizer honesto, sem
-        // fingir que abriu.
+        if (route != "philips" &&
+            jointSpaceOpenApp(context, host, app)
+        ) {
+            Thread.sleep(800)
+            return ok("Pedi para a TV abrir $app pela Philips.")
+        }
         val home = keyAction(context, host, "home", 1)
         return if (home.optBoolean("ok", false)) {
             ok(
-                "Não tenho caminho direto para abrir $app " +
+                "Não achei caminho direto para abrir $app " +
                     "nesta TV; deixei ela na tela inicial " +
                     "para escolher com as setinhas."
             )

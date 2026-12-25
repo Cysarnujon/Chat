@@ -14380,7 +14380,9 @@ private fun TvSection() {
     var statusText by remember {
         mutableStateOf(
             if (paired) {
-                "Conectada" + TvControl.tvName(context)
+                "Pareada pela rota " +
+                    TvControl.routeLabel(context) + ". " +
+                    "Conectada" + TvControl.tvName(context)
                     .takeIf { it.isNotBlank() }
                     ?.let { " em $it" }.orEmpty() +
                     " ($host)."
@@ -14421,7 +14423,9 @@ private fun TvSection() {
             }
         },
         enabled = !busy,
-        modifier = Modifier.fillMaxWidth().height(40.dp)
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
     ) {
         Text("Procurar TV na rede")
     }
@@ -14435,7 +14439,9 @@ private fun TvSection() {
                     "(${tv.host}). Toque em Parear."
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(40.dp)
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
         ) {
             Text("${tv.name} · ${tv.host}")
         }
@@ -14472,7 +14478,9 @@ private fun TvSection() {
             }
         },
         enabled = !busy && host.isNotBlank(),
-        modifier = Modifier.fillMaxWidth().height(40.dp)
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
     ) {
         Text(if (paired) "Parear de novo" else "Parear")
     }
@@ -14481,12 +14489,10 @@ private fun TvSection() {
         OutlinedTextField(
             value = code,
             onValueChange = {
-                code = it.filter { c ->
-                    c.isDigit() ||
-                        c.lowercaseChar() in 'a'..'f'
-                }.uppercase().take(6)
+                code = it.filter { c -> c.isLetterOrDigit() }
+                    .uppercase().take(6)
             },
-            label = { Text("Código que a TV mostra") },
+            label = { Text("Código/PIN que a TV mostra") },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(13.dp)
@@ -14513,10 +14519,12 @@ private fun TvSection() {
                         }
                 }
             },
-            enabled = !busy && code.length == 6,
-            modifier = Modifier.fillMaxWidth().height(40.dp)
+            enabled = !busy && code.length in 3..6,
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
         ) {
-            Text("Confirmar código")
+            Text("Confirmar código/PIN")
         }
     }
     Spacer(Modifier.height(10.dp))
@@ -14543,7 +14551,9 @@ private fun TvSection() {
             }
         },
         enabled = !busy && host.isNotBlank(),
-        modifier = Modifier.fillMaxWidth().height(40.dp)
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
     ) {
         Text("Testar conexão")
     }
@@ -14557,7 +14567,9 @@ private fun TvSection() {
                 statusText = "Desconectada neste aparelho."
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(40.dp)
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
         ) {
             Text("Desconectar")
         }
@@ -14574,20 +14586,44 @@ private fun TvSection() {
                     "outra vez."
             },
             enabled = !busy,
-            modifier = Modifier.fillMaxWidth().height(40.dp)
+            modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
         ) {
             Text("Revogar pareamento")
         }
     }
+    Spacer(Modifier.height(8.dp))
+    val clipboard = LocalClipboardManager.current
+    OutlinedButton(
+        onClick = {
+            clipboard.setText(
+                androidx.compose.ui.text.AnnotatedString(
+                    TvControl.diagnostic(context)
+                )
+            )
+            statusText = "Diagnóstico copiado. Cole na " +
+                "conversa com o Trevor."
+        },
+        enabled = !busy,
+        modifier = Modifier.fillMaxWidth().height(36.dp),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+    ) {
+        Text("Copiar diagnóstico")
+    }
     Spacer(Modifier.height(10.dp))
     Text(
-        "Como conectar, uma vez só:\\n" +
+        "Como conectar, uma vez só:\n" +
             "1. Ligue a TV Philips (sistema do Google) e " +
-            "deixe no mesmo Wi-Fi do celular.\\n" +
+            "deixe no mesmo Wi-Fi do celular.\n" +
             "2. Toque em Procurar TV na rede e escolha a " +
-            "sua TV (ou digite o endereço dela).\\n" +
-            "3. Toque em Parear: a TV mostra um código; " +
-            "digite o código aqui e confirme.\\n" +
+            "sua TV (ou digite o endereço dela).\n" +
+            "3. Toque em Parear: o aplicativo tenta o " +
+            "Google TV e, se a TV não responder, a " +
+            "Philips sozinho. A TV mostra um código " +
+            "ou PIN; digite aqui rapidinho e " +
+            "confirme.\n" +
             "Pronto: ela pode ligar/desligar, mexer no " +
             "volume, usar as setinhas/OK, abrir " +
             "aplicativos como YouTube e trocar a " +
@@ -14841,6 +14877,24 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "TV Philips: duas rotas de pareamento (v3.16.2)",
+        "No reteste a TV foi achada, mas o código do " +
+            "Google não apareceu. Agora o Parear tenta " +
+            "o Google TV do jeito certo, passo a passo, " +
+            "e se a TV não responder por ali tenta a " +
+            "Philips (JointSpace) sozinho: a TV mostra " +
+            "um PIN, você digita no aplicativo e fica " +
+            "pareada pela rota que funcionar. Volume, " +
+            "setinhas, aplicativos, entrada HDMI e " +
+            "ligar/desligar usam a rota pareada. O " +
+            "texto de ajuda da página TV não mostra " +
+            "mais barra-ene, os botões ficaram " +
+            "compactos e há um botão Copiar " +
+            "diagnóstico (portas e resultados, sem " +
+            "código nem PIN) para mandar ao Trevor se " +
+            "ainda falhar."
+    )
     Aviso(
         "Pareamento da TV corrigido (v3.16.1)",
         "No primeiro teste a TV foi achada na rede, " +

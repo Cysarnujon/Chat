@@ -246,7 +246,10 @@ import com.cysarnujon.chat.net.WebResult
 import com.cysarnujon.chat.net.WebSearch
 import com.cysarnujon.chat.net.GeminiApi
 import com.cysarnujon.chat.net.StreamEvent
+import com.cysarnujon.chat.ui.CHAT_THEMES
 import com.cysarnujon.chat.ui.ChatTheme
+import com.cysarnujon.chat.ui.ChatThemeDef
+import com.cysarnujon.chat.ui.LocalChatThemeStyle
 import com.cysarnujon.chat.update.Updater
 import com.cysarnujon.chat.ui.HIGHLIGHT_COLORS
 import com.cysarnujon.chat.ui.LinkPreviewCard
@@ -7839,10 +7842,18 @@ private fun MessageBubble(
                 shape = when (bubbleStyle) {
                     "quadrado" -> RoundedCornerShape(6.dp)
                     "sem" -> RoundedCornerShape(0.dp)
-                    else -> if (isUser)
-                        RoundedCornerShape(22.dp, 22.dp, 7.dp, 22.dp)
-                    else
-                        RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp)
+                    else -> {
+                        // Canto do tema (v3.11): Terminal/Game
+                        // retrô quadrados, Vidro bem redondo.
+                        val corner = LocalChatThemeStyle.current
+                            .bubbleCornerDp.dp
+                        val tail = (corner / 3).coerceAtLeast(2.dp)
+                        if (isUser) {
+                            RoundedCornerShape(corner, corner, tail, corner)
+                        } else {
+                            RoundedCornerShape(corner, corner, corner, tail)
+                        }
+                    }
                 },
                 color = when {
                     isError -> Color.Transparent
@@ -10157,49 +10168,28 @@ private fun SidebarContent(
                         }
                         "temas" -> {
                             Text(
-                                "Escolha o tema do aplicativo.",
+                                "Escolha o tema do aplicativo. Vale na hora, " +
+                                    "sem fechar, e fica guardado.",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Spacer(Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ThemeCard(
-                                    label = "Preto", icon = Icons.Filled.DarkMode,
-                                    previewBg = Color.Black, previewFg = Color.White,
-                                    selected = themeName == "preto",
-                                    modifier = Modifier.weight(1f)
-                                ) { onThemeChange("preto") }
-                                ThemeCard(
-                                    label = "Branco", icon = Icons.Filled.LightMode,
-                                    previewBg = Color.White, previewFg = Color(0xFF111114),
-                                    selected = themeName == "branco",
-                                    modifier = Modifier.weight(1f)
-                                ) { onThemeChange("branco") }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ThemeCard(
-                                    label = "Azul escuro", icon = Icons.Filled.DarkMode,
-                                    previewBg = Color(0xFF0A1220), previewFg = Color(0xFF8AB4F8),
-                                    selected = themeName == "azul",
-                                    modifier = Modifier.weight(1f)
-                                ) { onThemeChange("azul") }
-                                ThemeCard(
-                                    label = "Verde escuro", icon = Icons.Filled.DarkMode,
-                                    previewBg = Color(0xFF0A1710), previewFg = Color(0xFF81C784),
-                                    selected = themeName == "verde",
-                                    modifier = Modifier.weight(1f)
-                                ) { onThemeChange("verde") }
-                            }
-                            Spacer(Modifier.height(12.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                ThemeCard(
-                                    label = "Roxo escuro", icon = Icons.Filled.DarkMode,
-                                    previewBg = Color(0xFF150E24), previewFg = Color(0xFFBA68C8),
-                                    selected = themeName == "roxo",
-                                    modifier = Modifier.weight(1f)
-                                ) { onThemeChange("roxo") }
-                                Spacer(Modifier.weight(1f))
+                            // Todos os temas (v3.11: 12 novos além dos
+                            // de antes), dois por linha, com prévia.
+                            CHAT_THEMES.chunked(2).forEach { pair ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    pair.forEach { def ->
+                                        ThemeCard(
+                                            def = def,
+                                            selected = themeName == def.id,
+                                            modifier = Modifier.weight(1f)
+                                        ) { onThemeChange(def.id) }
+                                    }
+                                    if (pair.size == 1) {
+                                        Spacer(Modifier.weight(1f))
+                                    }
+                                }
+                                Spacer(Modifier.height(12.dp))
                             }
                         }
                         "letra" -> {
@@ -11437,10 +11427,7 @@ private fun SubTab(
 
 @Composable
 private fun ThemeCard(
-    label: String,
-    icon: ImageVector,
-    previewBg: Color,
-    previewFg: Color,
+    def: ChatThemeDef,
     selected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -11451,22 +11438,76 @@ private fun ThemeCard(
             .clickable { onClick() }
             .padding(6.dp)
     ) {
+        // Prévia: fundo do tema (degradê quando tem), um balão
+        // de cada lado e o nome na fonte do tema.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(76.dp)
+                .height(84.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(previewBg)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center
+                .then(
+                    if (def.gradient != null) {
+                        Modifier.background(
+                            androidx.compose.ui.graphics.Brush.verticalGradient(
+                                def.gradient
+                            )
+                        )
+                    } else {
+                        Modifier.background(def.previewBg)
+                    }
+                )
+                .border(
+                    if (selected) 2.dp else 1.dp,
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.outline,
+                    RoundedCornerShape(12.dp)
+                )
+                .padding(10.dp)
         ) {
-            Icon(icon, contentDescription = null, tint = previewFg, modifier = Modifier.size(28.dp))
+            Column(Modifier.fillMaxSize()) {
+                Box(
+                    Modifier
+                        .align(Alignment.Start)
+                        .clip(RoundedCornerShape(def.bubbleCornerDp.dp))
+                        .background(def.colors.surface.copy(alpha = 0.92f))
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        "Olá!",
+                        color = def.colors.onSurface,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = def.bodyFont
+                                ?: MaterialTheme.typography.bodyMedium.fontFamily
+                        )
+                    )
+                }
+                Spacer(Modifier.height(7.dp))
+                Box(
+                    Modifier
+                        .align(Alignment.End)
+                        .clip(RoundedCornerShape(def.bubbleCornerDp.dp))
+                        .background(def.previewAccent)
+                        .padding(horizontal = 9.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        "Oi!",
+                        color = def.previewFg,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontFamily = def.bodyFont
+                                ?: MaterialTheme.typography.bodyMedium.fontFamily,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                label,
+                def.label,
                 style = MaterialTheme.typography.labelLarge.copy(
+                    fontFamily = def.titleFont ?: def.bodyFont
+                        ?: MaterialTheme.typography.labelLarge.fontFamily,
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
                 )
             )
@@ -12698,6 +12739,25 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "12 temas novos (v3.11)",
+        "Em Configurações, Personalização, Temas, " +
+            "entraram 12 temas novos, além dos de antes " +
+            "(preto, branco, azul, verde e roxo escuros " +
+            "continuam): Terminal (verde no preto, letra " +
+            "de tela de comando), Antigo (creme papel, " +
+            "letra elegante, verde escuro e coral), Papel " +
+            "(caderno pautado, letra de mão), Neon (preto " +
+            "com rosa e ciano brilhando), Preto e ouro, " +
+            "Oceano, Floresta, Pôr do sol, Game retrô " +
+            "(quadrado, cores de fliperama), Biblioteca " +
+            "(couro e dourado velho), Espaço (estrelas) " +
+            "e Vidro (fosco translúcido). Cada um muda o " +
+            "aplicativo inteiro na hora, sem fechar, e " +
+            "fica guardado ao fechar, abrir e atualizar. " +
+            "A cor de destaque e o papel de parede que " +
+            "você escolheu continuam valendo por cima."
+    )
     Aviso(
         "Celular e notebook na mesma tela (v3.10)",
         "A tela do que ela está fazendo agora é dividida: " +

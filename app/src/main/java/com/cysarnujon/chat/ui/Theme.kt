@@ -1,66 +1,437 @@
 package com.cysarnujon.chat.ui
 
+import android.app.Activity
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
-import android.app.Activity
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalView
-import androidx.core.view.WindowCompat
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.googlefonts.Font as GoogleFontEntry
 import androidx.compose.ui.text.googlefonts.GoogleFont
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import com.cysarnujon.chat.R
 import com.cysarnujon.chat.data.FONTS
+import kotlin.math.sin
+import kotlin.random.Random
 
-val PretoColors = darkColorScheme(
-    primary = Color.White,
-    onPrimary = Color.Black,
-    background = Color.Black,
-    onBackground = Color(0xFFF5F5F7),
-    surface = Color(0xFF17171A),
-    onSurface = Color(0xFFF5F5F7),
-    surfaceVariant = Color(0xFF1F1F23),
-    onSurfaceVariant = Color(0xFFA1A1AA),
-    outline = Color(0xFF2A2A30),
-    error = Color(0xFFFF6B6B)
+// ---- Temas do aplicativo ----
+// v3.11: além dos temas de antes (preto, branco, azul, verde
+// e roxo escuros, que continuam iguais), entraram 12 temas
+// novos pedidos pelo usuário: Terminal, Antigo (inspirado no
+// chat antigo da Cohere, sem nome/logo dela), Papel, Neon,
+// Preto e ouro, Oceano, Floresta, Pôr do sol, Game retrô,
+// Biblioteca, Espaço e Vidro. Cada tema muda o aplicativo
+// inteiro: cores, fonte (só fontes do sistema, nada baixado),
+// fundo com degradê/decoração discreta, cantos e a barra do
+// Android acompanhando.
+
+enum class ThemeDecoration {
+    NONE, SCANLINES, RULED, STARS, BUBBLES, PIXELS, BLOBS, DOTS
+}
+
+/** Estilo do tema atual para quem precisa saber (ex.: balões). */
+data class ChatThemeStyle(
+    val themeId: String = "preto",
+    /** Raio dos cantos dos balões no estilo padrão. */
+    val bubbleCornerDp: Int = 22,
+    val lightBars: Boolean = false
 )
 
-val BrancoColors = lightColorScheme(
-    primary = Color(0xFF111114),
-    onPrimary = Color.White,
-    background = Color.White,
-    onBackground = Color(0xFF111114),
-    surface = Color(0xFFF0F0F2),
-    onSurface = Color(0xFF111114),
-    surfaceVariant = Color(0xFFE7E7EA),
-    onSurfaceVariant = Color(0xFF5F5F68),
-    outline = Color(0xFFDCDCE0),
-    error = Color(0xFFD92D20)
+val LocalChatThemeStyle = staticCompositionLocalOf { ChatThemeStyle() }
+
+data class ChatThemeDef(
+    val id: String,
+    val label: String,
+    val colors: ColorScheme,
+    val lightBars: Boolean = false,
+    /** Fonte do tema (sistema); null = fonte escolhida em Fontes. */
+    val bodyFont: FontFamily? = null,
+    val titleFont: FontFamily? = null,
+    /** Degradê do fundo; null = fundo liso da cor background. */
+    val gradient: List<Color>? = null,
+    val decoration: ThemeDecoration = ThemeDecoration.NONE,
+    val decorationColor: Color = Color.White,
+    val bubbleCornerDp: Int = 22,
+    val shapeCornerDp: Int = 14,
+    /** Prévia na lista de temas. */
+    val previewBg: Color,
+    val previewFg: Color,
+    val previewAccent: Color
+)
+
+private fun dark(
+    primary: Color, onPrimary: Color,
+    background: Color, onBackground: Color,
+    surface: Color, onSurface: Color,
+    surfaceVariant: Color, onSurfaceVariant: Color,
+    outline: Color,
+    secondary: Color = primary, onSecondary: Color = onPrimary,
+    tertiary: Color = secondary, onTertiary: Color = onSecondary,
+    error: Color = Color(0xFFFF6B6B)
+) = darkColorScheme(
+    primary = primary, onPrimary = onPrimary,
+    secondary = secondary, onSecondary = onSecondary,
+    tertiary = tertiary, onTertiary = onTertiary,
+    background = background, onBackground = onBackground,
+    surface = surface, onSurface = onSurface,
+    surfaceVariant = surfaceVariant, onSurfaceVariant = onSurfaceVariant,
+    outline = outline, error = error,
+    primaryContainer = surfaceVariant, onPrimaryContainer = onSurface,
+    secondaryContainer = surfaceVariant, onSecondaryContainer = onSurface,
+    tertiaryContainer = surfaceVariant, onTertiaryContainer = onSurface,
+    errorContainer = surfaceVariant, onErrorContainer = error,
+    surfaceTint = Color.Transparent
+)
+
+private fun light(
+    primary: Color, onPrimary: Color,
+    background: Color, onBackground: Color,
+    surface: Color, onSurface: Color,
+    surfaceVariant: Color, onSurfaceVariant: Color,
+    outline: Color,
+    secondary: Color = primary, onSecondary: Color = onPrimary,
+    tertiary: Color = secondary, onTertiary: Color = onSecondary,
+    error: Color = Color(0xFFB3261E)
+) = lightColorScheme(
+    primary = primary, onPrimary = onPrimary,
+    secondary = secondary, onSecondary = onSecondary,
+    tertiary = tertiary, onTertiary = onTertiary,
+    background = background, onBackground = onBackground,
+    surface = surface, onSurface = onSurface,
+    surfaceVariant = surfaceVariant, onSurfaceVariant = onSurfaceVariant,
+    outline = outline, error = error,
+    primaryContainer = surfaceVariant, onPrimaryContainer = onSurface,
+    secondaryContainer = surfaceVariant, onSecondaryContainer = onSurface,
+    tertiaryContainer = surfaceVariant, onTertiaryContainer = onSurface,
+    errorContainer = surfaceVariant, onErrorContainer = error,
+    surfaceTint = Color.Transparent
+)
+
+val PretoColors = dark(
+    primary = Color.White, onPrimary = Color.Black,
+    background = Color.Black, onBackground = Color(0xFFF5F5F7),
+    surface = Color(0xFF17171A), onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = Color(0xFF1F1F23), onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0xFF2A2A30)
+)
+
+val BrancoColors = light(
+    primary = Color(0xFF111114), onPrimary = Color.White,
+    background = Color.White, onBackground = Color(0xFF111114),
+    surface = Color(0xFFF0F0F2), onSurface = Color(0xFF111114),
+    surfaceVariant = Color(0xFFE7E7EA), onSurfaceVariant = Color(0xFF5F5F68),
+    outline = Color(0xFFDCDCE0), error = Color(0xFFD92D20)
 )
 
 private fun darkVariant(
     background: Color, surface: Color, surfaceVariant: Color, outline: Color
-) = darkColorScheme(
+) = dark(
     primary = Color.White, onPrimary = Color.Black,
     background = background, onBackground = Color(0xFFF5F5F7),
     surface = surface, onSurface = Color(0xFFF5F5F7),
     surfaceVariant = surfaceVariant, onSurfaceVariant = Color(0xFFA8B0BC),
-    outline = outline, error = Color(0xFFFF6B6B)
+    outline = outline
 )
 
 val AzulColors = darkVariant(Color(0xFF0A1220), Color(0xFF14213A), Color(0xFF1B2C4D), Color(0xFF2A3F66))
 val VerdeColors = darkVariant(Color(0xFF0A1710), Color(0xFF14261B), Color(0xFF1B3324), Color(0xFF2A4A36))
 val RoxoColors = darkVariant(Color(0xFF150E24), Color(0xFF221740), Color(0xFF2D2054), Color(0xFF40306E))
+
+val CHAT_THEMES: List<ChatThemeDef> = listOf(
+    ChatThemeDef(
+        id = "preto", label = "Preto", colors = PretoColors,
+        previewBg = Color.Black, previewFg = Color.White,
+        previewAccent = Color(0xFF3A3A40)
+    ),
+    ChatThemeDef(
+        id = "branco", label = "Branco", colors = BrancoColors,
+        lightBars = true,
+        previewBg = Color.White, previewFg = Color(0xFF111114),
+        previewAccent = Color(0xFFE7E7EA)
+    ),
+    ChatThemeDef(
+        id = "azul", label = "Azul escuro", colors = AzulColors,
+        previewBg = Color(0xFF0A1220), previewFg = Color(0xFF8AB4F8),
+        previewAccent = Color(0xFF1B2C4D)
+    ),
+    ChatThemeDef(
+        id = "verde", label = "Verde escuro", colors = VerdeColors,
+        previewBg = Color(0xFF0A1710), previewFg = Color(0xFF81C784),
+        previewAccent = Color(0xFF1B3324)
+    ),
+    ChatThemeDef(
+        id = "roxo", label = "Roxo escuro", colors = RoxoColors,
+        previewBg = Color(0xFF150E24), previewFg = Color(0xFFBA68C8),
+        previewAccent = Color(0xFF2D2054)
+    ),
+    // 1. Terminal: tela de comando, verde no preto, monoespaçada.
+    ChatThemeDef(
+        id = "terminal", label = "Terminal",
+        colors = dark(
+            primary = Color(0xFF22C55E), onPrimary = Color.Black,
+            background = Color.Black, onBackground = Color(0xFF57FF8A),
+            surface = Color(0xFF031207), onSurface = Color(0xFF57FF8A),
+            surfaceVariant = Color(0xFF07240F), onSurfaceVariant = Color(0xFF4CC96F),
+            outline = Color(0xFF1E6B34),
+            secondary = Color(0xFFFFB000), onSecondary = Color.Black,
+            tertiary = Color(0xFF57FF8A), onTertiary = Color.Black
+        ),
+        bodyFont = FontFamily.Monospace, titleFont = FontFamily.Monospace,
+        decoration = ThemeDecoration.SCANLINES,
+        decorationColor = Color(0xFF22C55E),
+        bubbleCornerDp = 4, shapeCornerDp = 2,
+        previewBg = Color.Black, previewFg = Color(0xFF57FF8A),
+        previewAccent = Color(0xFF14532D)
+    ),
+    // 2. Antigo: creme papel, serifada, verde escuro e coral.
+    ChatThemeDef(
+        id = "antigo", label = "Antigo",
+        colors = light(
+            primary = Color(0xFF003C33), onPrimary = Color(0xFFF7F2E7),
+            background = Color(0xFFF7F2E7), onBackground = Color(0xFF14342B),
+            surface = Color(0xFFFFFBF2), onSurface = Color(0xFF14342B),
+            surfaceVariant = Color(0xFFEDE4D3), onSurfaceVariant = Color(0xFF54655C),
+            outline = Color(0xFFD8CDB8),
+            secondary = Color(0xFFFF7759), onSecondary = Color(0xFF3A1206),
+            tertiary = Color(0xFF4C6EE6), onTertiary = Color.White
+        ),
+        lightBars = true,
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFFFAF5EA), Color(0xFFF3EBD8)),
+        decoration = ThemeDecoration.BLOBS,
+        decorationColor = Color(0xFFFF7759),
+        bubbleCornerDp = 24, shapeCornerDp = 18,
+        previewBg = Color(0xFFF7F2E7), previewFg = Color(0xFF003C33),
+        previewAccent = Color(0xFFFF7759)
+    ),
+    // 3. Papel: caderno pautado, letra de mão.
+    ChatThemeDef(
+        id = "papel", label = "Papel",
+        colors = light(
+            primary = Color(0xFF2B5EA7), onPrimary = Color.White,
+            background = Color(0xFFFDFBF3), onBackground = Color(0xFF1F3A5F),
+            surface = Color(0xFFFFFEF8), onSurface = Color(0xFF1F3A5F),
+            surfaceVariant = Color(0xFFF1EAD8), onSurfaceVariant = Color(0xFF5F6B7A),
+            outline = Color(0xFFD9D2BE),
+            secondary = Color(0xFFE4572E), onSecondary = Color.White,
+            tertiary = Color(0xFF2B5EA7), onTertiary = Color.White
+        ),
+        lightBars = true,
+        bodyFont = FontFamily.Cursive, titleFont = FontFamily.Cursive,
+        decoration = ThemeDecoration.RULED,
+        decorationColor = Color(0xFF9DB8D9),
+        bubbleCornerDp = 18, shapeCornerDp = 12,
+        previewBg = Color(0xFFFDFBF3), previewFg = Color(0xFF1F3A5F),
+        previewAccent = Color(0xFFE4572E)
+    ),
+    // 4. Neon: preto, rosa e ciano brilhando.
+    ChatThemeDef(
+        id = "neon", label = "Neon",
+        colors = dark(
+            primary = Color(0xFFFF2E97), onPrimary = Color(0xFF1A0010),
+            background = Color(0xFF05010D), onBackground = Color(0xFFF5E9FF),
+            surface = Color(0xFF140A2E), onSurface = Color(0xFFF5E9FF),
+            surfaceVariant = Color(0xFF1E1040), onSurfaceVariant = Color(0xFFC4B0F0),
+            outline = Color(0xFF5B2EA6),
+            secondary = Color(0xFF00E5FF), onSecondary = Color.Black,
+            tertiary = Color(0xFF00E5FF), onTertiary = Color.Black
+        ),
+        gradient = listOf(Color(0xFF0D0221), Color(0xFF05010D), Color(0xFF12002E)),
+        decoration = ThemeDecoration.DOTS,
+        decorationColor = Color(0xFF00E5FF),
+        bubbleCornerDp = 16, shapeCornerDp = 10,
+        previewBg = Color(0xFF05010D), previewFg = Color(0xFFFF2E97),
+        previewAccent = Color(0xFF00E5FF)
+    ),
+    // 5. Preto e ouro.
+    ChatThemeDef(
+        id = "preto_ouro", label = "Preto e ouro",
+        colors = dark(
+            primary = Color(0xFFD4AF37), onPrimary = Color(0xFF1A1405),
+            background = Color(0xFF0A0906), onBackground = Color(0xFFF3E5C3),
+            surface = Color(0xFF171410), onSurface = Color(0xFFF3E5C3),
+            surfaceVariant = Color(0xFF221D15), onSurfaceVariant = Color(0xFFC9B48A),
+            outline = Color(0xFF6B551F),
+            secondary = Color(0xFFF0D98C), onSecondary = Color(0xFF1A1405),
+            tertiary = Color(0xFFD4AF37), onTertiary = Color(0xFF1A1405)
+        ),
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFF14100A), Color(0xFF0A0906)),
+        decoration = ThemeDecoration.DOTS,
+        decorationColor = Color(0xFFD4AF37),
+        bubbleCornerDp = 18, shapeCornerDp = 12,
+        previewBg = Color(0xFF0A0906), previewFg = Color(0xFFD4AF37),
+        previewAccent = Color(0xFF6B551F)
+    ),
+    // 6. Oceano.
+    ChatThemeDef(
+        id = "oceano", label = "Oceano",
+        colors = dark(
+            primary = Color(0xFF22B8E6), onPrimary = Color(0xFF01222E),
+            background = Color(0xFF02141F), onBackground = Color(0xFFE0F4FF),
+            surface = Color(0xFF0A2E44), onSurface = Color(0xFFE0F4FF),
+            surfaceVariant = Color(0xFF0E3D5C), onSurfaceVariant = Color(0xFF9CC8E0),
+            outline = Color(0xFF1B6E8C),
+            secondary = Color(0xFF2DD4BF), onSecondary = Color(0xFF01222E),
+            tertiary = Color(0xFF7DD3FC), onTertiary = Color(0xFF01222E)
+        ),
+        gradient = listOf(Color(0xFF06405E), Color(0xFF02141F)),
+        decoration = ThemeDecoration.BUBBLES,
+        decorationColor = Color(0xFF7DD3FC),
+        bubbleCornerDp = 24, shapeCornerDp = 16,
+        previewBg = Color(0xFF02141F), previewFg = Color(0xFF22B8E6),
+        previewAccent = Color(0xFF2DD4BF)
+    ),
+    // 7. Floresta.
+    ChatThemeDef(
+        id = "floresta", label = "Floresta",
+        colors = dark(
+            primary = Color(0xFF9BC53D), onPrimary = Color(0xFF0C1A10),
+            background = Color(0xFF0C1A10), onBackground = Color(0xFFEAF3E4),
+            surface = Color(0xFF16281A), onSurface = Color(0xFFEAF3E4),
+            surfaceVariant = Color(0xFF1E3622), onSurfaceVariant = Color(0xFFA9C4A2),
+            outline = Color(0xFF3E6B47),
+            secondary = Color(0xFFD9A441), onSecondary = Color(0xFF241A05),
+            tertiary = Color(0xFF7FB069), onTertiary = Color(0xFF0C1A10)
+        ),
+        gradient = listOf(Color(0xFF12291A), Color(0xFF0C1A10)),
+        decoration = ThemeDecoration.DOTS,
+        decorationColor = Color(0xFF9BC53D),
+        bubbleCornerDp = 20, shapeCornerDp = 14,
+        previewBg = Color(0xFF0C1A10), previewFg = Color(0xFF9BC53D),
+        previewAccent = Color(0xFFD9A441)
+    ),
+    // 8. Pôr do sol.
+    ChatThemeDef(
+        id = "por_do_sol", label = "Pôr do sol",
+        colors = dark(
+            primary = Color(0xFFFF8C42), onPrimary = Color(0xFF2B1000),
+            background = Color(0xFF2A1030), onBackground = Color(0xFFFFF1E6),
+            surface = Color(0xFF3A1738), onSurface = Color(0xFFFFF1E6),
+            surfaceVariant = Color(0xFF4A2048), onSurfaceVariant = Color(0xFFF0C4D8),
+            outline = Color(0xFF8A4470),
+            secondary = Color(0xFFFF5E8A), onSecondary = Color(0xFF2B0A14),
+            tertiary = Color(0xFFFFC46B), onTertiary = Color(0xFF2B1000)
+        ),
+        gradient = listOf(
+            Color(0xFF1E0A33), Color(0xFF5C1A4D),
+            Color(0xFF93335C), Color(0xFFC65D3B)
+        ),
+        bubbleCornerDp = 22, shapeCornerDp = 16,
+        previewBg = Color(0xFF5C1A4D), previewFg = Color(0xFFFF8C42),
+        previewAccent = Color(0xFFFF5E8A)
+    ),
+    // 9. Game retrô: pixel, quadrado, cores de fliperama.
+    ChatThemeDef(
+        id = "game_retro", label = "Game retrô",
+        colors = dark(
+            primary = Color(0xFFFFE600), onPrimary = Color.Black,
+            background = Color(0xFF0D0221), onBackground = Color(0xFFF8F7FF),
+            surface = Color(0xFF1B0B38), onSurface = Color(0xFFF8F7FF),
+            surfaceVariant = Color(0xFF2A1454), onSurfaceVariant = Color(0xFFC9BDF2),
+            outline = Color(0xFF6A3DF0),
+            secondary = Color(0xFFFF2975), onSecondary = Color.Black,
+            tertiary = Color(0xFF00E5FF), onTertiary = Color.Black
+        ),
+        bodyFont = FontFamily.Monospace, titleFont = FontFamily.Monospace,
+        decoration = ThemeDecoration.PIXELS,
+        decorationColor = Color(0xFFFF2975),
+        bubbleCornerDp = 2, shapeCornerDp = 0,
+        previewBg = Color(0xFF0D0221), previewFg = Color(0xFFFFE600),
+        previewAccent = Color(0xFFFF2975)
+    ),
+    // 10. Biblioteca: couro, dourado velho, serifada.
+    ChatThemeDef(
+        id = "biblioteca", label = "Biblioteca",
+        colors = dark(
+            primary = Color(0xFFC19A3D), onPrimary = Color(0xFF1E140D),
+            background = Color(0xFF1E140D), onBackground = Color(0xFFF0E2CC),
+            surface = Color(0xFF2B1D12), onSurface = Color(0xFFF0E2CC),
+            surfaceVariant = Color(0xFF3A2818), onSurfaceVariant = Color(0xFFD3B98F),
+            outline = Color(0xFF7A5A30),
+            secondary = Color(0xFFE0B36A), onSecondary = Color(0xFF1E140D),
+            tertiary = Color(0xFFC19A3D), onTertiary = Color(0xFF1E140D)
+        ),
+        bodyFont = FontFamily.Serif, titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFF2B1A0F), Color(0xFF1E140D)),
+        decoration = ThemeDecoration.DOTS,
+        decorationColor = Color(0xFFC19A3D),
+        bubbleCornerDp = 14, shapeCornerDp = 8,
+        previewBg = Color(0xFF1E140D), previewFg = Color(0xFFC19A3D),
+        previewAccent = Color(0xFF8C4A2F)
+    ),
+    // 11. Espaço: estrelas e nebulosa.
+    ChatThemeDef(
+        id = "espaco", label = "Espaço",
+        colors = dark(
+            primary = Color(0xFFB3A8FF), onPrimary = Color(0xFF0B0530),
+            background = Color(0xFF030014), onBackground = Color(0xFFECE9FF),
+            surface = Color(0xFF12082E), onSurface = Color(0xFFECE9FF),
+            surfaceVariant = Color(0xFF1C0F45), onSurfaceVariant = Color(0xFFBDB2F2),
+            outline = Color(0xFF4A3599),
+            secondary = Color(0xFF38BDF8), onSecondary = Color(0xFF02141F),
+            tertiary = Color(0xFFF0ABFC), onTertiary = Color(0xFF2B0A2E)
+        ),
+        gradient = listOf(
+            Color(0xFF12082E), Color(0xFF030014), Color(0xFF1B0533)
+        ),
+        decoration = ThemeDecoration.STARS,
+        decorationColor = Color.White,
+        bubbleCornerDp = 22, shapeCornerDp = 16,
+        previewBg = Color(0xFF030014), previewFg = Color(0xFFB3A8FF),
+        previewAccent = Color(0xFF38BDF8)
+    ),
+    // 12. Vidro: fosco translúcido sobre degradê suave.
+    ChatThemeDef(
+        id = "vidro", label = "Vidro",
+        colors = light(
+            primary = Color(0xFF4F6DF5), onPrimary = Color.White,
+            background = Color(0xFFE8EEF9), onBackground = Color(0xFF1B2440),
+            surface = Color.White.copy(alpha = 0.55f),
+            onSurface = Color(0xFF1B2440),
+            surfaceVariant = Color.White.copy(alpha = 0.45f),
+            onSurfaceVariant = Color(0xFF3D4A6E),
+            outline = Color(0xFFB9C6E8),
+            secondary = Color(0xFF8B5CF6), onSecondary = Color.White,
+            tertiary = Color(0xFF0EA5C6), onTertiary = Color.White
+        ),
+        lightBars = true,
+        gradient = listOf(
+            Color(0xFFA8C0FF), Color(0xFFD8E4FB), Color(0xFFFBC2EB)
+        ),
+        decoration = ThemeDecoration.BLOBS,
+        decorationColor = Color.White,
+        bubbleCornerDp = 26, shapeCornerDp = 20,
+        previewBg = Color(0xFFD8E4FB), previewFg = Color(0xFF4F6DF5),
+        previewAccent = Color(0xFFFBC2EB)
+    )
+)
+
+fun chatThemeDef(themeName: String): ChatThemeDef =
+    CHAT_THEMES.firstOrNull { it.id == themeName } ?: CHAT_THEMES.first()
 
 /** Cor de destaque escolhida (hex "#RRGGBB"); vazio = padrão do tema. */
 fun parseAccent(hex: String): Color? = try {
@@ -104,6 +475,123 @@ fun rememberFontFamily(fontId: String): FontFamily {
     }
 }
 
+/** Fundo do tema: degradê + decoração discreta desenhada. */
+@Composable
+private fun ThemeBackground(def: ChatThemeDef) {
+    val gradient = def.gradient
+    Box(
+        Modifier
+            .fillMaxSize()
+            .then(
+                if (gradient != null) {
+                    Modifier.background(Brush.verticalGradient(gradient))
+                } else {
+                    Modifier.background(def.colors.background.copy(alpha = 1f))
+                }
+            )
+    ) {
+        if (def.decoration != ThemeDecoration.NONE) {
+            val color = def.decorationColor
+            // Pontos fixos (mesma semente): decoração não pula
+            // a cada recomposição.
+            val points = remember(def.id) {
+                val random = Random(def.id.hashCode())
+                List(90) {
+                    Triple(random.nextFloat(), random.nextFloat(), random.nextFloat())
+                }
+            }
+            Canvas(Modifier.fillMaxSize()) {
+                val w = size.width
+                val h = size.height
+                when (def.decoration) {
+                    ThemeDecoration.SCANLINES -> {
+                        var y = 0f
+                        while (y < h) {
+                            drawLine(
+                                color.copy(alpha = 0.05f),
+                                Offset(0f, y), Offset(w, y), strokeWidth = 1.5f
+                            )
+                            y += 7f
+                        }
+                    }
+                    ThemeDecoration.RULED -> {
+                        // Pauta do caderno + margem vermelha.
+                        var y = 56f
+                        while (y < h) {
+                            drawLine(
+                                color.copy(alpha = 0.35f),
+                                Offset(0f, y), Offset(w, y), strokeWidth = 1.2f
+                            )
+                            y += 34f
+                        }
+                        drawLine(
+                            Color(0xFFE4572E).copy(alpha = 0.35f),
+                            Offset(42f, 0f), Offset(42f, h), strokeWidth = 1.5f
+                        )
+                    }
+                    ThemeDecoration.STARS -> points.forEach { (x, y, s) ->
+                        drawCircle(
+                            color.copy(alpha = 0.25f + s * 0.65f),
+                            radius = 1f + s * 2.2f,
+                            center = Offset(x * w, y * h)
+                        )
+                    }
+                    ThemeDecoration.BUBBLES -> points.take(45).forEach { (x, y, s) ->
+                        drawCircle(
+                            color.copy(alpha = 0.10f + s * 0.16f),
+                            radius = 4f + s * 16f,
+                            center = Offset(x * w, y * h),
+                            style = androidx.compose.ui.graphics.drawscope.Stroke(1.4f)
+                        )
+                    }
+                    ThemeDecoration.PIXELS -> points.take(60).forEachIndexed { i, (x, y, s) ->
+                        val side = 5f + s * 9f
+                        drawRect(
+                            (if (i % 3 == 0) Color(0xFF00E5FF) else color)
+                                .copy(alpha = 0.10f + s * 0.20f),
+                            topLeft = Offset(x * w, y * h),
+                            size = androidx.compose.ui.geometry.Size(side, side)
+                        )
+                    }
+                    ThemeDecoration.BLOBS -> {
+                        // Manchas suaves tipo vidro fosco/papel quente.
+                        val centers = listOf(
+                            Triple(0.12f, 0.10f, 0.55f),
+                            Triple(0.92f, 0.28f, 0.45f),
+                            Triple(0.20f, 0.88f, 0.50f),
+                            Triple(0.88f, 0.92f, 0.40f)
+                        )
+                        centers.forEach { (x, y, s) ->
+                            val radius = w * s
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    listOf(
+                                        color.copy(alpha = 0.20f),
+                                        color.copy(alpha = 0f)
+                                    ),
+                                    center = Offset(x * w, y * h),
+                                    radius = radius
+                                ),
+                                radius = radius,
+                                center = Offset(x * w, y * h)
+                            )
+                        }
+                    }
+                    ThemeDecoration.DOTS -> points.take(55).forEach { (x, y, s) ->
+                        val twinkle = 0.5f + 0.5f * sin(s * 12.56f)
+                        drawCircle(
+                            color.copy(alpha = 0.05f + twinkle * 0.16f),
+                            radius = 1.5f + s * 3f,
+                            center = Offset(x * w, y * h)
+                        )
+                    }
+                    ThemeDecoration.NONE -> Unit
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun ChatTheme(
     themeName: String,
@@ -111,32 +599,74 @@ fun ChatTheme(
     accentHex: String = "",
     content: @Composable () -> Unit
 ) {
-    val base = when (themeName) {
-        "branco" -> BrancoColors
-        "azul" -> AzulColors
-        "verde" -> VerdeColors
-        "roxo" -> RoxoColors
-        else -> PretoColors
-    }
+    val def = chatThemeDef(themeName)
     val accent = parseAccent(accentHex)
-    val colors = if (accent != null) {
-        base.copy(primary = accent, onPrimary = onColorFor(accent))
-    } else base
-    val typography = Typography(
-        bodyLarge = TextStyle(fontFamily = fontFamily, fontSize = 16.sp, lineHeight = 24.sp),
-        bodyMedium = TextStyle(fontFamily = fontFamily, fontSize = 14.5.sp, lineHeight = 21.sp),
-        titleLarge = TextStyle(fontFamily = fontFamily, fontSize = 22.sp, fontWeight = FontWeight.Bold),
-        titleMedium = TextStyle(fontFamily = fontFamily, fontSize = 17.sp, fontWeight = FontWeight.SemiBold),
-        labelLarge = TextStyle(fontFamily = fontFamily, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+    val base = def.colors
+    // Temas com degradê/decoração: o fundo das telas fica um
+    // pouco translúcido para o fundo do tema aparecer atrás,
+    // sem perder a leitura.
+    val themedBackground = if (def.gradient != null ||
+        def.decoration != ThemeDecoration.NONE
+    ) {
+        base.background.copy(alpha = 0.86f)
+    } else {
+        base.background
+    }
+    val colors = base.copy(
+        background = themedBackground,
+        primary = accent ?: base.primary,
+        onPrimary = if (accent != null) onColorFor(accent) else base.onPrimary
     )
-    // Barra dos botões do Android acompanha o tema (v3.3 —
-    // captura dele: app no branco e a barra embaixo preta).
-    // Fundo da barra de navegação e da barra de status iguais
-    // ao fundo do tema escolhido, com ícones escuros no tema
-    // claro e claros nos escuros, em todas as telas.
+    val body = def.bodyFont ?: fontFamily
+    val title = def.titleFont ?: body
+    // Letra de mão (Papel) é menor na tela: sobe um pouco.
+    val bodyScale = if (def.id == "papel") 1.12f else 1f
+    val typography = Typography(
+        bodyLarge = TextStyle(
+            fontFamily = body, fontSize = (16f * bodyScale).sp,
+            lineHeight = (24f * bodyScale).sp
+        ),
+        bodyMedium = TextStyle(
+            fontFamily = body, fontSize = (14.5f * bodyScale).sp,
+            lineHeight = (21f * bodyScale).sp
+        ),
+        bodySmall = TextStyle(
+            fontFamily = body, fontSize = (12.5f * bodyScale).sp,
+            lineHeight = (17f * bodyScale).sp
+        ),
+        titleLarge = TextStyle(
+            fontFamily = title, fontSize = 22.sp, fontWeight = FontWeight.Bold
+        ),
+        titleMedium = TextStyle(
+            fontFamily = title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold
+        ),
+        titleSmall = TextStyle(
+            fontFamily = title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold
+        ),
+        labelLarge = TextStyle(
+            fontFamily = body, fontSize = 14.sp, fontWeight = FontWeight.SemiBold
+        ),
+        labelMedium = TextStyle(
+            fontFamily = body, fontSize = 12.5.sp, fontWeight = FontWeight.Medium
+        ),
+        labelSmall = TextStyle(
+            fontFamily = body, fontSize = 11.5.sp, fontWeight = FontWeight.Medium
+        )
+    )
+    val corner = def.shapeCornerDp.dp
+    val shapes = Shapes(
+        extraSmall = RoundedCornerShape(corner / 2),
+        small = RoundedCornerShape(corner),
+        medium = RoundedCornerShape(corner + 2.dp),
+        large = RoundedCornerShape(corner + 6.dp),
+        extraLarge = RoundedCornerShape(corner + 12.dp)
+    )
+    // Barra dos botões do Android acompanha o tema (v3.3):
+    // fundo igual ao do tema, ícones escuros nos temas
+    // claros e claros nos escuros, em todas as telas.
     val view = LocalView.current
-    val barColor = colors.background
-    val lightBars = themeName == "branco"
+    val barColor = def.gradient?.first() ?: base.background.copy(alpha = 1f)
+    val lightBars = def.lightBars
     SideEffect {
         val window = (view.context as? Activity)?.window
             ?: return@SideEffect
@@ -147,5 +677,18 @@ fun ChatTheme(
             isAppearanceLightStatusBars = lightBars
         }
     }
-    MaterialTheme(colorScheme = colors, typography = typography, content = content)
+    MaterialTheme(colorScheme = colors, typography = typography, shapes = shapes) {
+        CompositionLocalProvider(
+            LocalChatThemeStyle provides ChatThemeStyle(
+                themeId = def.id,
+                bubbleCornerDp = def.bubbleCornerDp,
+                lightBars = def.lightBars
+            )
+        ) {
+            Box(Modifier.fillMaxSize()) {
+                ThemeBackground(def)
+                content()
+            }
+        }
+    }
 }

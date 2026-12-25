@@ -24,6 +24,7 @@ import android.widget.TextView
 import com.cysarnujon.chat.MainActivity
 import com.cysarnujon.chat.R
 import com.cysarnujon.chat.control.PhoneControl
+import com.cysarnujon.chat.control.ScreenVision
 import kotlin.math.abs
 
 /**
@@ -318,6 +319,37 @@ class CallBubbleService : Service() {
     }
 
     private fun openCall() {
+        // Prévia sincronizada (v3.15): captura a tela
+        // ATUAL (YouTube, notificações, o que estiver na
+        // frente) ANTES de trazer o Chat para a frente —
+        // senão a parte Celular mostrava quadro velho de
+        // outra tela. Se não der para capturar e o quadro
+        // guardado for velho, esquece ele.
+        val ctx = applicationContext
+        Thread {
+            val frame = try {
+                if (ScreenVision.isAvailable(ctx)) {
+                    ScreenVision.captureBitmap(
+                        ctx, timeoutMs = 1200L
+                    )
+                } else {
+                    null
+                }
+            } catch (_: Exception) {
+                null
+            }
+            if (frame == null &&
+                ScreenVision.lastFrameAgeSeconds() > 20L
+            ) {
+                ScreenVision.clearLastFrame()
+            }
+            android.os.Handler(
+                android.os.Looper.getMainLooper()
+            ).post { openCallNow() }
+        }.apply { isDaemon = true; start() }
+    }
+
+    private fun openCallNow() {
         try {
             startActivity(
                 Intent(this, MainActivity::class.java).apply {

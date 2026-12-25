@@ -59,7 +59,55 @@ object ScreenMarkers {
      * legível — mãozinha no celular.
      */
     @Volatile
-    var cursorStyle: String = "padrao"
+    var cursorStyle: String = "anel"
+
+    /**
+     * Troca cor/forma do cursor com o tema (v3.15) e
+     * redesenha NA HORA o cursor já visível — antes a
+     * cor só mudava quando ele se movia, e na prática
+     * ficava a mãozinha verde padrão em todos os temas.
+     * Fica guardado para o cursor nascer certo mesmo
+     * fora do aplicativo.
+     */
+    fun setCursorTheme(
+        context: Context, colorArgb: Int, style: String
+    ) {
+        cursorColorArgb = colorArgb
+        cursorStyle = style
+        try {
+            context.applicationContext
+                .getSharedPreferences(
+                    "cursor_tema", Context.MODE_PRIVATE
+                ).edit()
+                .putInt("cor", colorArgb)
+                .putString("forma", style)
+                .apply()
+        } catch (_: Exception) {
+        }
+        mainHandler.post {
+            cursorView?.invalidate()
+            views.forEach { it.invalidate() }
+        }
+    }
+
+    /** Recarrega cor/forma guardadas (processo novo). */
+    fun loadCursorTheme(context: Context) {
+        try {
+            val prefs = context.applicationContext
+                .getSharedPreferences(
+                    "cursor_tema", Context.MODE_PRIVATE
+                )
+            if (prefs.contains("cor")) {
+                cursorColorArgb = prefs.getInt(
+                    "cor", cursorColorArgb
+                )
+                cursorStyle = prefs.getString(
+                    "forma", cursorStyle
+                ) ?: cursorStyle
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     /**
      * Mãozinha menor (v3.14, pedido dele: a bolinha redonda
@@ -182,6 +230,61 @@ object ScreenMarkers {
                     star.close()
                     canvas.drawPath(star, accent)
                 }
+                "estrela", "sol" -> {
+                    val star = Path()
+                    for (i in 0 until 10) {
+                        val ang = i * Math.PI / 5 -
+                            Math.PI / 2
+                        val r = if (i % 2 == 0) {
+                            w * 0.14f
+                        } else {
+                            w * 0.06f
+                        }
+                        val x = w * 0.50f +
+                            (r * kotlin.math.cos(ang))
+                                .toFloat()
+                        val y = h * 0.80f +
+                            (r * kotlin.math.sin(ang))
+                                .toFloat()
+                        if (i == 0) star.moveTo(x, y)
+                        else star.lineTo(x, y)
+                    }
+                    star.close()
+                    canvas.drawPath(star, accent)
+                }
+                "chama" -> {
+                    val flame = Path().apply {
+                        moveTo(w * 0.50f, h * 0.66f)
+                        quadTo(
+                            w * 0.66f, h * 0.80f,
+                            w * 0.58f, h * 0.90f
+                        )
+                        quadTo(
+                            w * 0.50f, h * 0.96f,
+                            w * 0.42f, h * 0.90f
+                        )
+                        quadTo(
+                            w * 0.34f, h * 0.80f,
+                            w * 0.50f, h * 0.66f
+                        )
+                        close()
+                    }
+                    canvas.drawPath(flame, accent)
+                }
+                "anel" -> {
+                    val ring = Paint(Paint.ANTI_ALIAS_FLAG)
+                        .apply {
+                            color = Color.argb(
+                                230, 255, 255, 255
+                            )
+                            style = Paint.Style.STROKE
+                            strokeWidth = w * 0.045f
+                        }
+                    canvas.drawCircle(
+                        w * 0.50f, h * 0.80f, w * 0.09f,
+                        ring
+                    )
+                }
                 "pilula", "chanfro", "pergaminho" ->
                     canvas.drawRoundRect(
                         RectF(
@@ -212,8 +315,23 @@ object ScreenMarkers {
 
     val isVisible: Boolean get() = views.isNotEmpty()
 
-    /** Pode mostrar? Permissão + chavinhas (v3.3). */
+    /**
+     * Pode mostrar os números? Permissão + chavinhas.
+     * v3.15 (pedido dele): os balõezinhos numerados ficam
+     * DESATIVADOS por padrão — é só visual para ele; ela
+     * continua tocando na tela normalmente pela numeração
+     * interna, ele só não vê os números.
+     */
     fun canShow(context: Context): Boolean =
+        (Build.VERSION.SDK_INT < 23 ||
+            Settings.canDrawOverlays(context)) &&
+            CommandToggles.isOn(context, "controlar_celular") &&
+            CommandToggles.isOn(context, "bolinha") &&
+            CommandToggles.isOn(context, "numeros_tela")
+
+    /** Destaque do modo ensinar não é número: segue como
+     * antes, sem depender da chavinha dos números. */
+    fun canShowHighlight(context: Context): Boolean =
         (Build.VERSION.SDK_INT < 23 ||
             Settings.canDrawOverlays(context)) &&
             CommandToggles.isOn(context, "controlar_celular") &&
@@ -225,6 +343,7 @@ object ScreenMarkers {
      * Chat: esconde em vez de mostrar errado.
      */
     fun show(context: Context, pkg: String, markers: List<Marker>) {
+        loadCursorTheme(context)
         val appContext = context.applicationContext
         mainHandler.post {
             hideLocked()
@@ -435,6 +554,7 @@ object ScreenMarkers {
         bounds: Rect,
         allowOwnPackage: Boolean = false
     ): Boolean {
+        loadCursorTheme(context)
         val appContext = context.applicationContext
         if (pkg.isBlank() ||
             (!allowOwnPackage && pkg == appContext.packageName) ||
@@ -557,7 +677,7 @@ object ScreenMarkers {
     fun showHighlight(context: Context, pkg: String, bounds: Rect): Boolean {
         val appContext = context.applicationContext
         if (pkg.isBlank() || pkg == appContext.packageName ||
-            !canShow(appContext)
+            !canShowHighlight(appContext)
         ) {
             return false
         }

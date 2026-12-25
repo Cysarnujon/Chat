@@ -1,7 +1,12 @@
 package com.cysarnujon.chat.voice
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
@@ -29,9 +34,26 @@ import java.util.concurrent.atomic.AtomicBoolean
  * amplificação do PCM com limite suave (tanh) para não distorcer.
  * Vale para a chamada ao vivo e para ouvir mensagem (TTS do Gemini).
  */
-class PcmPlayer(private val sampleRate: Int = 24000) {
+class PcmPlayer(
+    private val sampleRate: Int = 24000,
+    /**
+     * v3.15: na chamada ao vivo a saída é de COMUNICAÇÃO
+     * (não mídia): é o que liga o cancelador de eco do
+     * aparelho junto do microfone VOICE_COMMUNICATION.
+     * Com saída de mídia amplificada o microfone ouvia a
+     * voz dela no alto-falante e ela se autorrespondia.
+     */
+    private val communication: Boolean = false
+) {
     private var track: AudioTrack? = null
     @Volatile private var stopped = false
+    // Até quando o áudio enfileirado ainda está tocando
+    // (v3.15, anti-eco): o microfone é atenuado nesse
+    // intervalo + uma cauda curta de reverberação.
+    @Volatile private var speakingUntilMs = 0L
+
+    fun isSpeaking(tailMs: Long = 450L): Boolean =
+        System.currentTimeMillis() < speakingUntilMs + tailMs
 
     @Synchronized
     fun ensureStarted() {
@@ -46,7 +68,14 @@ class PcmPlayer(private val sampleRate: Int = 24000) {
         track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(
+                        if (communication) {
+                            AudioAttributes
+                                .USAGE_VOICE_COMMUNICATION
+                        } else {
+                            AudioAttributes.USAGE_MEDIA
+                        }
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
@@ -69,7 +98,16 @@ class PcmPlayer(private val sampleRate: Int = 24000) {
         if (stopped) return
         ensureStarted()
         if (stopped) return
-        val amplified = amplifyPcm16(pcm, GAIN)
+        // Na comunicação o ganho alto vira eco: ganho
+        // moderado, o volume é o da chamada.
+        val amplified = amplifyPcm16(
+            pcm, if (communication) 1.35 else GAIN
+        )
+        val now = System.currentTimeMillis()
+        val durationMs = amplified.size * 1000L /
+            (sampleRate * 2L)
+        speakingUntilMs = maxOf(speakingUntilMs, now) +
+            durationMs
         track?.write(amplified, 0, amplified.size)
     }
 
@@ -98,12 +136,14 @@ class PcmPlayer(private val sampleRate: Int = 24000) {
     /** Descarta o áudio enfileirado (interrupção/barge-in). */
     @Synchronized
     fun flush() {
+        speakingUntilMs = 0L
         try { track?.pause(); track?.flush(); track?.play() } catch (_: Exception) {}
     }
 
     @Synchronized
     fun stop() {
         stopped = true
+        speakingUntilMs = 0L
         VoiceSessions.unregisterPcm(this)
         try { track?.pause() } catch (_: Exception) {}
         try { track?.flush() } catch (_: Exception) {}
@@ -207,6 +247,7 @@ class WavRecorder {
  *   próximo teste dizer exatamente o que houve.
  */
 class GeminiLiveCall(
+    private val appContext: Context,
     private val apiKey: String,
     private val model: String,
     private val voiceName: String = "Kore",
@@ -236,7 +277,7 @@ class GeminiLiveCall(
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
     @Volatile private var webSocket: WebSocket? = null
-    private val player = PcmPlayer(24000)
+    private val player = PcmPlayer(24000, communication = true)
     private val running = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
     @Volatile private var setupDone = false
@@ -268,6 +309,34 @@ class GeminiLiveCall(
     @Volatile private var videoEnabled = true
     @Volatile private var retriedWithoutVideo = false
     @Volatile private var firstVideoAt = 0L
+    // Anti-autorresposta (v3.15): última fala dela, para
+    // reconhecer o eco voltando como "fala do usuário".
+    @Volatile private var recentModelSpeech = ""
+    @Volatile private var recentModelSpeechAt = 0L
+    private var previousAudioMode = AudioManager.MODE_NORMAL
+
+    /**
+     * Modo de comunicação durante a chamada (v3.15): sem
+     * ele o cancelador de eco do aparelho não trabalha e
+     * o microfone ouve a voz dela no alto-falante. Volta
+     * ao modo anterior ao encerrar.
+     */
+    private fun setCommunicationAudio(on: Boolean) {
+        try {
+            val am = appContext.getSystemService(
+                AudioManager::class.java
+            ) ?: return
+            if (on) {
+                previousAudioMode = am.mode
+                am.mode = AudioManager.MODE_IN_COMMUNICATION
+                @Suppress("DEPRECATION")
+                am.isSpeakerphoneOn = true
+            } else {
+                am.mode = previousAudioMode
+            }
+        } catch (_: Exception) {
+        }
+    }
 
     private val cleanModel = model.trim().ifBlank { "gemini-4-live" }
     private val cleanVoice = voiceName.trim().ifBlank { "Kore" }
@@ -332,6 +401,7 @@ class GeminiLiveCall(
         try { webSocket?.cancel() } catch (_: Exception) {}
         webSocket = null
         player.stop()
+        setCommunicationAudio(false)
         onError(message)
     }
 
@@ -339,6 +409,9 @@ class GeminiLiveCall(
         // v2.6: sessão nova mata qualquer sessão anterior do processo,
         // mesmo órfã de uma tela recriada/fechada.
         VoiceSessions.registerLive(this)
+        setCommunicationAudio(true)
+        recentModelSpeech = ""
+        recentModelSpeechAt = 0L
         player.reset()
         running.set(true)
         failed.set(false)
@@ -557,6 +630,23 @@ class GeminiLiveCall(
         if (server.optBoolean("interrupted")) player.flush()
         server.optJSONObject("inputTranscription")?.optString("text")
             ?.takeIf { it.isNotBlank() }?.let { chunk ->
+                // Eco da própria voz (v3.15): o que voltou
+                // igual ao que ela acabou de falar NÃO é
+                // ele — não entra como turno dele, não
+                // dispara comando, ela não se responde.
+                val heardSoFar = synchronized(userTranscript) {
+                    userTranscript.toString()
+                } + chunk
+                val sheSaid = synchronized(modelTranscript) {
+                    modelTranscript.toString()
+                }.ifBlank { recentModelSpeech }
+                if ((player.isSpeaking(1500L) ||
+                        System.currentTimeMillis() -
+                        recentModelSpeechAt < 6000L) &&
+                    EchoGuard.isEcho(heardSoFar, sheSaid)
+                ) {
+                    return@let
+                }
                 // Usuário voltou a falar depois do "espere": libera
                 // o áudio dela para a próxima resposta.
                 val normalizedChunk = chunk.lowercase().trim()
@@ -575,6 +665,10 @@ class GeminiLiveCall(
         server.optJSONObject("outputTranscription")?.optString("text")
             ?.takeIf { it.isNotBlank() }?.let { chunk ->
                 synchronized(modelTranscript) { modelTranscript.append(chunk) }
+                recentModelSpeech = synchronized(modelTranscript) {
+                    modelTranscript.toString()
+                }
+                recentModelSpeechAt = System.currentTimeMillis()
                 onTranscript(chunk)
             }
         val parts = server.optJSONObject("modelTurn")?.optJSONArray("parts")
@@ -606,7 +700,17 @@ class GeminiLiveCall(
             // turno sem transcrição nunca encerrava a tarefa e o
             // estado de controle ficava ligado.
             cancelledToolIds.clear()
-            onTurnComplete(userText, modelText)
+            if (modelText.isNotBlank()) {
+                recentModelSpeech = modelText
+                recentModelSpeechAt = System.currentTimeMillis()
+            }
+            // Turno que é só o eco dela não é turno dele.
+            val cleanUser = if (EchoGuard.isEcho(
+                    userText,
+                    modelText.ifBlank { recentModelSpeech }
+                )
+            ) "" else userText
+            onTurnComplete(cleanUser, modelText)
         }
     }
 
@@ -680,13 +784,49 @@ class GeminiLiveCall(
                 AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
                 maxOf(minBuf, 16000)
             )
+            // Cancelador de eco + supressor de ruído do
+            // aparelho na sessão do microfone (v3.15).
+            val effects = mutableListOf<android.media.audiofx.AudioEffect>()
+            try {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    AcousticEchoCanceler.create(
+                        record.audioSessionId
+                    )?.let { it.enabled = true; effects.add(it) }
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    NoiseSuppressor.create(
+                        record.audioSessionId
+                    )?.let { it.enabled = true; effects.add(it) }
+                }
+                if (AutomaticGainControl.isAvailable()) {
+                    AutomaticGainControl.create(
+                        record.audioSessionId
+                    )?.let { it.enabled = true; effects.add(it) }
+                }
+            } catch (_: Exception) {
+            }
             try {
                 record.startRecording()
                 val buffer = ByteArray(3200) // ~100 ms de PCM 16 kHz
                 while (isCurrent()) {
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0 && setupDone && isCurrent()) {
-                        val chunk = buffer.copyOf(read)
+                        var chunk = buffer.copyOf(read)
+                        if (player.isSpeaking()) {
+                            // Enquanto ela fala, o microfone
+                            // vai bem atenuado: o eco dela
+                            // não vira turno. Voz dele bem
+                            // perto/alta ("espere!") ainda
+                            // passa mais forte.
+                            chunk = attenuatePcm16(
+                                chunk,
+                                if (rmsPcm16(chunk) > 0.30) {
+                                    0.55
+                                } else {
+                                    0.15
+                                }
+                            )
+                        }
                         val msg = JSONObject().put("realtimeInput", JSONObject().put(
                             "audio", JSONObject()
                                 .put("data", Base64.encodeToString(chunk, Base64.NO_WRAP))
@@ -707,10 +847,46 @@ class GeminiLiveCall(
                         "\nDetalhe: ${sanitize(e.message)}"
                 )
             } finally {
+                effects.forEach {
+                    try { it.release() } catch (_: Exception) {}
+                }
                 try { record.stop() } catch (_: Exception) {}
                 record.release()
             }
         }.apply { start() }
+    }
+
+    private fun rmsPcm16(pcm: ByteArray): Double {
+        var sum = 0.0
+        var count = 0
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val sample = ((pcm[i].toInt() and 0xFF) or
+                (pcm[i + 1].toInt() shl 8)).toShort()
+            val v = sample / 32768.0
+            sum += v * v
+            count++
+            i += 2
+        }
+        return if (count == 0) 0.0
+        else kotlin.math.sqrt(sum / count)
+    }
+
+    private fun attenuatePcm16(
+        pcm: ByteArray, factor: Double
+    ): ByteArray {
+        val out = ByteArray(pcm.size)
+        var i = 0
+        while (i + 1 < pcm.size) {
+            val sample = ((pcm[i].toInt() and 0xFF) or
+                (pcm[i + 1].toInt() shl 8)).toShort()
+            val value = (sample * factor).toInt()
+                .coerceIn(-32768, 32767)
+            out[i] = (value and 0xFF).toByte()
+            out[i + 1] = ((value shr 8) and 0xFF).toByte()
+            i += 2
+        }
+        return out
     }
 
     /**
@@ -807,6 +983,7 @@ class GeminiLiveCall(
         try { webSocket?.cancel() } catch (_: Exception) {}
         webSocket = null
         player.stop()
+        setCommunicationAudio(false)
         recordThread = null
     }
 }

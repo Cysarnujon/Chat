@@ -97,6 +97,29 @@ data class ChatThemeStyle(
 )
 
 /** Formato de balão de cada tema (v3.13), todos os temas. */
+/**
+ * Forma do cursor de cada tema (v3.15): ele testou e viu
+ * só uma mãozinha verde em todos — agora cada tema tem
+ * cor própria (primary do tema) E detalhe próprio, no
+ * cursor sobreposto e nas prévias.
+ */
+fun cursorStyleFor(themeId: String): String = when (themeId) {
+    "quadrinhos", "grafite", "game_retro" -> "hq"
+    "terminal", "matrix", "robo" -> "quadrado"
+    "natureza_viva", "floresta", "outono", "japao" -> "folha"
+    "oceano", "aquario", "chuva", "gelo" -> "gota"
+    "candy", "fada", "vidro" -> "pilula"
+    "cinema", "anos_80", "neon" -> "chanfro"
+    "pirata", "cowboy", "biblioteca", "egito", "cafe" ->
+        "pergaminho"
+    "espaco", "preto_ouro" -> "estrela"
+    "deserto", "por_do_sol" -> "sol"
+    "vulcao" -> "chama"
+    "papel", "antigo" -> "pergaminho"
+    "azul", "roxo", "verde", "preto", "branco" -> "anel"
+    else -> "anel"
+}
+
 fun bubbleShapeFor(themeId: String): String = when (themeId) {
     "quadrinhos", "grafite" -> "hq"
     "terminal", "matrix", "game_retro", "robo" -> "quadrado"
@@ -1766,7 +1789,7 @@ fun ChatTheme(
                     def.colors.primary == Color.Black
                 ) def.colors.onSurface else def.colors.primary,
                 iconCornerDp = def.shapeCornerDp,
-                cursorStyle = bubbleShapeFor(def.id)
+                cursorStyle = cursorStyleFor(def.id)
             )
         ) {
             // Efeito ao tocar (v3.14): quem observa o toque é a

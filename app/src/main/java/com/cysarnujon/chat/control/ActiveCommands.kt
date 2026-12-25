@@ -154,6 +154,14 @@ object CommandToggles {
             "Capacidades", permission = "sobreposicao"
         ),
         Toggle(
+            "numeros_tela", "Números na tela",
+            "Balõezinhos numerados sobre os itens da tela " +
+                "para você ver. Desligado, ela continua " +
+                "tocando normalmente, só você não vê",
+            "Capacidades", defaultOn = false,
+            permission = "sobreposicao"
+        ),
+        Toggle(
             "notebook", "Notebook",
             "Ela mexe no seu notebook conectado " +
                 "(terminal, arquivos, mouse e tela)",

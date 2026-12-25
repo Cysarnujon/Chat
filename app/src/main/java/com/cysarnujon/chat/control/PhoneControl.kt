@@ -1756,9 +1756,11 @@ object PhoneControl {
             "só, aceite o sim dele e apague — sem loop de " +
             "confirmação e sem dizer que o sistema não deixa; " +
             "em dúvida entre conversas parecidas, pergunte " +
-            "qual lendo os títulos. BALÕEZINHOS: ele vê " +
-            "marcadores numerados na tela com os mesmos " +
-            "números da sua lista; se ele comandar pelo " +
+            "qual lendo os títulos. NÚMEROS: sua lista da " +
+            "tela é numerada para VOCÊ agir no item certo; " +
+            "ele normalmente NÃO vê número nenhum na tela " +
+            "(desativado por padrão, pedido dele) — não " +
+            "fale como se ele visse; se ele comandar pelo " +
             "número (\"salva o 3\"), é o item daquele número."
 
     /** Instrução para a IA da chamada usar o controle com segurança. */

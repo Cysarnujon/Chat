@@ -81,6 +81,24 @@ object ScreenVision {
     var lastFrameAt: Long = 0L
         private set
 
+    /** De qual aplicativo era o último quadro (v3.15). */
+    @Volatile
+    var lastFramePackage: String = ""
+        private set
+
+    /** Idade do último quadro em segundos, ou -1. */
+    fun lastFrameAgeSeconds(): Long =
+        if (lastFrameAt <= 0L) -1L
+        else (System.currentTimeMillis() - lastFrameAt) / 1000L
+
+    /** Esquece o quadro velho (v3.15): prévia errada é
+     * pior que prévia vazia. */
+    fun clearLastFrame() {
+        lastFrameBitmap = null
+        lastFrameAt = 0L
+        lastFramePackage = ""
+    }
+
     /**
      * Um quadro da tela como Bitmap reduzido (bloqueante,
      * chamar fora da thread principal). Null se não der.
@@ -88,7 +106,8 @@ object ScreenVision {
      */
     fun captureBitmap(
         context: Context,
-        maxWidth: Int = 768
+        maxWidth: Int = 768,
+        timeoutMs: Long = 3000L
     ): Bitmap? {
         val svc = PhoneControlService.instance ?: return null
         if (Build.VERSION.SDK_INT < 30) return null
@@ -141,11 +160,17 @@ object ScreenVision {
         } catch (_: Exception) {
             return null
         }
-        latch.await(3, TimeUnit.SECONDS)
+        latch.await(timeoutMs, TimeUnit.MILLISECONDS)
         val frame = result
         if (frame != null) {
             lastFrameBitmap = frame
             lastFrameAt = System.currentTimeMillis()
+            lastFramePackage = try {
+                svc.rootInActiveWindow?.packageName
+                    ?.toString().orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
         }
         return frame
     }

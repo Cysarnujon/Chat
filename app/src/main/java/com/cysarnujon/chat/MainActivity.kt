@@ -686,6 +686,11 @@ fun ChatApp() {
     // não fala nem age na chamada nova.
     var callGeneration by remember { mutableStateOf(0) }
     var speakGeneration by remember { mutableStateOf(0) }
+    // Anti-autorresposta (v3.15): o que ela acabou de
+    // falar, para o eco não virar fala dele na chamada
+    // comum.
+    var lastSpokenByHer by remember { mutableStateOf("") }
+    var lastSpokenByHerAt by remember { mutableStateOf(0L) }
     var commonControlJob by remember { mutableStateOf<Job?>(null) }
     var callStatus by remember { mutableStateOf("") }
     var callTranscript by remember { mutableStateOf("") }
@@ -1910,7 +1915,10 @@ fun ChatApp() {
             .trim()
             .ifBlank { "Coloquei os links na conversa." }
         val gen = ++speakGeneration
+        lastSpokenByHer = text
+        lastSpokenByHerAt = System.currentTimeMillis()
         fun finishOnce() {
+            lastSpokenByHerAt = System.currentTimeMillis()
             if (gen == speakGeneration) onFinished()
         }
         // Uma reprodução por vez: para TTS/player anteriores.
@@ -2326,7 +2334,15 @@ fun ChatApp() {
                     .map { "" to it }
             )
             speakReply(reply) {
-                if (currentCallActive) startListeningInCall()
+                // Cauda do áudio (v3.15): espera a
+                // reverberação da voz dela morrer antes
+                // de ouvir, para não ouvir a si mesma.
+                scope.launch {
+                    kotlinx.coroutines.delay(550)
+                    if (currentCallActive) {
+                        startListeningInCall()
+                    }
+                }
             }
         }
     }
@@ -3991,6 +4007,13 @@ fun ChatApp() {
         VoiceRecognizer(
             context = context,
             onPartial = { partial ->
+                if (System.currentTimeMillis() -
+                        lastSpokenByHerAt < 8000L &&
+                    com.cysarnujon.chat.voice.EchoGuard
+                        .isEcho(partial, lastSpokenByHer)
+                ) {
+                    return@VoiceRecognizer
+                }
                 callTranscript = partial
                 // Começar no meio da frase na chamada comum
                 // (v3.4): pedido já claro e estável por 900 ms
@@ -4023,6 +4046,19 @@ fun ChatApp() {
                 earlyCommonJob?.cancel()
                 earlyCommonJob = null
                 earlyCommonText = ""
+                // Eco da voz dela (v3.15): igual ao que ela
+                // acabou de falar não é ele — descarta e
+                // volta a ouvir, sem se autorresponder.
+                if (System.currentTimeMillis() -
+                        lastSpokenByHerAt < 8000L &&
+                    com.cysarnujon.chat.voice.EchoGuard
+                        .isEcho(spoken, lastSpokenByHer)
+                ) {
+                    if (currentCallActive) {
+                        startListeningInCall()
+                    }
+                    return@VoiceRecognizer
+                }
                 handleCallSpeechPatient(spoken)
             },
             onErrorPt = { msg ->
@@ -4176,6 +4212,9 @@ fun ChatApp() {
         syncNoteForCommon = ""
         lastSyncedSelection = selectionSnapshot()
         PhoneControl.resetForCall()
+        // Prévia do celular (v3.15): quadro de chamada
+        // anterior não entra como se fosse a tela atual.
+        ScreenVision.clearLastFrame()
         // v2.8: chamada nova começa sem modo; "Ei, Chat" pausa
         // (uma voz por vez); com bolinha liberada, PiP desligado
         // já no início, sem esperar efeito assíncrono.
@@ -4199,6 +4238,7 @@ fun ChatApp() {
             callUsesLive = true
             callListening = true
             val call = GeminiLiveCall(
+                appContext = context.applicationContext,
                 apiKey = geminiKey,
                 model = liveModel,
                 voiceName = geminiVoice,
@@ -5458,13 +5498,16 @@ fun ChatApp() {
         val c = if (def.colors.primary == Color.White ||
             def.colors.primary == Color.Black
         ) def.colors.secondary else def.colors.primary
-        com.cysarnujon.chat.control.ScreenMarkers.cursorColorArgb =
-            android.graphics.Color.rgb(
-                (c.red * 255).toInt(), (c.green * 255).toInt(),
-                (c.blue * 255).toInt()
+        com.cysarnujon.chat.control.ScreenMarkers
+            .setCursorTheme(
+                context,
+                android.graphics.Color.rgb(
+                    (c.red * 255).toInt(),
+                    (c.green * 255).toInt(),
+                    (c.blue * 255).toInt()
+                ),
+                com.cysarnujon.chat.ui.cursorStyleFor(def.id)
             )
-        com.cysarnujon.chat.control.ScreenMarkers.cursorStyle =
-            com.cysarnujon.chat.ui.bubbleShapeFor(def.id)
     }
 
     ChatTheme(
@@ -5774,7 +5817,30 @@ fun ChatApp() {
                             controlling = controllingPhone,
                             silenced = callMode.silencesVoice,
                             onTap = {
-                                activityScreenVisible = true
+                                // Captura a tela atual antes
+                                // de abrir (v3.15), para a
+                                // parte Celular mostrar onde
+                                // ele está, não quadro velho.
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        if (ScreenVision
+                                                .isAvailable(context)
+                                        ) {
+                                            ScreenVision
+                                                .captureBitmap(
+                                                    context,
+                                                    timeoutMs = 1200L
+                                                )
+                                        }
+                                    }
+                                    if (ScreenVision
+                                            .lastFrameAgeSeconds() > 20L
+                                    ) {
+                                        ScreenVision
+                                            .clearLastFrame()
+                                    }
+                                    activityScreenVisible = true
+                                }
                             }
                         )
                     }
@@ -7065,6 +7131,32 @@ fun ChatApp() {
                                             h * 0.16f
                                         )
                                 )
+                                "estrela", "sol", "chama" ->
+                                    drawCircle(
+                                        Color.White,
+                                        radius = w * 0.12f,
+                                        center =
+                                            androidx.compose.ui
+                                                .geometry.Offset(
+                                                    w * 0.50f,
+                                                    h * 0.80f
+                                                )
+                                    )
+                                "anel" -> drawCircle(
+                                    Color.White,
+                                    radius = w * 0.09f,
+                                    center =
+                                        androidx.compose.ui
+                                            .geometry.Offset(
+                                                w * 0.50f,
+                                                h * 0.80f
+                                            ),
+                                    style = androidx.compose
+                                        .ui.graphics
+                                        .drawscope.Stroke(
+                                            width = 2.2f
+                                        )
+                                )
                                 "hq" -> drawCircle(
                                     Color.White,
                                     radius = w * 0.10f,
@@ -7381,7 +7473,22 @@ fun ChatApp() {
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
-                                    "Celular",
+                                    "Celular" + run {
+                                        // Honestidade (v3.15):
+                                        // quadro que não é de
+                                        // agora diz a idade.
+                                        val age = ScreenVision
+                                            .lastFrameAgeSeconds()
+                                        when {
+                                            phoneBitmap == null -> ""
+                                            age < 0L -> ""
+                                            age <= 4L -> " (agora)"
+                                            age < 60L ->
+                                                " (há ${age}s)"
+                                            else ->
+                                                " (última captura)"
+                                        }
+                                    },
                                     style = MaterialTheme
                                         .typography.titleMedium
                                         .copy(
@@ -14079,6 +14186,29 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Sem se autorresponder, sem números e cursor do tema (v3.15)",
+        "Na chamada ela não se autorresponde mais: a " +
+            "voz dela sai em modo de comunicação com " +
+            "cancelador de eco, o microfone fica " +
+            "atenuado enquanto ela fala e o que volta " +
+            "igual ao que ela acabou de falar é tratado " +
+            "como eco, não como você — vale na chamada " +
+            "ao vivo e na comum. Os números sobre os " +
+            "botões da tela ficam desativados por " +
+            "padrão: é só visual para você, ela continua " +
+            "tocando normalmente; se quiser ver, ligue " +
+            "\"Números na tela\" em Configurações, em " +
+            "Comandos ativos. Na tela do que ela está " +
+            "fazendo, a parte Celular captura a tela " +
+            "atual ao abrir e mostra a idade do quadro " +
+            "(agora, há tantos segundos ou última " +
+            "captura), sem mostrar tela velha como se " +
+            "fosse a atual. E o cursor acompanha o tema " +
+            "de verdade, cor e detalhe de cada tema, " +
+            "mãozinha no celular e setinha no notebook, " +
+            "mudando na hora ao trocar de tema."
+    )
     Aviso(
         "Correções e uso compartilhado (v3.14)",
         "O efeito ao tocar não quebra mais os botões: ele " +

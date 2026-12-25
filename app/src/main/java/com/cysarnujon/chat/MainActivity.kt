@@ -140,6 +140,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -249,7 +250,11 @@ import com.cysarnujon.chat.net.StreamEvent
 import com.cysarnujon.chat.ui.CHAT_THEMES
 import com.cysarnujon.chat.ui.ChatTheme
 import com.cysarnujon.chat.ui.ChatThemeDef
+import com.cysarnujon.chat.ui.CustomThemeSpec
 import com.cysarnujon.chat.ui.LocalChatThemeStyle
+import com.cysarnujon.chat.ui.chatThemeDef
+import com.cysarnujon.chat.ui.customThemeDef
+import com.cysarnujon.chat.ui.playThemeSound
 import com.cysarnujon.chat.update.Updater
 import com.cysarnujon.chat.ui.HIGHLIGHT_COLORS
 import com.cysarnujon.chat.ui.LinkPreviewCard
@@ -641,6 +646,9 @@ fun ChatApp() {
     var userAvatarUri by remember { mutableStateOf("") }
     var aiAvatarUri by remember { mutableStateOf("") }
     var messageSpacing by remember { mutableStateOf("normal") }
+    // Funções extras de tema (v3.13), para todos os temas.
+    var themeExtras by remember { mutableStateOf(ThemeExtras()) }
+    var autoThemeTick by remember { mutableStateOf(0) }
 
     var sidebarTab by remember { mutableStateOf("configuracoes") }
     var settingsOpen by remember { mutableStateOf(false) }
@@ -1118,6 +1126,7 @@ fun ChatApp() {
         aiAvatarUri = prefs.aiAvatarUri
         messageSpacing = prefs.messageSpacing
         geminiVoice = prefs.geminiVoice
+        themeExtras = themeExtrasFromJson(prefs.themeExtrasJson)
         if (prefs.biometricLock) locked = true
         conversations.clear()
         conversations.addAll(conversationsFromJson(prefs.conversationsJson))
@@ -1142,6 +1151,27 @@ fun ChatApp() {
         loaded = true
         refreshNoteAgents()
         refreshNoteSkills()
+    }
+
+    fun persistThemeExtras() {
+        val json = themeExtrasToJson(themeExtras)
+        scope.launch { store.setThemeExtrasJson(json) }
+    }
+
+    fun themeSound(sent: Boolean) {
+        if (!themeExtras.sound || callActive) return
+        val id = activeConversation()?.themeId
+            ?.takeIf { it.isNotBlank() } ?: themeName
+        playThemeSound(context, id, sent)
+    }
+
+    // Troca automática de tema (v3.13): confere a hora de
+    // tempos em tempos e troca sem reiniciar.
+    LaunchedEffect(themeExtras.auto) {
+        while (themeExtras.auto) {
+            autoThemeTick++
+            kotlinx.coroutines.delay(30_000)
+        }
     }
 
     fun addErrorMessage(text: String) {
@@ -1316,6 +1346,7 @@ fun ChatApp() {
                 sending = false
                 streamingText = ""
                 if (firstText.isNotEmpty()) {
+                    themeSound(sent = false)
                     maybeUpdateSummary(conv)
                     if (notifyDone && appInBackground) {
                         notifyReplyDone(context, conv.title)
@@ -1647,6 +1678,7 @@ fun ChatApp() {
 
         val conv = ensureConversation()
         conv.messages.add(ChatMessage(role = "user", text = trimmed, attachments = attachments, quotedText = quote?.second, quotedAuthor = quote?.first))
+        themeSound(sent = true)
         if (conv.title == "Nova conversa" && trimmed.isNotEmpty()) conv.title = trimmed.take(42)
         // Links da pesquisa pedida na chamada entram na conversa logo
         // depois da pergunta, igual ao chat: YouTube vira player e site
@@ -4576,6 +4608,9 @@ fun ChatApp() {
             showAvatars = prefs.optBoolean("showAvatars", showAvatars)
             messageSpacing = prefs.optString("messageSpacing", messageSpacing)
             geminiVoice = prefs.optString("geminiVoice", geminiVoice)
+            themeExtras = themeExtrasFromJson(
+                prefs.optString("themeExtrasJson", "")
+            )
             CommandToggles.importJson(
                 context, prefs.optJSONObject("commandToggles")
             )
@@ -4626,6 +4661,7 @@ fun ChatApp() {
                 store.setShowAvatars(showAvatars)
                 store.setMessageSpacing(messageSpacing)
                 store.setGeminiVoice(geminiVoice)
+                store.setThemeExtrasJson(themeExtrasToJson(themeExtras))
                 for ((id, model) in modelByProvider) store.setModel(id, model)
                 for ((id, model) in customModelByProvider) store.setCustomModel(id, model)
             }
@@ -5251,7 +5287,49 @@ fun ChatApp() {
     }
     val fontFamily = rememberFontFamily(fontId)
 
-    ChatTheme(themeName = themeName, fontFamily = fontFamily, accentHex = accentColor) {
+    // Tema efetivo (v3.13): conversa > automático > geral.
+    // Nas Configurações vale o geral/automático, para ele
+    // escolher vendo o tema que está mexendo.
+    @Suppress("UNUSED_EXPRESSION") autoThemeTick
+    val currentHour = java.util.Calendar.getInstance()
+        .get(java.util.Calendar.HOUR_OF_DAY)
+    val isDayPeriod = if (themeExtras.dayHour < themeExtras.nightHour) {
+        currentHour in themeExtras.dayHour until themeExtras.nightHour
+    } else {
+        currentHour >= themeExtras.dayHour ||
+            currentHour < themeExtras.nightHour
+    }
+    val baseThemeName = if (themeExtras.auto) {
+        if (isDayPeriod) themeExtras.dayTheme else themeExtras.nightTheme
+    } else themeName
+    val conversationThemeName = activeConversation()?.themeId
+        ?.takeIf { it.isNotBlank() }
+    val effectiveThemeName = if (!settingsOpen &&
+        conversationThemeName != null
+    ) conversationThemeName else baseThemeName
+    val customThemeDefs = remember(themeExtras.customThemes) {
+        themeExtras.customThemes.map { customThemeDef(it) }
+    }
+    SideEffect {
+        val def = chatThemeDef(effectiveThemeName, customThemeDefs)
+        val c = if (def.colors.primary == Color.White ||
+            def.colors.primary == Color.Black
+        ) def.colors.secondary else def.colors.primary
+        com.cysarnujon.chat.control.ScreenMarkers.cursorColorArgb =
+            android.graphics.Color.rgb(
+                (c.red * 255).toInt(), (c.green * 255).toInt(),
+                (c.blue * 255).toInt()
+            )
+    }
+
+    ChatTheme(
+        themeName = effectiveThemeName,
+        fontFamily = fontFamily,
+        accentHex = accentColor,
+        customThemes = customThemeDefs,
+        animatedBackground = themeExtras.animated,
+        touchEffect = themeExtras.touch
+    ) {
         // Voltar desce uma etapa (v2.9): chamada -> conversa,
         // subpágina -> Configurações, Configurações -> conversa,
         // barra lateral fecha. Na conversa, voltar sai normal.
@@ -5317,10 +5395,29 @@ fun ChatApp() {
                             fontId = id
                             scope.launch { store.setFont(id) }
                         },
-                        themeName = themeName,
+                        themeName = baseThemeName,
                         onThemeChange = { theme ->
                             themeName = theme
                             scope.launch { store.setTheme(theme) }
+                            if (themeExtras.auto) {
+                                themeExtras = if (isDayPeriod) {
+                                    themeExtras.copy(dayTheme = theme)
+                                } else {
+                                    themeExtras.copy(nightTheme = theme)
+                                }
+                                persistThemeExtras()
+                            }
+                        },
+                        themeExtras = themeExtras,
+                        onThemeExtrasChange = { extras ->
+                            themeExtras = extras
+                            persistThemeExtras()
+                        },
+                        onConversationThemeChange = { convId, themeId ->
+                            conversations.firstOrNull { it.id == convId }
+                                ?.themeId = themeId
+                            messagesVersion++
+                            persistConversations()
                         },
                         onPinConversation = { id ->
                             conversations.firstOrNull { it.id == id }?.let {
@@ -5980,10 +6077,29 @@ fun ChatApp() {
                         fontId = id
                         scope.launch { store.setFont(id) }
                     },
-                    themeName = themeName,
+                    themeName = baseThemeName,
                     onThemeChange = { theme ->
                         themeName = theme
                         scope.launch { store.setTheme(theme) }
+                        if (themeExtras.auto) {
+                            themeExtras = if (isDayPeriod) {
+                                themeExtras.copy(dayTheme = theme)
+                            } else {
+                                themeExtras.copy(nightTheme = theme)
+                            }
+                            persistThemeExtras()
+                        }
+                    },
+                    themeExtras = themeExtras,
+                    onThemeExtrasChange = { extras ->
+                        themeExtras = extras
+                        persistThemeExtras()
+                    },
+                    onConversationThemeChange = { convId, themeId ->
+                        conversations.firstOrNull { it.id == convId }
+                            ?.themeId = themeId
+                        messagesVersion++
+                        persistConversations()
                     },
                     onClose = { settingsOpen = false },
                     onOpenSettings = { },
@@ -6453,6 +6569,8 @@ fun ChatApp() {
                             cursorSize / 2
                         val cy = (maxHeight * cursorFy) -
                             cursorSize / 2
+                        val cursorColor =
+                            LocalChatThemeStyle.current.cursorColor
                         if (bigArrow) {
                             Canvas(
                                 modifier = Modifier
@@ -6492,7 +6610,7 @@ fun ChatApp() {
                                             )
                                             close()
                                         }
-                                drawPath(path, Color.White)
+                                drawPath(path, cursorColor)
                                 drawPath(
                                     path,
                                     Color.Black,
@@ -6508,12 +6626,14 @@ fun ChatApp() {
                                     .size(cursorSize)
                                     .clip(CircleShape)
                                     .background(
-                                        Color(0xFF0D9488)
+                                        LocalChatThemeStyle.current
+                                            .cursorColor
                                             .copy(alpha = 0.35f)
                                     )
                                     .border(
                                         3.dp,
-                                        Color(0xFF2DD4BF),
+                                        LocalChatThemeStyle.current
+                                            .cursorColor,
                                         CircleShape
                                     )
                             )
@@ -7843,15 +7963,37 @@ private fun MessageBubble(
                     "quadrado" -> RoundedCornerShape(6.dp)
                     "sem" -> RoundedCornerShape(0.dp)
                     else -> {
-                        // Canto do tema (v3.11): Terminal/Game
-                        // retrô quadrados, Vidro bem redondo.
-                        val corner = LocalChatThemeStyle.current
-                            .bubbleCornerDp.dp
+                        // Formato do balão do tema (v3.13):
+                        // HQ, folha, gota, pílula, chanfro,
+                        // pergaminho, quadrado ou padrão.
+                        val style = LocalChatThemeStyle.current
+                        val corner = style.bubbleCornerDp.dp
                         val tail = (corner / 3).coerceAtLeast(2.dp)
-                        if (isUser) {
-                            RoundedCornerShape(corner, corner, tail, corner)
-                        } else {
-                            RoundedCornerShape(corner, corner, corner, tail)
+                        when (style.bubbleShape) {
+                            "quadrado" -> RoundedCornerShape(4.dp)
+                            "hq" -> RoundedCornerShape(18.dp)
+                            "folha" -> if (isUser) {
+                                RoundedCornerShape(24.dp, 4.dp, 24.dp, 4.dp)
+                            } else {
+                                RoundedCornerShape(4.dp, 24.dp, 4.dp, 24.dp)
+                            }
+                            "gota" -> if (isUser) {
+                                RoundedCornerShape(26.dp, 26.dp, 4.dp, 26.dp)
+                            } else {
+                                RoundedCornerShape(26.dp, 26.dp, 26.dp, 4.dp)
+                            }
+                            "pilula" -> RoundedCornerShape(999.dp)
+                            "chanfro" -> RoundedCornerShape(
+                                4.dp, 18.dp, 4.dp, 18.dp
+                            )
+                            "pergaminho" -> RoundedCornerShape(
+                                6.dp, 16.dp, 6.dp, 16.dp
+                            )
+                            else -> if (isUser) {
+                                RoundedCornerShape(corner, corner, tail, corner)
+                            } else {
+                                RoundedCornerShape(corner, corner, corner, tail)
+                            }
                         }
                     }
                 },
@@ -7867,9 +8009,17 @@ private fun MessageBubble(
                     isUser -> MaterialTheme.colorScheme.onPrimary
                     else -> MaterialTheme.colorScheme.onSurface
                 },
-                border = if (isError)
-                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.error)
-                else null
+                border = when {
+                    isError -> androidx.compose.foundation.BorderStroke(
+                        1.dp, MaterialTheme.colorScheme.error
+                    )
+                    bubbleStyle == "arredondado" &&
+                        LocalChatThemeStyle.current.bubbleShape == "hq" ->
+                        androidx.compose.foundation.BorderStroke(
+                            2.dp, Color.Black
+                        )
+                    else -> null
+                }
             ) {
                 // Balão do tamanho do texto (v2.0) e compacto (v2.3):
                 // nenhum filho força largura total, então mensagem curta
@@ -9596,7 +9746,10 @@ private fun SidebarContent(
     onMessageSpacingChange: (String) -> Unit = {},
     geminiVoice: String = "Kore",
     onGeminiVoiceChange: (String) -> Unit = {},
-    onPreviewVoice: (String, () -> Unit) -> Unit = { _, done -> done() }
+    onPreviewVoice: (String, () -> Unit) -> Unit = { _, done -> done() },
+    themeExtras: ThemeExtras = ThemeExtras(),
+    onThemeExtrasChange: (ThemeExtras) -> Unit = {},
+    onConversationThemeChange: (String, String) -> Unit = { _, _ -> }
 ) {
     Column(Modifier.fillMaxHeight()) {
         Row(
@@ -9734,6 +9887,7 @@ private fun SidebarContent(
                         )
                     }
                     var renamingConv by remember { mutableStateOf<Conversation?>(null) }
+                    var themingConv by remember { mutableStateOf<Conversation?>(null) }
                     visibleConversations.forEach { conv ->
                         val selected = conv.id == activeConversationId
                         var menuOpen by remember(conv.id) { mutableStateOf(false) }
@@ -9832,6 +9986,16 @@ private fun SidebarContent(
                                         }
                                     )
                                     DropdownMenuItem(
+                                        text = { Text("Tema desta conversa") },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.DarkMode, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            themingConv = conv
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Apagar conversa") },
                                         leadingIcon = {
                                             Icon(Icons.Filled.Delete, contentDescription = null)
@@ -9873,6 +10037,77 @@ private fun SidebarContent(
                             dismissButton = {
                                 TextButton(onClick = { renamingConv = null }) {
                                     Text("Cancelar")
+                                }
+                            }
+                        )
+                    }
+                    themingConv?.let { conv ->
+                        val allDefs = CHAT_THEMES +
+                            themeExtras.customThemes.map { customThemeDef(it) }
+                        AlertDialog(
+                            onDismissRequest = { themingConv = null },
+                            title = { Text("Tema desta conversa") },
+                            text = {
+                                Column(
+                                    Modifier
+                                        .heightIn(max = 420.dp)
+                                        .verticalScroll(rememberScrollState())
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                            .clickable {
+                                                onConversationThemeChange(conv.id, "")
+                                                themingConv = null
+                                            }
+                                            .padding(vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            "Tema geral",
+                                            modifier = Modifier.weight(1f),
+                                            style = MaterialTheme.typography.bodyLarge
+                                        )
+                                        if (conv.themeId.isBlank()) {
+                                            Icon(Icons.Filled.Check,
+                                                contentDescription = "Atual",
+                                                tint = Color(0xFF4ADE80))
+                                        }
+                                    }
+                                    allDefs.forEach { def ->
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                                .clickable {
+                                                    onConversationThemeChange(conv.id, def.id)
+                                                    themingConv = null
+                                                }
+                                                .padding(vertical = 10.dp)
+                                        ) {
+                                            Box(
+                                                Modifier.size(26.dp)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(def.previewBg)
+                                                    .border(1.dp, def.previewAccent,
+                                                        RoundedCornerShape(8.dp))
+                                            )
+                                            Spacer(Modifier.width(10.dp))
+                                            Text(
+                                                def.label,
+                                                modifier = Modifier.weight(1f),
+                                                style = MaterialTheme.typography.bodyLarge
+                                            )
+                                            if (conv.themeId == def.id) {
+                                                Icon(Icons.Filled.Check,
+                                                    contentDescription = "Atual",
+                                                    tint = Color(0xFF4ADE80))
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                            confirmButton = {
+                                TextButton(onClick = { themingConv = null }) {
+                                    Text("Fechar")
                                 }
                             }
                         )
@@ -10174,9 +10409,12 @@ private fun SidebarContent(
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             Spacer(Modifier.height(12.dp))
-                            // Todos os temas (v3.11: 12 novos além dos
-                            // de antes), dois por linha, com prévia.
-                            CHAT_THEMES.chunked(2).forEach { pair ->
+                            // Todos os temas (v3.13: 37 de fábrica
+                            // mais os criados por ele), dois por
+                            // linha, com prévia.
+                            (CHAT_THEMES + themeExtras.customThemes
+                                .map { customThemeDef(it) }
+                            ).chunked(2).forEach { pair ->
                                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                                     pair.forEach { def ->
                                         ThemeCard(
@@ -10191,6 +10429,12 @@ private fun SidebarContent(
                                 }
                                 Spacer(Modifier.height(12.dp))
                             }
+                            ThemeExtrasSection(
+                                extras = themeExtras,
+                                onChange = onThemeExtrasChange,
+                                currentThemeId = themeName,
+                                onUseTheme = onThemeChange
+                            )
                         }
                         "letra" -> {
                             Text(
@@ -11360,10 +11604,27 @@ private fun SidebarTab(
                 .clickable { onClick() }
                 .padding(horizontal = 6.dp, vertical = 13.dp)
         ) {
-            Icon(
-                icon, contentDescription = null, modifier = Modifier.size(24.dp),
-                tint = MaterialTheme.colorScheme.onSurface
-            )
+            // Ícone combinando com o tema (v3.13): cor e
+            // forma do tema, discreto.
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.size(34.dp)
+                    .clip(
+                        RoundedCornerShape(
+                            LocalChatThemeStyle.current.iconCornerDp.dp
+                        )
+                    )
+                    .background(
+                        MaterialTheme.colorScheme.surfaceVariant
+                            .copy(alpha = 0.65f)
+                    )
+            ) {
+                Icon(
+                    icon, contentDescription = null,
+                    modifier = Modifier.size(21.dp),
+                    tint = LocalChatThemeStyle.current.iconColor
+                )
+            }
             Spacer(Modifier.width(13.dp))
             Text(
                 label,
@@ -11520,6 +11781,620 @@ private fun ThemeCard(
             }
         }
     }
+}
+
+
+/** Funções extras de tema (v3.13), para todos os temas. */
+data class ThemeExtras(
+    val animated: Boolean = false,
+    val sound: Boolean = false,
+    val touch: Boolean = false,
+    val auto: Boolean = false,
+    val dayTheme: String = "branco",
+    val nightTheme: String = "preto",
+    val dayHour: Int = 7,
+    val nightHour: Int = 19,
+    val customThemes: List<CustomThemeSpec> = emptyList()
+)
+
+fun themeExtrasToJson(extras: ThemeExtras): String {
+    val obj = org.json.JSONObject()
+    obj.put("animated", extras.animated)
+    obj.put("sound", extras.sound)
+    obj.put("touch", extras.touch)
+    obj.put("auto", extras.auto)
+    obj.put("dayTheme", extras.dayTheme)
+    obj.put("nightTheme", extras.nightTheme)
+    obj.put("dayHour", extras.dayHour)
+    obj.put("nightHour", extras.nightHour)
+    val arr = org.json.JSONArray()
+    extras.customThemes.forEach { spec ->
+        arr.put(
+            org.json.JSONObject()
+                .put("id", spec.id).put("label", spec.label)
+                .put("bg", spec.backgroundHex)
+                .put("primary", spec.primaryHex)
+                .put("surface", spec.surfaceHex)
+                .put("accent", spec.accentHex)
+                .put("font", spec.font)
+                .put("decoration", spec.decoration)
+        )
+    }
+    obj.put("custom", arr)
+    return obj.toString()
+}
+
+fun themeExtrasFromJson(json: String): ThemeExtras {
+    if (json.isBlank()) return ThemeExtras()
+    return try {
+        val obj = org.json.JSONObject(json)
+        val custom = mutableListOf<CustomThemeSpec>()
+        val arr = obj.optJSONArray("custom") ?: org.json.JSONArray()
+        for (i in 0 until arr.length()) {
+            val item = arr.getJSONObject(i)
+            custom.add(
+                CustomThemeSpec(
+                    id = item.optString("id"),
+                    label = item.optString("label", "Meu tema"),
+                    backgroundHex = item.optString("bg", "#000000"),
+                    primaryHex = item.optString("primary", "#FFFFFF"),
+                    surfaceHex = item.optString("surface", "#17171A"),
+                    accentHex = item.optString("accent", "#FFFFFF"),
+                    font = item.optString("font", "padrao"),
+                    decoration = item.optString("decoration", "pontos")
+                )
+            )
+        }
+        ThemeExtras(
+            animated = obj.optBoolean("animated"),
+            sound = obj.optBoolean("sound"),
+            touch = obj.optBoolean("touch"),
+            auto = obj.optBoolean("auto"),
+            dayTheme = obj.optString("dayTheme", "branco"),
+            nightTheme = obj.optString("nightTheme", "preto"),
+            dayHour = obj.optInt("dayHour", 7).coerceIn(0, 23),
+            nightHour = obj.optInt("nightHour", 19).coerceIn(0, 23),
+            customThemes = custom.filter { it.id.isNotBlank() }
+        )
+    } catch (_: Exception) {
+        ThemeExtras()
+    }
+}
+
+private val THEME_COLOR_OPTIONS = listOf(
+    "#000000", "#17171A", "#FFFFFF", "#F7F2E7", "#0A1220",
+    "#0C1A10", "#2A1030", "#3A2410", "#F5EDE3", "#EEF7FD",
+    "#22C55E", "#00B0FF", "#FF2E97", "#FF6D00", "#D4AF37",
+    "#EC407A", "#8E5BD6", "#0E7C86", "#B5502A", "#E53935",
+    "#1E88E5", "#66BB6A", "#F48FB1", "#7DD3FC"
+)
+
+private fun hexOf(colorInt: Int): String =
+    String.format("#%06X", 0xFFFFFF and colorInt)
+
+/** Extrai cores dominantes de uma foto, só no aparelho (v3.13). */
+private fun themeSpecFromPhoto(
+    context: Context, uri: Uri, label: String
+): CustomThemeSpec? {
+    return try {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: return null
+        val options = android.graphics.BitmapFactory.Options().apply {
+            inSampleSize = 8
+        }
+        val bitmap = input.use {
+            android.graphics.BitmapFactory.decodeStream(it, null, options)
+        } ?: return null
+        val buckets = mutableMapOf<Int, Int>()
+        val stepX = (bitmap.width / 60).coerceAtLeast(1)
+        val stepY = (bitmap.height / 60).coerceAtLeast(1)
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val pixel = bitmap.getPixel(x, y)
+                val key = android.graphics.Color.rgb(
+                    android.graphics.Color.red(pixel) / 32 * 32,
+                    android.graphics.Color.green(pixel) / 32 * 32,
+                    android.graphics.Color.blue(pixel) / 32 * 32
+                )
+                buckets[key] = (buckets[key] ?: 0) + 1
+                x += stepX
+            }
+            y += stepY
+        }
+        if (buckets.isEmpty()) return null
+        val sorted = buckets.entries.sortedByDescending { it.value }
+        val background = sorted.first().key
+        fun saturation(c: Int): Int {
+            val r = android.graphics.Color.red(c)
+            val g = android.graphics.Color.green(c)
+            val b = android.graphics.Color.blue(c)
+            return maxOf(r, g, b) - minOf(r, g, b)
+        }
+        val colorful = sorted.map { it.key }
+            .filter { saturation(it) > 60 }
+        val primary = colorful.firstOrNull() ?: sorted
+            .getOrNull(1)?.key ?: background
+        val accent = colorful.firstOrNull { it != primary }
+            ?: primary
+        val bgLuminance = 0.299 * android.graphics.Color.red(background) +
+            0.587 * android.graphics.Color.green(background) +
+            0.114 * android.graphics.Color.blue(background)
+        val surface = if (bgLuminance > 140) {
+            android.graphics.Color.rgb(255, 255, 255)
+        } else {
+            android.graphics.Color.rgb(
+                (android.graphics.Color.red(background) + 28)
+                    .coerceAtMost(255),
+                (android.graphics.Color.green(background) + 28)
+                    .coerceAtMost(255),
+                (android.graphics.Color.blue(background) + 28)
+                    .coerceAtMost(255)
+            )
+        }
+        CustomThemeSpec(
+            id = "meu_" + System.currentTimeMillis(),
+            label = label,
+            backgroundHex = hexOf(background),
+            primaryHex = hexOf(primary),
+            surfaceHex = hexOf(surface),
+            accentHex = hexOf(accent),
+            decoration = "pontos"
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+@Composable
+private fun ThemeExtrasSection(
+    extras: ThemeExtras,
+    onChange: (ThemeExtras) -> Unit,
+    currentThemeId: String,
+    onUseTheme: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val allDefs = CHAT_THEMES +
+        extras.customThemes.map { customThemeDef(it) }
+
+    @Composable
+    fun ToggleRow(
+        label: String, checked: Boolean,
+        onChecked: (Boolean) -> Unit
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp)
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.SemiBold, fontSize = 16.sp
+                ),
+                modifier = Modifier.weight(1f)
+            )
+            Switch(checked = checked, onCheckedChange = onChecked)
+        }
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+        )
+    }
+
+    Spacer(Modifier.height(8.dp))
+    Text(
+        "Funções dos temas",
+        style = MaterialTheme.typography.titleMedium
+    )
+    Spacer(Modifier.height(4.dp))
+    ToggleRow("Fundo animado", extras.animated) {
+        onChange(extras.copy(animated = it))
+    }
+    ToggleRow("Som do tema", extras.sound) {
+        onChange(extras.copy(sound = it))
+    }
+    ToggleRow("Efeito ao tocar", extras.touch) {
+        onChange(extras.copy(touch = it))
+    }
+    ToggleRow("Troca automática dia/noite", extras.auto) {
+        onChange(extras.copy(auto = it))
+    }
+    if (extras.auto) {
+        @Composable
+        fun ThemePickerRow(
+            label: String, themeId: String,
+            onPick: (String) -> Unit
+        ) {
+            var open by remember { mutableStateOf(false) }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .clickable { open = true }
+                    .padding(horizontal = 6.dp, vertical = 11.dp)
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    allDefs.firstOrNull { it.id == themeId }?.label
+                        ?: themeId,
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+                Icon(
+                    Icons.Filled.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            DropdownMenu(
+                expanded = open, onDismissRequest = { open = false }
+            ) {
+                allDefs.forEach { def ->
+                    DropdownMenuItem(
+                        text = { Text(def.label) },
+                        onClick = { open = false; onPick(def.id) }
+                    )
+                }
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outline
+                    .copy(alpha = 0.35f)
+            )
+        }
+
+        @Composable
+        fun HourRow(
+            label: String, hour: Int, onHour: (Int) -> Unit
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { onHour((hour + 23) % 24) }) {
+                    Text("−", style = MaterialTheme.typography.titleLarge)
+                }
+                Text(
+                    String.format("%02d:00", hour),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+                IconButton(onClick = { onHour((hour + 1) % 24) }) {
+                    Icon(Icons.Filled.Add, contentDescription = "Mais")
+                }
+            }
+        }
+        ThemePickerRow("Tema do dia", extras.dayTheme) {
+            onChange(extras.copy(dayTheme = it))
+        }
+        HourRow("Começa o dia", extras.dayHour) {
+            onChange(extras.copy(dayHour = it))
+        }
+        ThemePickerRow("Tema da noite", extras.nightTheme) {
+            onChange(extras.copy(nightTheme = it))
+        }
+        HourRow("Começa a noite", extras.nightHour) {
+            onChange(extras.copy(nightHour = it))
+        }
+    }
+
+    // Criar tema / tema de uma foto / editar e apagar os dele.
+    var editing by remember { mutableStateOf<CustomThemeSpec?>(null) }
+    var creating by remember { mutableStateOf(false) }
+    val photoLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            val label = "Tema da foto " +
+                (extras.customThemes.count {
+                    it.label.startsWith("Tema da foto")
+                } + 1)
+            val spec = themeSpecFromPhoto(context, uri, label)
+            if (spec != null) {
+                onChange(
+                    extras.copy(
+                        customThemes = extras.customThemes + spec
+                    )
+                )
+                onUseTheme(spec.id)
+                Toast.makeText(
+                    context, "Tema criado da foto: ${spec.label}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                Toast.makeText(
+                    context, "Não consegui ler as cores dessa foto.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+    Spacer(Modifier.height(14.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Button(
+            onClick = { creating = true },
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Filled.Add, contentDescription = null,
+                modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Criar meu tema")
+        }
+        OutlinedButton(
+            onClick = { photoLauncher.launch("image/*") },
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Filled.PhotoLibrary, contentDescription = null,
+                modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Tema de uma foto")
+        }
+    }
+    if (extras.customThemes.isNotEmpty()) {
+        Spacer(Modifier.height(10.dp))
+        extras.customThemes.forEach { spec ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    spec.label,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { editing = spec }) {
+                    Icon(Icons.Filled.Edit, contentDescription = "Editar tema")
+                }
+                IconButton(onClick = {
+                    onChange(
+                        extras.copy(
+                            customThemes = extras.customThemes
+                                .filter { it.id != spec.id }
+                        )
+                    )
+                    if (currentThemeId == spec.id) onUseTheme("preto")
+                }) {
+                    Icon(Icons.Filled.Delete, contentDescription = "Apagar tema")
+                }
+            }
+        }
+    }
+    val editorSpec = editing ?: if (creating) {
+        remember {
+            CustomThemeSpec(
+                id = "meu_" + System.currentTimeMillis(),
+                label = "Meu tema",
+                backgroundHex = "#101018",
+                primaryHex = "#7C6CF0",
+                surfaceHex = "#1D1D2B",
+                accentHex = "#2DD4BF"
+            )
+        }
+    } else null
+    if (editorSpec != null) {
+        ThemeEditorDialog(
+            initial = editorSpec,
+            onDismiss = { editing = null; creating = false },
+            onSave = { spec ->
+                val exists = extras.customThemes.any { it.id == spec.id }
+                onChange(
+                    extras.copy(
+                        customThemes = if (exists) {
+                            extras.customThemes.map {
+                                if (it.id == spec.id) spec else it
+                            }
+                        } else {
+                            extras.customThemes + spec
+                        }
+                    )
+                )
+                editing = null
+                creating = false
+                onUseTheme(spec.id)
+            }
+        )
+    }
+}
+
+@Composable
+private fun ThemeEditorDialog(
+    initial: CustomThemeSpec,
+    onDismiss: () -> Unit,
+    onSave: (CustomThemeSpec) -> Unit
+) {
+    var label by remember(initial.id) { mutableStateOf(initial.label) }
+    var bg by remember(initial.id) { mutableStateOf(initial.backgroundHex) }
+    var primary by remember(initial.id) {
+        mutableStateOf(initial.primaryHex)
+    }
+    var surface by remember(initial.id) {
+        mutableStateOf(initial.surfaceHex)
+    }
+    var accent by remember(initial.id) {
+        mutableStateOf(initial.accentHex)
+    }
+    var font by remember(initial.id) { mutableStateOf(initial.font) }
+    var decoration by remember(initial.id) {
+        mutableStateOf(initial.decoration)
+    }
+    var colorTarget by remember { mutableStateOf("fundo") }
+
+    @Composable
+    fun TargetChip(id: String, text: String, hex: String) {
+        val selected = colorTarget == id
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .clip(RoundedCornerShape(999.dp))
+                .background(
+                    if (selected) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.surfaceVariant
+                )
+                .clickable { colorTarget = id }
+                .padding(horizontal = 10.dp, vertical = 7.dp)
+        ) {
+            Box(
+                Modifier.size(16.dp).clip(CircleShape)
+                    .background(
+                        try {
+                            Color(android.graphics.Color.parseColor(hex))
+                        } catch (_: Exception) {
+                            Color.Gray
+                        }
+                    )
+                    .border(1.dp, MaterialTheme.colorScheme.outline,
+                        CircleShape)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else MaterialTheme.colorScheme.onSurface,
+                style = MaterialTheme.typography.labelLarge
+            )
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Meu tema") },
+        text = {
+            Column(
+                Modifier.heightIn(max = 520.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                OutlinedTextField(
+                    value = label,
+                    onValueChange = { label = it },
+                    label = { Text("Nome do tema") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TargetChip("fundo", "Fundo", bg)
+                    TargetChip("balao", "Balão", primary)
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TargetChip("superficie", "Blocos", surface)
+                    TargetChip("destaque", "Destaque", accent)
+                }
+                Spacer(Modifier.height(12.dp))
+                THEME_COLOR_OPTIONS.chunked(6).forEach { rowColors ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rowColors.forEach { hex ->
+                            Box(
+                                Modifier.size(34.dp).clip(CircleShape)
+                                    .background(
+                                        Color(
+                                            android.graphics.Color
+                                                .parseColor(hex)
+                                        )
+                                    )
+                                    .border(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.outline,
+                                        CircleShape
+                                    )
+                                    .clickable {
+                                        when (colorTarget) {
+                                            "fundo" -> bg = hex
+                                            "balao" -> primary = hex
+                                            "superficie" -> surface = hex
+                                            else -> accent = hex
+                                        }
+                                    }
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Fonte",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(
+                        rememberScrollState()
+                    )
+                ) {
+                    listOf(
+                        "padrao" to "Padrão", "mono" to "Terminal",
+                        "serifada" to "Elegante", "mao" to "De mão"
+                    ).forEach { (id, text) ->
+                        FilterChip(
+                            selected = font == id,
+                            onClick = { font = id },
+                            label = { Text(text) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "Desenho do fundo",
+                    style = MaterialTheme.typography.labelLarge
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.horizontalScroll(
+                        rememberScrollState()
+                    )
+                ) {
+                    listOf(
+                        "pontos" to "Pontinhos", "estrelas" to "Estrelas",
+                        "bolhas" to "Bolhas", "folhas" to "Folhas",
+                        "chuva" to "Chuva", "brilhos" to "Brilhos",
+                        "peixes" to "Peixes", "nenhuma" to "Nenhum"
+                    ).forEach { (id, text) ->
+                        FilterChip(
+                            selected = decoration == id,
+                            onClick = { decoration = id },
+                            label = { Text(text) }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        initial.copy(
+                            label = label.ifBlank { "Meu tema" },
+                            backgroundHex = bg,
+                            primaryHex = primary,
+                            surfaceHex = surface,
+                            accentHex = accent,
+                            font = font,
+                            decoration = decoration
+                        )
+                    )
+                }
+            ) { Text("Salvar tema") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancelar") }
+        }
+    )
 }
 
 /** Minúsculas e sem acentos, para pesquisar sem se preocupar com isso. */
@@ -12739,6 +13614,33 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Mais 10 temas e funções dos temas (v3.13)",
+        "Em Configurações, Personalização, Temas, " +
+            "entraram mais 10 temas: Aquário, Vulcão, " +
+            "Candy, Cowboy, Pirata, Robô, Fada, Egito, " +
+            "Grafite e Outono — 37 temas no total, sem " +
+            "tirar nenhum. E os temas ganharam funções, " +
+            "valendo para TODOS eles, os novos e os que " +
+            "já tinha: fundo animado, som do tema ao " +
+            "enviar e receber, efeito ao tocar e troca " +
+            "automática dia/noite com os horários que " +
+            "você escolher (chavinhas no fim da página " +
+            "Temas; som e animação vêm desligados, você " +
+            "liga se quiser, e o som respeita o modo " +
+            "silencioso e nunca toca durante a chamada). " +
+            "Cada tema tem seu formato de balão (HQ no " +
+            "Quadrinhos, quadrado no Terminal, folha no " +
+            "Natureza viva...), o cursor dela e os ícones " +
+            "combinam com o tema. Nos três pontinhos de " +
+            "uma conversa dá para escolher um tema só " +
+            "para ela, sem mudar o geral. E dá para " +
+            "criar seu tema (cores, fonte e desenho, com " +
+            "nome, podendo editar e apagar) ou criar um " +
+            "tema das cores de uma foto — a foto não sai " +
+            "do aparelho. O tema que você já estava " +
+            "usando continua o mesmo."
+    )
     Aviso(
         "Mais 10 temas novos (v3.12)",
         "Em Configurações, Personalização, Temas, " +

@@ -44,6 +44,15 @@ object ScreenMarkers {
         val bounds: Rect
     )
 
+    /** Cor do cursor combinando com o tema (v3.13). */
+    @Volatile
+    var cursorColorArgb: Int = Color.rgb(45, 212, 191)
+
+    private fun cursorWithAlpha(alpha: Int): Int = Color.argb(
+        alpha, Color.red(cursorColorArgb),
+        Color.green(cursorColorArgb), Color.blue(cursorColorArgb)
+    )
+
     private val mainHandler = Handler(Looper.getMainLooper())
     private val views = mutableListOf<View>()
     private var windowManager: WindowManager? = null
@@ -100,7 +109,7 @@ object ScreenMarkers {
                     // visível sem cobrir o vídeo nem pesar.
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        setColor(Color.argb(165, 13, 148, 136))
+                        setColor(cursorWithAlpha(165))
                         setStroke(dp(1), Color.argb(200, 255, 255, 255))
                     }
                     contentDescription =
@@ -308,8 +317,8 @@ object ScreenMarkers {
                 view = View(appContext).apply {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.OVAL
-                        setColor(Color.argb(70, 13, 148, 136))
-                        setStroke(dp(3), Color.argb(230, 45, 212, 191))
+                        setColor(cursorWithAlpha(70))
+                        setStroke(dp(3), cursorWithAlpha(230))
                     }
                     contentDescription = "Cursor dela: onde ela vai tocar"
                 }
@@ -419,8 +428,8 @@ object ScreenMarkers {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
                     cornerRadius = dp(10).toFloat()
-                    setColor(Color.argb(45, 45, 212, 191))
-                    setStroke(dp(3), Color.argb(235, 45, 212, 191))
+                    setColor(cursorWithAlpha(45))
+                    setStroke(dp(3), cursorWithAlpha(235))
                 }
                 contentDescription = "Toque aqui"
             }

@@ -1,6 +1,17 @@
 package com.cysarnujon.chat.ui
 
 import android.app.Activity
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -13,6 +24,12 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
@@ -21,7 +38,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -52,7 +73,10 @@ enum class ThemeDecoration {
     NONE, SCANLINES, RULED, STARS, BUBBLES, PIXELS, BLOBS, DOTS,
     // v3.12
     MATRIX, FILM, SAKURA, DUNES, FROST, BEANS, RAIN, HALFTONE,
-    VAPOR, LEAVES
+    VAPOR, LEAVES,
+    // v3.13
+    FISH, LAVA, CANDY, ROPE, MAP, CIRCUIT, SPARKLES, HIERO,
+    SPRAY, AUTUMN
 }
 
 /** Estilo do tema atual para quem precisa saber (ex.: balões). */
@@ -60,8 +84,155 @@ data class ChatThemeStyle(
     val themeId: String = "preto",
     /** Raio dos cantos dos balões no estilo padrão. */
     val bubbleCornerDp: Int = 22,
-    val lightBars: Boolean = false
+    val lightBars: Boolean = false,
+    /** v3.13: formato do balão do tema (hq, folha, quadrado...). */
+    val bubbleShape: String = "padrao",
+    /** v3.13: cor do cursor dela combinando com o tema. */
+    val cursorColor: Color = Color(0xFF2DD4BF),
+    /** v3.13: cor/forma dos ícones internos do tema. */
+    val iconColor: Color = Color.White,
+    val iconCornerDp: Int = 12
 )
+
+/** Formato de balão de cada tema (v3.13), todos os temas. */
+fun bubbleShapeFor(themeId: String): String = when (themeId) {
+    "quadrinhos", "grafite" -> "hq"
+    "terminal", "matrix", "game_retro", "robo" -> "quadrado"
+    "natureza_viva", "floresta", "outono", "japao" -> "folha"
+    "oceano", "aquario", "chuva", "gelo" -> "gota"
+    "candy", "fada", "vidro" -> "pilula"
+    "cinema", "anos_80", "neon" -> "chanfro"
+    "pirata", "cowboy", "biblioteca", "egito", "cafe" -> "pergaminho"
+    else -> "padrao"
+}
+
+/** Tema criado pelo usuário ou de uma foto (v3.13). */
+data class CustomThemeSpec(
+    val id: String,
+    val label: String,
+    val backgroundHex: String,
+    val primaryHex: String,
+    val surfaceHex: String,
+    val accentHex: String,
+    val font: String = "padrao",
+    val decoration: String = "pontos"
+)
+
+fun decorationByName(name: String): ThemeDecoration = when (name) {
+    "estrelas" -> ThemeDecoration.STARS
+    "bolhas" -> ThemeDecoration.BUBBLES
+    "folhas" -> ThemeDecoration.LEAVES
+    "chuva" -> ThemeDecoration.RAIN
+    "brilhos" -> ThemeDecoration.SPARKLES
+    "peixes" -> ThemeDecoration.FISH
+    "nenhuma" -> ThemeDecoration.NONE
+    else -> ThemeDecoration.DOTS
+}
+
+fun customThemeDef(spec: CustomThemeSpec): ChatThemeDef {
+    val bg = parseAccent(spec.backgroundHex) ?: Color.Black
+    val primary = parseAccent(spec.primaryHex) ?: Color.White
+    val surface = parseAccent(spec.surfaceHex) ?: bg
+    val accent = parseAccent(spec.accentHex) ?: primary
+    val lightTheme = (0.299 * bg.red + 0.587 * bg.green +
+        0.114 * bg.blue) > 0.55
+    val onBg = if (lightTheme) Color(0xFF17171A) else Color(0xFFF5F5F7)
+    val onSurface = if ((0.299 * surface.red + 0.587 * surface.green +
+            0.114 * surface.blue) > 0.55
+    ) Color(0xFF17171A) else Color(0xFFF5F5F7)
+    val variant = surface.copy(
+        red = (surface.red + if (lightTheme) -0.06f else 0.06f)
+            .coerceIn(0f, 1f),
+        green = (surface.green + if (lightTheme) -0.06f else 0.06f)
+            .coerceIn(0f, 1f),
+        blue = (surface.blue + if (lightTheme) -0.06f else 0.06f)
+            .coerceIn(0f, 1f)
+    )
+    val font = when (spec.font) {
+        "mono" -> FontFamily.Monospace
+        "serifada" -> FontFamily.Serif
+        "mao" -> FontFamily.Cursive
+        else -> null
+    }
+    val scheme = if (lightTheme) light(
+        primary = primary, onPrimary = onColorFor(primary),
+        background = bg, onBackground = onBg,
+        surface = surface, onSurface = onSurface,
+        surfaceVariant = variant,
+        onSurfaceVariant = onSurface.copy(alpha = 0.75f),
+        outline = accent.copy(alpha = 0.6f),
+        secondary = accent, onSecondary = onColorFor(accent),
+        tertiary = accent, onTertiary = onColorFor(accent)
+    ) else dark(
+        primary = primary, onPrimary = onColorFor(primary),
+        background = bg, onBackground = onBg,
+        surface = surface, onSurface = onSurface,
+        surfaceVariant = variant,
+        onSurfaceVariant = onSurface.copy(alpha = 0.75f),
+        outline = accent.copy(alpha = 0.6f),
+        secondary = accent, onSecondary = onColorFor(accent),
+        tertiary = accent, onTertiary = onColorFor(accent)
+    )
+    return ChatThemeDef(
+        id = spec.id, label = spec.label, colors = scheme,
+        lightBars = lightTheme, bodyFont = font, titleFont = font,
+        gradient = listOf(bg, surface),
+        decoration = decorationByName(spec.decoration),
+        decorationColor = accent,
+        bubbleCornerDp = 20, shapeCornerDp = 14,
+        previewBg = bg, previewFg = primary, previewAccent = accent
+    )
+}
+
+/**
+ * Som curto do tema ao enviar/receber (v3.13): tom gerado no
+ * próprio aparelho, nada baixado. Respeita silencioso/vibrar.
+ */
+fun playThemeSound(context: Context, themeId: String, sent: Boolean) {
+    try {
+        val audio = context.getSystemService(Context.AUDIO_SERVICE)
+            as? AudioManager ?: return
+        if (audio.ringerMode != AudioManager.RINGER_MODE_NORMAL) return
+        val base = 420 + (kotlin.math.abs(themeId.hashCode()) % 5) * 90
+        val freq = if (sent) base * 1.5 else base.toDouble()
+        val sampleRate = 44100
+        val count = sampleRate * 14 / 100
+        val buffer = ShortArray(count)
+        for (i in 0 until count) {
+            val envelope = 1.0 - i.toDouble() / count
+            buffer[i] = (kotlin.math.sin(
+                2.0 * Math.PI * freq * i / sampleRate
+            ) * 5200 * envelope).toInt().toShort()
+        }
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+            )
+            .setBufferSizeInBytes(buffer.size * 2)
+            .setTransferMode(AudioTrack.MODE_STATIC)
+            .build()
+        track.write(buffer, 0, buffer.size)
+        track.play()
+        Thread {
+            try {
+                Thread.sleep(220)
+                track.stop(); track.release()
+            } catch (_: Exception) {
+            }
+        }.start()
+    } catch (_: Exception) {
+    }
+}
 
 val LocalChatThemeStyle = staticCompositionLocalOf { ChatThemeStyle() }
 
@@ -632,11 +803,204 @@ val CHAT_THEMES: List<ChatThemeDef> = listOf(
         bubbleCornerDp = 24, shapeCornerDp = 18,
         previewBg = Color(0xFF0A2E16), previewFg = Color(0xFF66BB6A),
         previewAccent = Color(0xFFFFD54F)
+    ),
+    // ---- v3.13: mais 10 temas pedidos pelo usuário ----
+    ChatThemeDef(
+        id = "aquario", label = "Aquário",
+        colors = dark(
+            primary = Color(0xFF29B6F6), onPrimary = Color(0xFF01222E),
+            background = Color(0xFF032A3A), onBackground = Color(0xFFE1F5FE),
+            surface = Color(0xFF0A4258), onSurface = Color(0xFFE1F5FE),
+            surfaceVariant = Color(0xFF0F5570), onSurfaceVariant = Color(0xFFA5D6E8),
+            outline = Color(0xFF1B7A99),
+            secondary = Color(0xFFFF9800), onSecondary = Color(0xFF2B1500),
+            tertiary = Color(0xFF4DD0A6), onTertiary = Color(0xFF01251A)
+        ),
+        gradient = listOf(Color(0xFF0A5A7A), Color(0xFF032A3A)),
+        decoration = ThemeDecoration.FISH,
+        decorationColor = Color(0xFFFF9800),
+        bubbleCornerDp = 24, shapeCornerDp = 16,
+        previewBg = Color(0xFF032A3A), previewFg = Color(0xFF29B6F6),
+        previewAccent = Color(0xFFFF9800)
+    ),
+    ChatThemeDef(
+        id = "vulcao", label = "Vulcão",
+        colors = dark(
+            primary = Color(0xFFFF6D00), onPrimary = Color(0xFF2B1000),
+            background = Color(0xFF120806), onBackground = Color(0xFFFFE8D6),
+            surface = Color(0xFF241210), onSurface = Color(0xFFFFE8D6),
+            surfaceVariant = Color(0xFF331A14), onSurfaceVariant = Color(0xFFD8B4A0),
+            outline = Color(0xFF7A3A1E),
+            secondary = Color(0xFFFFC400), onSecondary = Color(0xFF2B1E00),
+            tertiary = Color(0xFFFF3D00), onTertiary = Color.White
+        ),
+        gradient = listOf(Color(0xFF2B0F08), Color(0xFF120806)),
+        decoration = ThemeDecoration.LAVA,
+        decorationColor = Color(0xFFFF6D00),
+        bubbleCornerDp = 16, shapeCornerDp = 10,
+        previewBg = Color(0xFF120806), previewFg = Color(0xFFFF6D00),
+        previewAccent = Color(0xFFFFC400)
+    ),
+    ChatThemeDef(
+        id = "candy", label = "Candy",
+        colors = light(
+            primary = Color(0xFFEC407A), onPrimary = Color.White,
+            background = Color(0xFFFFF0F6), onBackground = Color(0xFF4A1030),
+            surface = Color.White, onSurface = Color(0xFF4A1030),
+            surfaceVariant = Color(0xFFFCE4F0), onSurfaceVariant = Color(0xFF8A5570),
+            outline = Color(0xFFF5B8D4),
+            secondary = Color(0xFF26A69A), onSecondary = Color.White,
+            tertiary = Color(0xFFAB7BE8), onTertiary = Color.White
+        ),
+        lightBars = true,
+        gradient = listOf(Color(0xFFFFE3F1), Color(0xFFE3F6F1), Color(0xFFF0E6FF)),
+        decoration = ThemeDecoration.CANDY,
+        decorationColor = Color(0xFFEC407A),
+        bubbleCornerDp = 26, shapeCornerDp = 20,
+        previewBg = Color(0xFFFFF0F6), previewFg = Color(0xFFEC407A),
+        previewAccent = Color(0xFF80CBC4)
+    ),
+    ChatThemeDef(
+        id = "cowboy", label = "Cowboy",
+        colors = dark(
+            primary = Color(0xFFD9A441), onPrimary = Color(0xFF2B1A05),
+            background = Color(0xFF241408), onBackground = Color(0xFFF5E6CC),
+            surface = Color(0xFF3A2410), onSurface = Color(0xFFF5E6CC),
+            surfaceVariant = Color(0xFF4A3018), onSurfaceVariant = Color(0xFFD8BC94),
+            outline = Color(0xFF8A6234),
+            secondary = Color(0xFFB5502A), onSecondary = Color.White,
+            tertiary = Color(0xFFE8C87A), onTertiary = Color(0xFF2B1A05)
+        ),
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFF3A2410), Color(0xFF241408)),
+        decoration = ThemeDecoration.ROPE,
+        decorationColor = Color(0xFFD9A441),
+        bubbleCornerDp = 14, shapeCornerDp = 8,
+        previewBg = Color(0xFF241408), previewFg = Color(0xFFD9A441),
+        previewAccent = Color(0xFFB5502A)
+    ),
+    ChatThemeDef(
+        id = "pirata", label = "Pirata",
+        colors = light(
+            primary = Color(0xFF6D4C1E), onPrimary = Color(0xFFFFF3D6),
+            background = Color(0xFFF0DFB8), onBackground = Color(0xFF33200C),
+            surface = Color(0xFFF9EDCF), onSurface = Color(0xFF33200C),
+            surfaceVariant = Color(0xFFE4CC96), onSurfaceVariant = Color(0xFF6E5636),
+            outline = Color(0xFFB08D4F),
+            secondary = Color(0xFFB03A2E), onSecondary = Color.White,
+            tertiary = Color(0xFFC19A3D), onTertiary = Color(0xFF33200C)
+        ),
+        lightBars = true,
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFFF5E7C4), Color(0xFFE8D09E)),
+        decoration = ThemeDecoration.MAP,
+        decorationColor = Color(0xFF8A6234),
+        bubbleCornerDp = 14, shapeCornerDp = 8,
+        previewBg = Color(0xFFF0DFB8), previewFg = Color(0xFF6D4C1E),
+        previewAccent = Color(0xFFB03A2E)
+    ),
+    ChatThemeDef(
+        id = "robo", label = "Robô",
+        colors = dark(
+            primary = Color(0xFF00B0FF), onPrimary = Color(0xFF001A2B),
+            background = Color(0xFF0E141B), onBackground = Color(0xFFE3F2FD),
+            surface = Color(0xFF1B2733), onSurface = Color(0xFFE3F2FD),
+            surfaceVariant = Color(0xFF263645), onSurfaceVariant = Color(0xFFA9C2D4),
+            outline = Color(0xFF3D5A73),
+            secondary = Color(0xFF69F0AE), onSecondary = Color(0xFF01251A),
+            tertiary = Color(0xFF82B1FF), onTertiary = Color(0xFF001233)
+        ),
+        bodyFont = FontFamily.Monospace, titleFont = FontFamily.Monospace,
+        gradient = listOf(Color(0xFF16222E), Color(0xFF0E141B)),
+        decoration = ThemeDecoration.CIRCUIT,
+        decorationColor = Color(0xFF00B0FF),
+        bubbleCornerDp = 8, shapeCornerDp = 4,
+        previewBg = Color(0xFF0E141B), previewFg = Color(0xFF00B0FF),
+        previewAccent = Color(0xFF69F0AE)
+    ),
+    ChatThemeDef(
+        id = "fada", label = "Fada",
+        colors = light(
+            primary = Color(0xFF8E5BD6), onPrimary = Color.White,
+            background = Color(0xFFF6EFFF), onBackground = Color(0xFF331A52),
+            surface = Color.White, onSurface = Color(0xFF331A52),
+            surfaceVariant = Color(0xFFEADFFF), onSurfaceVariant = Color(0xFF6E5A8F),
+            outline = Color(0xFFCDB2F2),
+            secondary = Color(0xFFF48FB1), onSecondary = Color(0xFF3A0A16),
+            tertiary = Color(0xFF7FD8C9), onTertiary = Color(0xFF01302A)
+        ),
+        lightBars = true,
+        gradient = listOf(Color(0xFFF3E8FF), Color(0xFFFFE9F4), Color(0xFFE6FBF5)),
+        decoration = ThemeDecoration.SPARKLES,
+        decorationColor = Color(0xFFB388FF),
+        bubbleCornerDp = 26, shapeCornerDp = 20,
+        previewBg = Color(0xFFF6EFFF), previewFg = Color(0xFF8E5BD6),
+        previewAccent = Color(0xFFF48FB1)
+    ),
+    ChatThemeDef(
+        id = "egito", label = "Egito",
+        colors = light(
+            primary = Color(0xFF0E7C86), onPrimary = Color.White,
+            background = Color(0xFFF5E3B8), onBackground = Color(0xFF33240A),
+            surface = Color(0xFFFBF0D2), onSurface = Color(0xFF33240A),
+            surfaceVariant = Color(0xFFEDD69E), onSurfaceVariant = Color(0xFF6E5A30),
+            outline = Color(0xFFC4A24F),
+            secondary = Color(0xFFC19A3D), onSecondary = Color(0xFF33240A),
+            tertiary = Color(0xFFB5502A), onTertiary = Color.White
+        ),
+        lightBars = true,
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFFF9EBC6), Color(0xFFEFDBA6)),
+        decoration = ThemeDecoration.HIERO,
+        decorationColor = Color(0xFF0E7C86),
+        bubbleCornerDp = 14, shapeCornerDp = 8,
+        previewBg = Color(0xFFF5E3B8), previewFg = Color(0xFF0E7C86),
+        previewAccent = Color(0xFFC19A3D)
+    ),
+    ChatThemeDef(
+        id = "grafite", label = "Grafite",
+        colors = dark(
+            primary = Color(0xFFFF4081), onPrimary = Color(0xFF2B0014),
+            background = Color(0xFF141414), onBackground = Color(0xFFF5F5F5),
+            surface = Color(0xFF232323), onSurface = Color(0xFFF5F5F5),
+            surfaceVariant = Color(0xFF303030), onSurfaceVariant = Color(0xFFBDBDBD),
+            outline = Color(0xFF555555),
+            secondary = Color(0xFF00E5FF), onSecondary = Color.Black,
+            tertiary = Color(0xFFFFEA00), onTertiary = Color.Black
+        ),
+        gradient = listOf(Color(0xFF1E1E1E), Color(0xFF141414)),
+        decoration = ThemeDecoration.SPRAY,
+        decorationColor = Color(0xFFFF4081),
+        bubbleCornerDp = 18, shapeCornerDp = 10,
+        previewBg = Color(0xFF141414), previewFg = Color(0xFFFF4081),
+        previewAccent = Color(0xFF00E5FF)
+    ),
+    ChatThemeDef(
+        id = "outono", label = "Outono",
+        colors = dark(
+            primary = Color(0xFFE67E22), onPrimary = Color(0xFF2B1400),
+            background = Color(0xFF2A140E), onBackground = Color(0xFFFBEEDD),
+            surface = Color(0xFF3E2015), onSurface = Color(0xFFFBEEDD),
+            surfaceVariant = Color(0xFF522A1A), onSurfaceVariant = Color(0xFFDCB69A),
+            outline = Color(0xFF8A4A2A),
+            secondary = Color(0xFFB03A3A), onSecondary = Color.White,
+            tertiary = Color(0xFFF0B35E), onTertiary = Color(0xFF2B1400)
+        ),
+        gradient = listOf(Color(0xFF4A1E14), Color(0xFF2A140E)),
+        decoration = ThemeDecoration.AUTUMN,
+        decorationColor = Color(0xFFE67E22),
+        bubbleCornerDp = 20, shapeCornerDp = 14,
+        previewBg = Color(0xFF2A140E), previewFg = Color(0xFFE67E22),
+        previewAccent = Color(0xFFB03A3A)
     )
 )
 
-fun chatThemeDef(themeName: String): ChatThemeDef =
-    CHAT_THEMES.firstOrNull { it.id == themeName } ?: CHAT_THEMES.first()
+fun chatThemeDef(
+    themeName: String,
+    customThemes: List<ChatThemeDef> = emptyList()
+): ChatThemeDef =
+    (CHAT_THEMES + customThemes).firstOrNull { it.id == themeName }
+        ?: CHAT_THEMES.first()
 
 /** Cor de destaque escolhida (hex "#RRGGBB"); vazio = padrão do tema. */
 fun parseAccent(hex: String): Color? = try {
@@ -682,7 +1046,19 @@ fun rememberFontFamily(fontId: String): FontFamily {
 
 /** Fundo do tema: degradê + decoração discreta desenhada. */
 @Composable
-private fun ThemeBackground(def: ChatThemeDef) {
+private fun ThemeBackground(def: ChatThemeDef, animated: Boolean = false) {
+    // Fundo animado (v3.13): fase lenta e leve, só quando ligado.
+    val phase = if (animated) {
+        val transition = rememberInfiniteTransition(label = "tema")
+        val value by transition.animateFloat(
+            initialValue = 0f, targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                tween(14000, easing = LinearEasing),
+                RepeatMode.Restart
+            ), label = "fase"
+        )
+        value
+    } else 0f
     val gradient = def.gradient
     Box(
         Modifier
@@ -708,6 +1084,8 @@ private fun ThemeBackground(def: ChatThemeDef) {
             Canvas(Modifier.fillMaxSize()) {
                 val w = size.width
                 val h = size.height
+                val ph = phase
+                fun wrap(v: Float): Float = ((v % 1f) + 1f) % 1f
                 when (def.decoration) {
                     ThemeDecoration.SCANLINES -> {
                         var y = 0f
@@ -736,7 +1114,7 @@ private fun ThemeBackground(def: ChatThemeDef) {
                     }
                     ThemeDecoration.STARS -> points.forEach { (x, y, s) ->
                         drawCircle(
-                            color.copy(alpha = 0.25f + s * 0.65f),
+                            color.copy(alpha = 0.25f + s * 0.65f * (0.6f + 0.4f * sin((s + ph) * 12.56f))),
                             radius = 1f + s * 2.2f,
                             center = Offset(x * w, y * h)
                         )
@@ -745,7 +1123,7 @@ private fun ThemeBackground(def: ChatThemeDef) {
                         drawCircle(
                             color.copy(alpha = 0.10f + s * 0.16f),
                             radius = 4f + s * 16f,
-                            center = Offset(x * w, y * h),
+                            center = Offset(x * w, wrap(y - ph * (0.25f + s * 0.5f)) * h),
                             style = androidx.compose.ui.graphics.drawscope.Stroke(1.4f)
                         )
                     }
@@ -796,16 +1174,17 @@ private fun ThemeBackground(def: ChatThemeDef) {
                         // discreta atrás da conversa).
                         points.take(70).forEach { (x, y, s) ->
                             val len = 14f + s * 46f
+                            val yy = wrap(y + ph * (0.6f + s)) * h
                             drawLine(
                                 color.copy(alpha = 0.06f + s * 0.20f),
-                                Offset(x * w, y * h),
-                                Offset(x * w, y * h + len),
+                                Offset(x * w, yy),
+                                Offset(x * w, yy + len),
                                 strokeWidth = 2.2f
                             )
                             drawCircle(
                                 color.copy(alpha = 0.10f + s * 0.25f),
                                 radius = 1.8f,
-                                center = Offset(x * w, y * h + len)
+                                center = Offset(x * w, yy + len)
                             )
                         }
                     }
@@ -834,7 +1213,7 @@ private fun ThemeBackground(def: ChatThemeDef) {
                             drawCircle(
                                 color.copy(alpha = 0.18f + s * 0.30f),
                                 radius = r,
-                                center = Offset(x * w, y * h)
+                                center = Offset((x + 0.03f * sin((s + ph) * 12.56f)) * w, wrap(y + ph * (0.2f + s * 0.4f)) * h)
                             )
                             drawCircle(
                                 Color.White.copy(alpha = 0.35f),
@@ -903,16 +1282,17 @@ private fun ThemeBackground(def: ChatThemeDef) {
                         // Gotas e riscos de chuva na janela.
                         points.take(65).forEach { (x, y, s) ->
                             val len = 16f + s * 38f
+                            val yy = wrap(y + ph * (1.2f + s)) * h
                             drawLine(
                                 color.copy(alpha = 0.08f + s * 0.20f),
-                                Offset(x * w, y * h),
-                                Offset(x * w - len * 0.18f, y * h + len),
+                                Offset(x * w, yy),
+                                Offset(x * w - len * 0.18f, yy + len),
                                 strokeWidth = 1.8f
                             )
                             drawCircle(
                                 color.copy(alpha = 0.10f + s * 0.22f),
                                 radius = 2f + s * 2.5f,
-                                center = Offset(x * w, y * h)
+                                center = Offset(x * w, yy)
                             )
                         }
                     }
@@ -1002,6 +1382,279 @@ private fun ThemeBackground(def: ChatThemeDef) {
                             }
                         }
                     }
+                    ThemeDecoration.FISH -> {
+                        // Peixinhos, bolhas e plantas embaixo.
+                        points.take(14).forEachIndexed { i, (x, y, s) ->
+                            val dir = if (i % 2 == 0) 1f else -1f
+                            val fx = wrap(x + dir * ph * (0.15f + s * 0.25f)) * w
+                            val fy = (0.12f + y * 0.62f) * h
+                            val bw = 22f + s * 26f
+                            val bh = bw * 0.45f
+                            val fishColor = when (i % 3) {
+                                0 -> color
+                                1 -> Color(0xFF4DD0A6)
+                                else -> Color(0xFF7DD3FC)
+                            }
+                            drawOval(
+                                fishColor.copy(alpha = 0.35f + s * 0.3f),
+                                topLeft = Offset(fx - bw / 2, fy - bh / 2),
+                                size = androidx.compose.ui.geometry.Size(bw, bh)
+                            )
+                            val tail = Path().apply {
+                                moveTo(fx - dir * bw / 2, fy)
+                                lineTo(fx - dir * (bw / 2 + bw * 0.35f), fy - bh * 0.55f)
+                                lineTo(fx - dir * (bw / 2 + bw * 0.35f), fy + bh * 0.55f)
+                                close()
+                            }
+                            drawPath(tail, fishColor.copy(alpha = 0.35f + s * 0.3f))
+                            drawCircle(
+                                Color.White.copy(alpha = 0.8f), radius = 2.2f,
+                                center = Offset(fx + dir * bw * 0.28f, fy - bh * 0.12f)
+                            )
+                        }
+                        points.drop(14).take(30).forEach { (x, y, s) ->
+                            drawCircle(
+                                Color.White.copy(alpha = 0.08f + s * 0.16f),
+                                radius = 2f + s * 7f,
+                                center = Offset(x * w, wrap(y - ph * (0.3f + s * 0.5f)) * h),
+                                style = Stroke(1.2f)
+                            )
+                        }
+                        var px = 8f
+                        var pi = 0
+                        while (px < w) {
+                            val phgt = 40f + (pi % 5) * 16f
+                            drawLine(
+                                Color(0xFF2E9E6B).copy(alpha = 0.4f),
+                                Offset(px, h), Offset(px + 7f, h - phgt), 4f
+                            )
+                            px += 26f; pi++
+                        }
+                    }
+                    ThemeDecoration.LAVA -> {
+                        // Rachaduras de lava e brasas subindo.
+                        points.take(22).forEach { (x, y, s) ->
+                            val len = 40f + s * 110f
+                            val glow = 0.14f + s * 0.3f *
+                                (0.7f + 0.3f * sin((s + ph) * 12.56f))
+                            drawLine(
+                                color.copy(alpha = glow),
+                                Offset(x * w, y * h),
+                                Offset(x * w + len * 0.4f, y * h + len * 0.3f), 2.6f
+                            )
+                            drawLine(
+                                Color(0xFFFFC400).copy(alpha = glow * 0.8f),
+                                Offset(x * w + len * 0.4f, y * h + len * 0.3f),
+                                Offset(x * w + len * 0.75f, y * h + len * 0.22f), 2f
+                            )
+                        }
+                        points.drop(22).take(36).forEach { (x, y, s) ->
+                            drawCircle(
+                                Color(0xFFFF9100).copy(alpha = 0.18f + s * 0.4f),
+                                radius = 1.6f + s * 3f,
+                                center = Offset(x * w, wrap(y - ph * (0.35f + s * 0.6f)) * h)
+                            )
+                        }
+                    }
+                    ThemeDecoration.CANDY -> {
+                        // Docinhos e pirulitos pastel.
+                        val pastel = listOf(
+                            Color(0xFFF48FB1), Color(0xFF80CBC4),
+                            Color(0xFFCE93D8), Color(0xFFFFCC80)
+                        )
+                        points.take(40).forEachIndexed { i, (x, y, s) ->
+                            val c = Offset(x * w, wrap(y + ph * 0.08f) * h)
+                            val r = 6f + s * 15f
+                            drawCircle(
+                                pastel[i % 4].copy(alpha = 0.20f + s * 0.28f),
+                                radius = r, center = c
+                            )
+                            drawCircle(
+                                Color.White.copy(alpha = 0.35f),
+                                radius = r * 0.55f, center = c, style = Stroke(2f)
+                            )
+                        }
+                    }
+                    ThemeDecoration.ROPE -> {
+                        // Cordas diagonais e estrelinhas de xerife.
+                        var rx = -h
+                        while (rx < w) {
+                            drawLine(
+                                color.copy(alpha = 0.10f),
+                                Offset(rx, 0f), Offset(rx + h * 0.6f, h), 5f
+                            )
+                            rx += 90f
+                        }
+                        points.take(16).forEach { (x, y, s) ->
+                            val c = Offset(x * w, y * h)
+                            val r = 7f + s * 9f
+                            val star = Path()
+                            for (k in 0 until 10) {
+                                val ang = -Math.PI / 2 + k * Math.PI / 5
+                                val rad = if (k % 2 == 0) r else r * 0.45f
+                                val px2 = c.x + (rad * kotlin.math.cos(ang)).toFloat()
+                                val py2 = c.y + (rad * kotlin.math.sin(ang)).toFloat()
+                                if (k == 0) star.moveTo(px2, py2) else star.lineTo(px2, py2)
+                            }
+                            star.close()
+                            drawPath(star, color.copy(alpha = 0.16f + s * 0.26f))
+                        }
+                    }
+                    ThemeDecoration.MAP -> {
+                        // Rota tracejada do mapa e X do tesouro.
+                        val route = Path().apply {
+                            moveTo(w * 0.08f, h * 0.85f)
+                            cubicTo(w * 0.3f, h * 0.55f, w * 0.55f, h * 0.75f, w * 0.72f, h * 0.42f)
+                            cubicTo(w * 0.82f, h * 0.25f, w * 0.88f, h * 0.3f, w * 0.9f, h * 0.18f)
+                        }
+                        drawPath(
+                            route, color.copy(alpha = 0.4f),
+                            style = Stroke(
+                                width = 2.6f,
+                                pathEffect = androidx.compose.ui.graphics.PathEffect
+                                    .dashPathEffect(floatArrayOf(12f, 10f), ph * 44f)
+                            )
+                        )
+                        val tx = w * 0.9f; val ty = h * 0.18f; val tr = 15f
+                        drawLine(Color(0xFFB03A2E).copy(alpha = 0.65f),
+                            Offset(tx - tr, ty - tr), Offset(tx + tr, ty + tr), 5f)
+                        drawLine(Color(0xFFB03A2E).copy(alpha = 0.65f),
+                            Offset(tx + tr, ty - tr), Offset(tx - tr, ty + tr), 5f)
+                        points.take(26).forEach { (x, y, s) ->
+                            drawCircle(
+                                color.copy(alpha = 0.10f + s * 0.16f),
+                                radius = 3f + s * 9f,
+                                center = Offset(x * w, y * h), style = Stroke(1.3f)
+                            )
+                        }
+                    }
+                    ThemeDecoration.CIRCUIT -> {
+                        // Trilhas de circuito com nós.
+                        points.take(30).forEach { (x, y, s) ->
+                            val sx = x * w; val sy = y * h
+                            val len = 40f + s * 90f
+                            val a = 0.12f + s * 0.26f
+                            drawLine(color.copy(alpha = a), Offset(sx, sy), Offset(sx + len, sy), 2f)
+                            drawLine(color.copy(alpha = a), Offset(sx + len, sy),
+                                Offset(sx + len, sy + len * 0.45f), 2f)
+                            drawCircle(
+                                color.copy(alpha = a + 0.18f), radius = 3.4f,
+                                center = Offset(sx + len, sy + len * 0.45f)
+                            )
+                            drawCircle(
+                                Color(0xFF69F0AE).copy(alpha = a), radius = 2.4f,
+                                center = Offset(sx, sy)
+                            )
+                        }
+                    }
+                    ThemeDecoration.SPARKLES -> {
+                        // Brilhinhos de fada e asinhas translúcidas.
+                        points.take(44).forEach { (x, y, s) ->
+                            val c = Offset(x * w, wrap(y - ph * 0.12f) * h)
+                            val r = 5f + s * 11f
+                            val a = (0.18f + s * 0.45f) *
+                                (0.65f + 0.35f * sin((s + ph) * 12.56f))
+                            drawLine(color.copy(alpha = a), Offset(c.x - r, c.y), Offset(c.x + r, c.y), 2f)
+                            drawLine(color.copy(alpha = a), Offset(c.x, c.y - r), Offset(c.x, c.y + r), 2f)
+                            drawCircle(Color.White.copy(alpha = a), radius = 2f, center = c)
+                        }
+                        points.drop(44).take(8).forEach { (x, y, s) ->
+                            val c = Offset(x * w, y * h)
+                            val rw = 26f + s * 30f
+                            drawOval(
+                                Color.White.copy(alpha = 0.16f),
+                                topLeft = Offset(c.x - rw, c.y - rw * 0.35f),
+                                size = androidx.compose.ui.geometry.Size(rw, rw * 0.7f)
+                            )
+                            drawOval(
+                                color.copy(alpha = 0.14f),
+                                topLeft = Offset(c.x, c.y - rw * 0.35f),
+                                size = androidx.compose.ui.geometry.Size(rw, rw * 0.7f)
+                            )
+                        }
+                    }
+                    ThemeDecoration.HIERO -> {
+                        // Hieróglifos discretos em colunas.
+                        val cols = 5
+                        for (col in 0 until cols) {
+                            val cx = w * (0.1f + col * 0.2f)
+                            var gy = h * 0.07f
+                            var row = 0
+                            while (gy < h * 0.95f) {
+                                val a = 0.13f + ((col + row) % 3) * 0.05f
+                                when ((col + row) % 4) {
+                                    0 -> drawCircle(color.copy(alpha = a), radius = 9f,
+                                        center = Offset(cx, gy), style = Stroke(2.2f))
+                                    1 -> {
+                                        // Ankh simples.
+                                        drawCircle(color.copy(alpha = a), radius = 6f,
+                                            center = Offset(cx, gy - 8f), style = Stroke(2.2f))
+                                        drawLine(color.copy(alpha = a),
+                                            Offset(cx, gy - 2f), Offset(cx, gy + 16f), 2.6f)
+                                        drawLine(color.copy(alpha = a),
+                                            Offset(cx - 9f, gy + 4f), Offset(cx + 9f, gy + 4f), 2.6f)
+                                    }
+                                    2 -> drawRect(
+                                        color.copy(alpha = a),
+                                        topLeft = Offset(cx - 10f, gy - 7f),
+                                        size = androidx.compose.ui.geometry.Size(20f, 14f),
+                                        style = Stroke(2.2f)
+                                    )
+                                    else -> drawLine(color.copy(alpha = a),
+                                        Offset(cx - 11f, gy), Offset(cx + 11f, gy), 2.6f)
+                                }
+                                gy += 58f; row++
+                            }
+                        }
+                    }
+                    ThemeDecoration.SPRAY -> {
+                        // Spray colorido e respingos na parede.
+                        val spray = listOf(
+                            Color(0xFFFF4081), Color(0xFF00E5FF),
+                            Color(0xFFFFEA00), Color(0xFF76FF03),
+                            Color(0xFFB388FF)
+                        )
+                        points.take(46).forEachIndexed { i, (x, y, s) ->
+                            val c = Offset(x * w, y * h)
+                            val r = 8f + s * 34f
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    listOf(spray[i % 5].copy(alpha = 0.20f + s * 0.18f),
+                                        spray[i % 5].copy(alpha = 0f)),
+                                    center = c, radius = r
+                                ),
+                                radius = r, center = c
+                            )
+                            drawCircle(
+                                spray[(i + 2) % 5].copy(alpha = 0.35f),
+                                radius = 1.8f + s * 2.6f,
+                                center = Offset(c.x + r * 0.7f, c.y + r * 0.4f)
+                            )
+                        }
+                    }
+                    ThemeDecoration.AUTUMN -> {
+                        // Folhas de outono caindo.
+                        val leafColors = listOf(
+                            Color(0xFFE67E22), Color(0xFFB03A3A),
+                            Color(0xFFF0B35E), Color(0xFF8A4A2A)
+                        )
+                        points.take(48).forEachIndexed { i, (x, y, s) ->
+                            val c = Offset(
+                                (x + 0.04f * sin((s + ph) * 12.56f)) * w,
+                                wrap(y + ph * (0.18f + s * 0.35f)) * h
+                            )
+                            val rw = 12f + s * 20f
+                            drawOval(
+                                leafColors[i % 4].copy(alpha = 0.20f + s * 0.32f),
+                                topLeft = Offset(c.x - rw / 2, c.y - rw * 0.22f),
+                                size = androidx.compose.ui.geometry.Size(rw, rw * 0.45f)
+                            )
+                            drawLine(
+                                leafColors[i % 4].copy(alpha = 0.4f),
+                                Offset(c.x - rw / 2, c.y), Offset(c.x + rw / 2, c.y), 1.6f
+                            )
+                        }
+                    }
                     ThemeDecoration.NONE -> Unit
                 }
             }
@@ -1014,9 +1667,12 @@ fun ChatTheme(
     themeName: String,
     fontFamily: FontFamily,
     accentHex: String = "",
+    customThemes: List<ChatThemeDef> = emptyList(),
+    animatedBackground: Boolean = false,
+    touchEffect: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val def = chatThemeDef(themeName)
+    val def = chatThemeDef(themeName, customThemes)
     val accent = parseAccent(accentHex)
     val base = def.colors
     // Temas com degradê/decoração: o fundo das telas fica um
@@ -1099,12 +1755,113 @@ fun ChatTheme(
             LocalChatThemeStyle provides ChatThemeStyle(
                 themeId = def.id,
                 bubbleCornerDp = def.bubbleCornerDp,
-                lightBars = def.lightBars
+                lightBars = def.lightBars,
+                bubbleShape = bubbleShapeFor(def.id),
+                cursorColor = if (def.colors.primary == Color.White ||
+                    def.colors.primary == Color.Black
+                ) def.colors.secondary else def.colors.primary,
+                iconColor = if (def.colors.primary == Color.White ||
+                    def.colors.primary == Color.Black
+                ) def.colors.onSurface else def.colors.primary,
+                iconCornerDp = def.shapeCornerDp
             )
         ) {
             Box(Modifier.fillMaxSize()) {
-                ThemeBackground(def)
+                ThemeBackground(def, animatedBackground)
                 content()
+                if (touchEffect) {
+                    TouchEffectOverlay(
+                        color = if (def.colors.primary == Color.White ||
+                            def.colors.primary == Color.Black
+                        ) def.colors.secondary else def.colors.primary,
+                        leaf = bubbleShapeFor(def.id) == "folha"
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Efeito ao tocar (v3.13): brilho discreto onde ele toca,
+ * só observando o toque (nunca consome nem atrapalha).
+ */
+@Composable
+private fun TouchEffectOverlay(color: Color, leaf: Boolean) {
+    data class Particle(val pos: Offset, val startMs: Long)
+    val particles = remember { mutableStateListOf<Particle>() }
+    var nowMs by remember { mutableStateOf(0L) }
+    LaunchedEffect(particles.size) {
+        while (particles.isNotEmpty()) {
+            withFrameMillis { nowMs = it }
+            particles.removeAll { nowMs - it.startMs > 650 }
+        }
+    }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        event.changes.forEach { change ->
+                            if (change.pressed && !change.previousPressed) {
+                                if (particles.size > 14) {
+                                    particles.removeAt(0)
+                                }
+                                particles.add(
+                                    Particle(
+                                        change.position,
+                                        System.currentTimeMillis()
+                                    )
+                                )
+                                nowMs = System.currentTimeMillis()
+                            }
+                        }
+                    }
+                }
+            }
+    ) {
+        if (particles.isNotEmpty()) {
+            Canvas(Modifier.fillMaxSize()) {
+                particles.forEach { particle ->
+                    val age = (nowMs - particle.startMs)
+                        .coerceIn(0, 650) / 650f
+                    val alpha = (1f - age) * 0.75f
+                    val radius = 10f + age * 46f
+                    drawCircle(
+                        color.copy(alpha = alpha * 0.35f),
+                        radius = radius, center = particle.pos
+                    )
+                    drawCircle(
+                        color.copy(alpha = alpha),
+                        radius = radius, center = particle.pos,
+                        style = Stroke(width = 2.6f)
+                    )
+                    for (k in 0 until 6) {
+                        val ang = k * Math.PI / 3 + age * 1.2
+                        val d = radius * (0.75f + age * 0.55f)
+                        val c = Offset(
+                            particle.pos.x +
+                                (d * kotlin.math.cos(ang)).toFloat(),
+                            particle.pos.y +
+                                (d * kotlin.math.sin(ang)).toFloat()
+                        )
+                        if (leaf) {
+                            drawOval(
+                                color.copy(alpha = alpha),
+                                topLeft = Offset(c.x - 7f, c.y - 3.5f),
+                                size = androidx.compose.ui.geometry
+                                    .Size(14f, 7f)
+                            )
+                        } else {
+                            drawCircle(
+                                color.copy(alpha = alpha),
+                                radius = 3.2f, center = c
+                            )
+                        }
+                    }
+                }
             }
         }
     }

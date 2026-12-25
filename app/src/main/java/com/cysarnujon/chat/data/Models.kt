@@ -70,7 +70,10 @@ data class Conversation(
     /** Fixada no topo da barra lateral. */
     var pinned: Boolean = false,
     /** Modo temporário: não salva no histórico nem na pasta (não é serializada). */
-    var temporary: Boolean = false
+    var temporary: Boolean = false,
+    /** Tema só desta conversa (v3.13); vazio = tema geral. */
+    var themeId: String = ""
+
 )
 
 fun conversationsToJson(list: List<Conversation>): String {
@@ -81,6 +84,7 @@ fun conversationsToJson(list: List<Conversation>): String {
         obj.put("title", c.title)
         obj.put("updatedAt", c.updatedAt)
         if (c.pinned) obj.put("pinned", true)
+        if (c.themeId.isNotBlank()) obj.put("themeId", c.themeId)
         val msgs = JSONArray()
         for (m in c.messages) {
             val mo = JSONObject()
@@ -148,7 +152,8 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
             val conv = Conversation(
                 id = obj.optString("id", UUID.randomUUID().toString()),
                 title = obj.optString("title", "Conversa"),
-                updatedAt = obj.optLong("updatedAt", System.currentTimeMillis())
+                updatedAt = obj.optLong("updatedAt", System.currentTimeMillis()),
+                themeId = obj.optString("themeId")
             )
             val msgs = obj.optJSONArray("messages") ?: JSONArray()
             for (j in 0 until msgs.length()) {

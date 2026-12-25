@@ -49,7 +49,10 @@ import kotlin.random.Random
 // Android acompanhando.
 
 enum class ThemeDecoration {
-    NONE, SCANLINES, RULED, STARS, BUBBLES, PIXELS, BLOBS, DOTS
+    NONE, SCANLINES, RULED, STARS, BUBBLES, PIXELS, BLOBS, DOTS,
+    // v3.12
+    MATRIX, FILM, SAKURA, DUNES, FROST, BEANS, RAIN, HALFTONE,
+    VAPOR, LEAVES
 }
 
 /** Estilo do tema atual para quem precisa saber (ex.: balões). */
@@ -427,6 +430,208 @@ val CHAT_THEMES: List<ChatThemeDef> = listOf(
         bubbleCornerDp = 26, shapeCornerDp = 20,
         previewBg = Color(0xFFD8E4FB), previewFg = Color(0xFF4F6DF5),
         previewAccent = Color(0xFFFBC2EB)
+    ),
+    // ---- v3.12: mais 10 temas pedidos pelo usuário ----
+    // 13. Matrix: chuva de códigos verdes no preto.
+    ChatThemeDef(
+        id = "matrix", label = "Matrix",
+        colors = dark(
+            primary = Color(0xFF00E676), onPrimary = Color.Black,
+            background = Color(0xFF010603), onBackground = Color(0xFFB9FFD2),
+            surface = Color(0xFF04140A), onSurface = Color(0xFFB9FFD2),
+            surfaceVariant = Color(0xFF08240F), onSurfaceVariant = Color(0xFF6FD598),
+            outline = Color(0xFF14532D),
+            secondary = Color(0xFF00C853), onSecondary = Color.Black,
+            tertiary = Color(0xFF69F0AE), onTertiary = Color.Black
+        ),
+        bodyFont = FontFamily.Monospace, titleFont = FontFamily.Monospace,
+        decoration = ThemeDecoration.MATRIX,
+        decorationColor = Color(0xFF00E676),
+        bubbleCornerDp = 10, shapeCornerDp = 6,
+        previewBg = Color(0xFF010603), previewFg = Color(0xFF00E676),
+        previewAccent = Color(0xFF14532D)
+    ),
+    // 14. Cinema: preto e vermelho, sala de cinema.
+    ChatThemeDef(
+        id = "cinema", label = "Cinema",
+        colors = dark(
+            primary = Color(0xFFE50914), onPrimary = Color.White,
+            background = Color(0xFF0D0203), onBackground = Color(0xFFF7E8E9),
+            surface = Color(0xFF1D0709), onSurface = Color(0xFFF7E8E9),
+            surfaceVariant = Color(0xFF2B0B0E), onSurfaceVariant = Color(0xFFD8A7AB),
+            outline = Color(0xFF6E1A20),
+            secondary = Color(0xFFF5C518), onSecondary = Color(0xFF241A00),
+            tertiary = Color(0xFFFF5252), onTertiary = Color(0xFF2B0003)
+        ),
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFF2B0508), Color(0xFF0D0203)),
+        decoration = ThemeDecoration.FILM,
+        decorationColor = Color(0xFFE50914),
+        bubbleCornerDp = 16, shapeCornerDp = 8,
+        previewBg = Color(0xFF0D0203), previewFg = Color(0xFFE50914),
+        previewAccent = Color(0xFFF5C518)
+    ),
+    // 15. Japão: branco, vermelho e preto, cerejeira.
+    ChatThemeDef(
+        id = "japao", label = "Japão",
+        colors = light(
+            primary = Color(0xFFD32F2F), onPrimary = Color.White,
+            background = Color(0xFFFFFAF7), onBackground = Color(0xFF1A1A1A),
+            surface = Color.White, onSurface = Color(0xFF1A1A1A),
+            surfaceVariant = Color(0xFFFCE8EC), onSurfaceVariant = Color(0xFF5D4A4A),
+            outline = Color(0xFFE8CFCF),
+            secondary = Color(0xFF1A1A1A), onSecondary = Color.White,
+            tertiary = Color(0xFFF48FB1), onTertiary = Color(0xFF3A0A16)
+        ),
+        lightBars = true,
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFFFFFBF8), Color(0xFFFDF0F2)),
+        decoration = ThemeDecoration.SAKURA,
+        decorationColor = Color(0xFFF48FB1),
+        bubbleCornerDp = 20, shapeCornerDp = 12,
+        previewBg = Color(0xFFFFFAF7), previewFg = Color(0xFFD32F2F),
+        previewAccent = Color(0xFFF8BBD0)
+    ),
+    // 16. Deserto: areia, terracota, marrom quente.
+    ChatThemeDef(
+        id = "deserto", label = "Deserto",
+        colors = light(
+            primary = Color(0xFFB5502A), onPrimary = Color.White,
+            background = Color(0xFFF7E8D5), onBackground = Color(0xFF3E2417),
+            surface = Color(0xFFFFF6E9), onSurface = Color(0xFF3E2417),
+            surfaceVariant = Color(0xFFEFDBBE), onSurfaceVariant = Color(0xFF7A5A44),
+            outline = Color(0xFFD9B98F),
+            secondary = Color(0xFFD97706), onSecondary = Color.White,
+            tertiary = Color(0xFF92400E), onTertiary = Color.White
+        ),
+        lightBars = true,
+        gradient = listOf(Color(0xFFFCEBD2), Color(0xFFF3D9B8)),
+        decoration = ThemeDecoration.DUNES,
+        decorationColor = Color(0xFFD97706),
+        bubbleCornerDp = 20, shapeCornerDp = 14,
+        previewBg = Color(0xFFF7E8D5), previewFg = Color(0xFFB5502A),
+        previewAccent = Color(0xFFE8A15C)
+    ),
+    // 17. Gelo: branco azulado cristalino.
+    ChatThemeDef(
+        id = "gelo", label = "Gelo",
+        colors = light(
+            primary = Color(0xFF0288D1), onPrimary = Color.White,
+            background = Color(0xFFEEF7FD), onBackground = Color(0xFF0C2D42),
+            surface = Color(0xFFFFFFFF), onSurface = Color(0xFF0C2D42),
+            surfaceVariant = Color(0xFFDCEFFA), onSurfaceVariant = Color(0xFF44657C),
+            outline = Color(0xFFB3D9EF),
+            secondary = Color(0xFF4FC3F7), onSecondary = Color(0xFF01222E),
+            tertiary = Color(0xFF81D4FA), onTertiary = Color(0xFF01222E)
+        ),
+        lightBars = true,
+        gradient = listOf(Color(0xFFF4FBFF), Color(0xFFD9EEFB)),
+        decoration = ThemeDecoration.FROST,
+        decorationColor = Color(0xFF4FC3F7),
+        bubbleCornerDp = 22, shapeCornerDp = 16,
+        previewBg = Color(0xFFEEF7FD), previewFg = Color(0xFF0288D1),
+        previewAccent = Color(0xFFB3E5FC)
+    ),
+    // 18. Café: café com leite e chocolate.
+    ChatThemeDef(
+        id = "cafe", label = "Café",
+        colors = light(
+            primary = Color(0xFF6F4E37), onPrimary = Color.White,
+            background = Color(0xFFF5EDE3), onBackground = Color(0xFF2E1B10),
+            surface = Color(0xFFFFFBF4), onSurface = Color(0xFF2E1B10),
+            surfaceVariant = Color(0xFFEADBC8), onSurfaceVariant = Color(0xFF7A5F4C),
+            outline = Color(0xFFD8C2A8),
+            secondary = Color(0xFFA67C52), onSecondary = Color.White,
+            tertiary = Color(0xFF8D6E63), onTertiary = Color.White
+        ),
+        lightBars = true,
+        titleFont = FontFamily.Serif,
+        gradient = listOf(Color(0xFFFAF2E6), Color(0xFFF0E2D0)),
+        decoration = ThemeDecoration.BEANS,
+        decorationColor = Color(0xFF6F4E37),
+        bubbleCornerDp = 20, shapeCornerDp = 14,
+        previewBg = Color(0xFFF5EDE3), previewFg = Color(0xFF6F4E37),
+        previewAccent = Color(0xFFC8A27A)
+    ),
+    // 19. Chuva: cinza azulado, gotas na janela.
+    ChatThemeDef(
+        id = "chuva", label = "Chuva",
+        colors = dark(
+            primary = Color(0xFF7FB3D5), onPrimary = Color(0xFF0A1A26),
+            background = Color(0xFF101A24), onBackground = Color(0xFFE6F0F7),
+            surface = Color(0xFF1A2938), onSurface = Color(0xFFE6F0F7),
+            surfaceVariant = Color(0xFF24384C), onSurfaceVariant = Color(0xFFA8C0D4),
+            outline = Color(0xFF3D5A75),
+            secondary = Color(0xFFB0D4F1), onSecondary = Color(0xFF0A1A26),
+            tertiary = Color(0xFF5D8AA8), onTertiary = Color.White
+        ),
+        gradient = listOf(Color(0xFF1C2E40), Color(0xFF101A24)),
+        decoration = ThemeDecoration.RAIN,
+        decorationColor = Color(0xFFB0D4F1),
+        bubbleCornerDp = 22, shapeCornerDp = 16,
+        previewBg = Color(0xFF101A24), previewFg = Color(0xFF7FB3D5),
+        previewAccent = Color(0xFF3D5A75)
+    ),
+    // 20. Quadrinhos: cores fortes, contorno preto, HQ.
+    ChatThemeDef(
+        id = "quadrinhos", label = "Quadrinhos",
+        colors = light(
+            primary = Color(0xFFE53935), onPrimary = Color.White,
+            background = Color(0xFFFFD600), onBackground = Color(0xFF111111),
+            surface = Color.White, onSurface = Color(0xFF111111),
+            surfaceVariant = Color(0xFFFFECB3), onSurfaceVariant = Color(0xFF333333),
+            outline = Color(0xFF111111),
+            secondary = Color(0xFF1E88E5), onSecondary = Color.White,
+            tertiary = Color(0xFF111111), onTertiary = Color(0xFFFFD600)
+        ),
+        lightBars = true,
+        titleFont = FontFamily.SansSerif,
+        gradient = listOf(Color(0xFFFFE082), Color(0xFFFFCA28)),
+        decoration = ThemeDecoration.HALFTONE,
+        decorationColor = Color(0xFF111111),
+        bubbleCornerDp = 18, shapeCornerDp = 10,
+        previewBg = Color(0xFFFFD600), previewFg = Color(0xFF111111),
+        previewAccent = Color(0xFFE53935)
+    ),
+    // 21. Anos 80: vaporwave, grade neon e sol listrado.
+    ChatThemeDef(
+        id = "anos_80", label = "Anos 80",
+        colors = dark(
+            primary = Color(0xFFFF2E97), onPrimary = Color.White,
+            background = Color(0xFF12002E), onBackground = Color(0xFFFCE7FF),
+            surface = Color(0xFF240046), onSurface = Color(0xFFFCE7FF),
+            surfaceVariant = Color(0xFF34006B), onSurfaceVariant = Color(0xFFD8B4FE),
+            outline = Color(0xFF7B2CBF),
+            secondary = Color(0xFF00E5FF), onSecondary = Color.Black,
+            tertiary = Color(0xFFFF9100), onTertiary = Color.Black
+        ),
+        gradient = listOf(
+            Color(0xFF1A0533), Color(0xFF3C096C), Color(0xFF5A189A)
+        ),
+        decoration = ThemeDecoration.VAPOR,
+        decorationColor = Color(0xFFFF2E97),
+        bubbleCornerDp = 18, shapeCornerDp = 12,
+        previewBg = Color(0xFF240046), previewFg = Color(0xFFFF2E97),
+        previewAccent = Color(0xFF00E5FF)
+    ),
+    // 22. Natureza viva: folhas e flores nas bordas.
+    ChatThemeDef(
+        id = "natureza_viva", label = "Natureza viva",
+        colors = dark(
+            primary = Color(0xFF66BB6A), onPrimary = Color(0xFF06280F),
+            background = Color(0xFF0A2E16), onBackground = Color(0xFFEAF7EA),
+            surface = Color(0xFF123D20), onSurface = Color(0xFFEAF7EA),
+            surfaceVariant = Color(0xFF1B522C), onSurfaceVariant = Color(0xFFB5D8B0),
+            outline = Color(0xFF2E7D32),
+            secondary = Color(0xFFFFD54F), onSecondary = Color(0xFF2B1E00),
+            tertiary = Color(0xFFA5D6A7), onTertiary = Color(0xFF06280F)
+        ),
+        gradient = listOf(Color(0xFF0F3D1E), Color(0xFF0A2E16)),
+        decoration = ThemeDecoration.LEAVES,
+        decorationColor = Color(0xFF66BB6A),
+        bubbleCornerDp = 24, shapeCornerDp = 18,
+        previewBg = Color(0xFF0A2E16), previewFg = Color(0xFF66BB6A),
+        previewAccent = Color(0xFFFFD54F)
     )
 )
 
@@ -584,6 +789,218 @@ private fun ThemeBackground(def: ChatThemeDef) {
                             radius = 1.5f + s * 3f,
                             center = Offset(x * w, y * h)
                         )
+                    }
+                    ThemeDecoration.MATRIX -> {
+                        // Chuva de códigos: colunas de tracinhos
+                        // verdes de tamanhos variados (parada,
+                        // discreta atrás da conversa).
+                        points.take(70).forEach { (x, y, s) ->
+                            val len = 14f + s * 46f
+                            drawLine(
+                                color.copy(alpha = 0.06f + s * 0.20f),
+                                Offset(x * w, y * h),
+                                Offset(x * w, y * h + len),
+                                strokeWidth = 2.2f
+                            )
+                            drawCircle(
+                                color.copy(alpha = 0.10f + s * 0.25f),
+                                radius = 1.8f,
+                                center = Offset(x * w, y * h + len)
+                            )
+                        }
+                    }
+                    ThemeDecoration.FILM -> {
+                        // Furos de película nas duas bordas.
+                        val holeW = 16f
+                        var y = 18f
+                        while (y < h) {
+                            drawRect(
+                                color.copy(alpha = 0.14f),
+                                topLeft = Offset(6f, y),
+                                size = androidx.compose.ui.geometry.Size(holeW, 22f)
+                            )
+                            drawRect(
+                                color.copy(alpha = 0.14f),
+                                topLeft = Offset(w - holeW - 6f, y),
+                                size = androidx.compose.ui.geometry.Size(holeW, 22f)
+                            )
+                            y += 44f
+                        }
+                    }
+                    ThemeDecoration.SAKURA -> {
+                        // Pétalas de cerejeira espalhadas.
+                        points.take(42).forEach { (x, y, s) ->
+                            val r = 4f + s * 8f
+                            drawCircle(
+                                color.copy(alpha = 0.18f + s * 0.30f),
+                                radius = r,
+                                center = Offset(x * w, y * h)
+                            )
+                            drawCircle(
+                                Color.White.copy(alpha = 0.35f),
+                                radius = r * 0.45f,
+                                center = Offset(x * w - r * 0.3f, y * h - r * 0.3f)
+                            )
+                        }
+                    }
+                    ThemeDecoration.DUNES -> {
+                        // Ondas de duna embaixo.
+                        for (i in 0..3) {
+                            val baseY = h * (0.78f + i * 0.06f)
+                            val path = androidx.compose.ui.graphics.Path().apply {
+                                moveTo(0f, baseY)
+                                cubicTo(
+                                    w * 0.3f, baseY - 46f - i * 8f,
+                                    w * 0.65f, baseY + 30f,
+                                    w, baseY - 22f
+                                )
+                                lineTo(w, h); lineTo(0f, h); close()
+                            }
+                            drawPath(
+                                path,
+                                color.copy(alpha = 0.07f + i * 0.05f)
+                            )
+                        }
+                        // Sol discreto no canto.
+                        drawCircle(
+                            Color(0xFFFFB74D).copy(alpha = 0.30f),
+                            radius = w * 0.10f,
+                            center = Offset(w * 0.85f, h * 0.12f)
+                        )
+                    }
+                    ThemeDecoration.FROST -> {
+                        // Cristais/flocos discretos.
+                        points.take(48).forEach { (x, y, s) ->
+                            val r = 4f + s * 10f
+                            val c = Offset(x * w, y * h)
+                            val a = 0.14f + s * 0.30f
+                            drawLine(color.copy(alpha = a), Offset(c.x - r, c.y), Offset(c.x + r, c.y), 1.4f)
+                            drawLine(color.copy(alpha = a), Offset(c.x, c.y - r), Offset(c.x, c.y + r), 1.4f)
+                            drawLine(color.copy(alpha = a), Offset(c.x - r * 0.7f, c.y - r * 0.7f), Offset(c.x + r * 0.7f, c.y + r * 0.7f), 1.2f)
+                            drawLine(color.copy(alpha = a), Offset(c.x + r * 0.7f, c.y - r * 0.7f), Offset(c.x - r * 0.7f, c.y + r * 0.7f), 1.2f)
+                        }
+                    }
+                    ThemeDecoration.BEANS -> {
+                        // Grãos de café: elipse com risquinho.
+                        points.take(34).forEach { (x, y, s) ->
+                            val rw = 7f + s * 9f
+                            val rh = rw * 1.35f
+                            val c = Offset(x * w, y * h)
+                            drawOval(
+                                color.copy(alpha = 0.10f + s * 0.16f),
+                                topLeft = Offset(c.x - rw / 2, c.y - rh / 2),
+                                size = androidx.compose.ui.geometry.Size(rw, rh)
+                            )
+                            drawLine(
+                                Color(0xFFF5EDE3).copy(alpha = 0.35f),
+                                Offset(c.x, c.y - rh / 2 + 2f),
+                                Offset(c.x, c.y + rh / 2 - 2f),
+                                strokeWidth = 1.6f
+                            )
+                        }
+                    }
+                    ThemeDecoration.RAIN -> {
+                        // Gotas e riscos de chuva na janela.
+                        points.take(65).forEach { (x, y, s) ->
+                            val len = 16f + s * 38f
+                            drawLine(
+                                color.copy(alpha = 0.08f + s * 0.20f),
+                                Offset(x * w, y * h),
+                                Offset(x * w - len * 0.18f, y * h + len),
+                                strokeWidth = 1.8f
+                            )
+                            drawCircle(
+                                color.copy(alpha = 0.10f + s * 0.22f),
+                                radius = 2f + s * 2.5f,
+                                center = Offset(x * w, y * h)
+                            )
+                        }
+                    }
+                    ThemeDecoration.HALFTONE -> {
+                        // Pontinhos de HQ (meio-tom) em grade.
+                        var gy = 14f
+                        var row = 0
+                        while (gy < h) {
+                            var gx = if (row % 2 == 0) 14f else 28f
+                            while (gx < w) {
+                                drawCircle(
+                                    color.copy(alpha = 0.10f),
+                                    radius = 3.2f,
+                                    center = Offset(gx, gy)
+                                )
+                                gx += 28f
+                            }
+                            gy += 28f
+                            row++
+                        }
+                    }
+                    ThemeDecoration.VAPOR -> {
+                        // Sol listrado + grade neon embaixo.
+                        val sunC = Offset(w * 0.5f, h * 0.30f)
+                        val sunR = w * 0.26f
+                        drawCircle(
+                            brush = Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFFFFD600).copy(alpha = 0.55f),
+                                    Color(0xFFFF2E97).copy(alpha = 0.55f)
+                                ),
+                                startY = sunC.y - sunR, endY = sunC.y + sunR
+                            ),
+                            radius = sunR, center = sunC
+                        )
+                        var sy = sunC.y + sunR * 0.15f
+                        var gap = 3f
+                        while (sy < sunC.y + sunR) {
+                            drawRect(
+                                Color(0xFF240046).copy(alpha = 0.85f),
+                                topLeft = Offset(sunC.x - sunR, sy),
+                                size = androidx.compose.ui.geometry.Size(sunR * 2, gap)
+                            )
+                            sy += gap + 12f
+                            gap += 2.5f
+                        }
+                        // Grade em perspectiva no terço de baixo.
+                        val horizon = h * 0.72f
+                        var gy = horizon
+                        var step = 8f
+                        while (gy < h) {
+                            drawLine(
+                                color.copy(alpha = 0.35f),
+                                Offset(0f, gy), Offset(w, gy), 1.6f
+                            )
+                            gy += step
+                            step *= 1.45f
+                        }
+                        for (i in -6..6) {
+                            drawLine(
+                                Color(0xFF00E5FF).copy(alpha = 0.28f),
+                                Offset(w * 0.5f + i * w * 0.035f, horizon),
+                                Offset(w * 0.5f + i * w * 0.16f, h),
+                                1.6f
+                            )
+                        }
+                    }
+                    ThemeDecoration.LEAVES -> {
+                        // Folhas nas bordas e florzinhas amarelas.
+                        points.take(52).forEachIndexed { i, (x, y, s) ->
+                            // Concentra perto das bordas.
+                            val ex = if (x < 0.5f) x * 0.36f else 1f - (1f - x) * 0.36f
+                            val c = Offset(ex * w, y * h)
+                            val rw = 10f + s * 20f
+                            val rh = rw * 0.45f
+                            drawOval(
+                                color.copy(alpha = 0.14f + s * 0.26f),
+                                topLeft = Offset(c.x - rw / 2, c.y - rh / 2),
+                                size = androidx.compose.ui.geometry.Size(rw, rh)
+                            )
+                            if (i % 7 == 0) {
+                                drawCircle(
+                                    Color(0xFFFFD54F).copy(alpha = 0.55f),
+                                    radius = 3.5f + s * 3f,
+                                    center = c
+                                )
+                            }
+                        }
                     }
                     ThemeDecoration.NONE -> Unit
                 }

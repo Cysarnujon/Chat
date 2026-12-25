@@ -12740,6 +12740,23 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
     }
 
     Aviso(
+        "Mais 10 temas novos (v3.12)",
+        "Em Configurações, Personalização, Temas, " +
+            "entraram mais 10 temas, além dos 17 que já " +
+            "tinha: Matrix (chuva de códigos verdes no " +
+            "preto), Cinema (preto e vermelho), Japão " +
+            "(branco, vermelho e cerejeira), Deserto " +
+            "(areia e terracota), Gelo (branco azulado), " +
+            "Café (café com leite e chocolate), Chuva " +
+            "(cinza azulado com gotas na janela), " +
+            "Quadrinhos (cores fortes com contorno preto " +
+            "de HQ), Anos 80 (grade neon e sol listrado) " +
+            "e Natureza viva (folhas e flores nas bordas). " +
+            "Cada um muda o aplicativo inteiro na hora, " +
+            "sem fechar, e fica guardado. O tema que você " +
+            "já estava usando continua o mesmo."
+    )
+    Aviso(
         "12 temas novos (v3.11)",
         "Em Configurações, Personalização, Temas, " +
             "entraram 12 temas novos, além dos de antes " +

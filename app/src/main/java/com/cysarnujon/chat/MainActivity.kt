@@ -76,6 +76,8 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Language
@@ -264,6 +266,7 @@ import com.cysarnujon.chat.ui.applyHighlights
 import com.cysarnujon.chat.ui.extractYouTubeVideos
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
+import com.cysarnujon.chat.control.ActionSteps
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
 import com.cysarnujon.chat.control.FailureLog
@@ -669,10 +672,15 @@ fun ChatApp() {
     var activityFullscreen by remember {
         mutableStateOf<String?>(null)
     }
-    // Passos recentes dela, em ordem (v3.9): mesmo
-    // registro sanitizado das ações da conversa.
-    val recentActions = remember {
-        mutableStateListOf<String>()
+    // Passos dela com origem (v3.14): toda ação executada
+    // entra em tempo real na tela do que ela está fazendo,
+    // no lado certo (Celular/Notebook), com de onde veio a
+    // informação e a evidência para tocar e conferir.
+    // Começa com os passos guardados no aparelho.
+    val actionSteps = remember {
+        mutableStateListOf<ActionSteps.Step>().apply {
+            addAll(ActionSteps.snapshot(context))
+        }
     }
     // Geração da chamada (v2.6): callback/tarefa de chamada antiga
     // não fala nem age na chamada nova.
@@ -753,12 +761,6 @@ fun ChatApp() {
                 if (entry !in pendingCallActions) {
                     pendingCallActions.add(entry)
                 }
-                if (recentActions.lastOrNull() != entry) {
-                    recentActions.add(entry)
-                    while (recentActions.size > 30) {
-                        recentActions.removeAt(0)
-                    }
-                }
                 // Ela te chama (v3.6): erro em segundo plano
                 // avisa sem ele precisar perguntar; modo
                 // quieta/vídeo/espera = aviso silencioso.
@@ -770,6 +772,21 @@ fun ChatApp() {
                         entry.removePrefix("Não consegui: "),
                         silent = CallModes.voiceSilenced
                     )
+                }
+            }
+        }
+        ActionSteps.onStep = { step ->
+            scope.launch {
+                val index = actionSteps.indexOfFirst {
+                    it.id == step.id
+                }
+                if (index >= 0) {
+                    actionSteps[index] = step
+                } else {
+                    actionSteps.add(step)
+                    while (actionSteps.size > 60) {
+                        actionSteps.removeAt(0)
+                    }
                 }
             }
         }
@@ -1327,6 +1344,46 @@ fun ChatApp() {
         sendJob = scope.launch {
             val folderContext = if (foldersSnapshot.isEmpty()) "" else
                 withContext(Dispatchers.IO) { Folders.readFoldersContext(context, foldersSnapshot) }
+            // Origem na tela do que ela está fazendo (v3.14):
+            // pasta do Obsidian e busca na internet pelo
+            // celular aparecem na parte Celular, com o
+            // trecho usado para ele conferir.
+            val lastUserForOrigin = history
+                .lastOrNull { it.role == "user" }?.text.orEmpty()
+            if (folderContext.isNotBlank() &&
+                Regex(
+                    "(?i)obsidian|nota|pasta|agente|" +
+                        "habilidade|cofre"
+                ).containsMatchIn(lastUserForOrigin)
+            ) {
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Procurando na pasta do Obsidian...",
+                    "Veio da sua pasta do Obsidian" +
+                        (if (saveFolderName.isNotBlank()) {
+                            " \"$saveFolderName\""
+                        } else {
+                            ""
+                        }) + " (pelo celular).",
+                    folderContext.take(1400)
+                )
+            }
+            if (webSearch && extraWebContext.isBlank() &&
+                lastUserForOrigin.isNotBlank()
+            ) {
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Pesquisando na internet...",
+                    "Veio da busca na internet pelo " +
+                        "seu celular.",
+                    "Busca a partir do pedido: " +
+                        lastUserForOrigin.take(300) +
+                        "\nOs sites usados são os " +
+                        "citados na resposta dela."
+                )
+            }
 
             fun appendAssistant(
                 text: String, via: String?,
@@ -1459,7 +1516,7 @@ fun ChatApp() {
             if (notebookIntent && errorText == null) {
                 var loopHistory = textHistory
                 var steps = 0
-                while (steps < 6) {
+                while (steps < 12) {
                     val jsonText = finalText
                         .substringAfter("{", "")
                         .let { if (it.isBlank()) "" else "{$it" }
@@ -1630,6 +1687,58 @@ fun ChatApp() {
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
+
+        // Atualizar o aplicativo por texto (v3.14): ele pediu
+        // e ela não fez. O aplicativo executa a própria
+        // atualização até o fim, sem depender do modelo —
+        // nem de modelo/chave escolhidos.
+        if (attachments.isEmpty() &&
+            PhoneControl.isUpdateAppRequest(trimmed)
+        ) {
+            val conv = ensureConversation()
+            conv.messages.add(
+                ChatMessage(
+                    role = "user", text = trimmed,
+                    quotedText = quote?.second,
+                    quotedAuthor = quote?.first
+                )
+            )
+            if (conv.title == "Nova conversa") {
+                conv.title = trimmed.take(42)
+            }
+            conv.updatedAt = System.currentTimeMillis()
+            messagesVersion++
+            persistConversations()
+            sending = true
+            callStatus = "Atualizando o aplicativo..."
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context, "atualizar_aplicativo",
+                        JSONObject()
+                    )
+                }
+                PhoneControl.finishTask()
+                val reply = result.optString("falar")
+                    .ifBlank {
+                        result.optString("mensagem")
+                    }
+                val actions = pendingCallActions.toList()
+                pendingCallActions.clear()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant", text = reply,
+                        actions = actions
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+                sending = false
+                onAssistantDone?.invoke(reply)
+            }
+            return
+        }
 
         if (providerRemoved) {
             val conv = ensureConversation()
@@ -2268,7 +2377,7 @@ fun ChatApp() {
         commonControlJob = scope.launch {
             var finalSpeech = ""
             var steps = 0
-            while (currentCallActive && gen == callGeneration && steps < 20) {
+            while (currentCallActive && gen == callGeneration && steps < 30) {
                 steps++
                 var reply = ""
                 var error: String? = null
@@ -2508,7 +2617,13 @@ fun ChatApp() {
                     ChatMessage(
                         role = "user",
                         text = "[Resultado da ação executada pelo aplicativo] " +
-                            result.toString()
+                            result.toString() +
+                            "\nContinue executando até concluir " +
+                            "o pedido inteiro e conferir o " +
+                            "resultado; não pare no caminho. Só " +
+                            "pare em confirmação sensível, " +
+                            "ambiguidade real ou bloqueio, " +
+                            "dizendo curto o que falta."
                     )
                 )
                 if (result.optBoolean("comando_desligado", false)) {
@@ -2639,12 +2754,13 @@ fun ChatApp() {
             while (currentCallActive && gen == callGeneration &&
                 System.currentTimeMillis() < visionUntil
             ) {
-                if (PhoneControl.isTouchPaused ||
-                    PhoneControl.currentPackage() ==
+                if (PhoneControl.currentPackage() ==
                         context.packageName ||
                     PhoneControl.currentPackage().isBlank()
                 ) {
-                    // Pausado ou tela do próprio Chat: não captura.
+                    // Tela do próprio Chat: não captura.
+                    // Toque dele NÃO pausa a visão (v3.14,
+                    // uso compartilhado).
                     ScreenVision.hideIndicator()
                     kotlinx.coroutines.delay(700)
                     continue
@@ -2791,30 +2907,10 @@ fun ChatApp() {
         return true
     }
 
-    // Toque dele pausando / avançando o modo ensinar (v3.4).
+    // Toque dele avançando o modo ensinar (v3.4). Fora do
+    // modo ensinar, tocar NÃO pausa ela (v3.14, uso
+    // compartilhado): ela se adapta e continua.
     LaunchedEffect(Unit) {
-        PhoneControl.onTouchPause = {
-            scope.launch {
-                if (!currentCallActive) return@launch
-                stopScreenVision()
-                callStatus = "Pausado: você tocou na tela e " +
-                    "retomou o controle. Fale \"continuar\" " +
-                    "para eu voltar."
-                understandingLine = "Pausado: você retomou o controle"
-                if (callUsesLive) {
-                    liveCall?.sendTextContext(
-                        "[Mensagem do aplicativo: ele TOCOU " +
-                            "na tela e retomou o controle. Você " +
-                            "está pausada: avise curto, uma vez " +
-                            "só, que pausou e aguarde ele mandar " +
-                            "continuar. Não execute ação nenhuma " +
-                            "até ele mandar.]"
-                    )
-                }
-                // Na chamada comum o laço recebe o resultado
-                // pausado e fala uma vez só (sem voz dupla).
-            }
-        }
         PhoneControl.onTeachTouch = {
             scope.launch {
                 if (!currentCallActive) return@launch
@@ -3289,6 +3385,32 @@ fun ChatApp() {
             announceInCall(msg, live)
             return true
         }
+        // Atualizar o aplicativo falando (v3.14): ele pediu
+        // "atualiza o telefone" e ela não atualizou. O
+        // aplicativo executa a própria atualização até o
+        // fim nas duas chamadas, sem depender do modelo.
+        if (PhoneControl.isUpdateAppRequest(spoken)) {
+            callStatus = "Atualizando o aplicativo..."
+            understandingLine =
+                "Agora: atualizando o aplicativo Chat..."
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context, "atualizar_aplicativo",
+                        JSONObject()
+                    )
+                }
+                PhoneControl.finishTask()
+                if (!currentCallActive) return@launch
+                val msg = result.optString("falar")
+                    .ifBlank {
+                        result.optString("mensagem")
+                    }
+                callStatus = msg
+                announceInCall(msg, live)
+            }
+            return true
+        }
         // Pausar/continuar o vídeo (v3.1): executa direto pelo
         // comando de mídia, sem procurar botão na tela. No modo
         // vídeo/quieta ela faz sem falar; só avisa se falhar
@@ -3319,33 +3441,6 @@ fun ChatApp() {
                 if (!CallModes.voiceSilenced) {
                     announceInCall(msg, live)
                 }
-            }
-            return true
-        }
-        // Pausado porque ele tocou na tela (v3.4): "continuar"
-        // devolve o controle para ela, sem travar a chamada.
-        if (PhoneControl.isTouchPaused &&
-            CallModes.normalize(spoken) in setOf(
-                "continuar", "continua", "pode continuar",
-                "volta a controlar", "pode voltar", "segue"
-            )
-        ) {
-            PhoneControl.clearStopped()
-            callStatus = "Voltando a controlar..."
-            understandingLine = "Agora: voltando a controlar..."
-            if (live) {
-                startScreenVision()
-                liveCall?.sendTextContext(
-                    "[Mensagem do aplicativo: ele mandou " +
-                        "continuar depois da pausa do toque. " +
-                        "Confira a tela com ver_tela e continue " +
-                        "o pedido de onde parou, sem repetir o " +
-                        "que já fez.]"
-                )
-            } else {
-                announceInCall(
-                    "Voltei a controlar. Pode pedir.", live
-                )
             }
             return true
         }
@@ -3694,6 +3789,21 @@ fun ChatApp() {
                     )
                 }
                 seenCallUrls.addAll(results.map { it.url })
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Pesquisando na internet...",
+                    "Veio da busca na internet pelo " +
+                        "seu celular" +
+                        (results.firstOrNull()?.url
+                            ?.let { ": $it" } ?: "."),
+                    results.joinToString("\n\n") {
+                        it.title + "\n" + it.url +
+                            "\n" + it.snippet
+                    }.ifBlank {
+                        "Nenhum resultado para \"$query\"."
+                    }
+                )
                 showCallLinks(results.map { it.title to it.url })
                 if (!currentCallActive) return@launch
                 callStatus = "Pensando..."
@@ -3708,6 +3818,15 @@ fun ChatApp() {
                 )
             } catch (e: Exception) {
                 if (!currentCallActive) return@launch
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Pesquisando na internet...",
+                    "Tentou buscar na internet pelo " +
+                        "seu celular; a busca falhou.",
+                    e.message ?: "Erro na busca.",
+                    ActionSteps.Status.NAO_CONSEGUI
+                )
                 FailureLog.record(
                     context, spoken,
                     "Pesquisa na internet falhou: " +
@@ -3769,6 +3888,21 @@ fun ChatApp() {
                     )
                 }
                 if (!currentCallActive || gen != callGeneration) return@launch
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Pesquisando na internet...",
+                    "Veio da busca na internet pelo " +
+                        "seu celular" +
+                        (results.firstOrNull()?.url
+                            ?.let { ": $it" } ?: "."),
+                    results.joinToString("\n\n") {
+                        it.title + "\n" + it.url +
+                            "\n" + it.snippet
+                    }.ifBlank {
+                        "Nenhum resultado para \"$query\"."
+                    }
+                )
                 addCallLinksMessage(query, results)
                 val injected = liveCall?.sendTextContext(
                     "[Mensagem do aplicativo: resultados da pesquisa que o " +
@@ -3782,6 +3916,15 @@ fun ChatApp() {
                 }
             } catch (e: Exception) {
                 if (!currentCallActive || gen != callGeneration) return@launch
+                ActionSteps.record(
+                    context,
+                    ActionSteps.Side.CELULAR,
+                    "Pesquisando na internet...",
+                    "Tentou buscar na internet pelo " +
+                        "seu celular; a busca falhou.",
+                    e.message ?: "Erro na busca.",
+                    ActionSteps.Status.NAO_CONSEGUI
+                )
                 FailureLog.record(
                     context, userText,
                     "Pesquisa na internet falhou: " +
@@ -5320,6 +5463,8 @@ fun ChatApp() {
                 (c.red * 255).toInt(), (c.green * 255).toInt(),
                 (c.blue * 255).toInt()
             )
+        com.cysarnujon.chat.control.ScreenMarkers.cursorStyle =
+            com.cysarnujon.chat.ui.bubbleShapeFor(def.id)
     }
 
     ChatTheme(
@@ -6273,6 +6418,9 @@ fun ChatApp() {
                 mutableStateOf(0L)
             }
             var lastNoteSendAt by remember { mutableStateOf(0L) }
+            var expandedStepId by remember {
+                mutableStateOf<Long?>(null)
+            }
 
             fun sendNotebookMouse(action: String) {
                 val now = System.currentTimeMillis()
@@ -6304,27 +6452,51 @@ fun ChatApp() {
                 PhoneControl.userTookControl()
                 sendNotebookMouse("mover")
             }
-            fun tapPhoneCursor() {
+            // Tocar onde o cursor está (v3.14): toque curto
+            // na prévia/touchpad clica ali de verdade, sem
+            // pausar ela. A tela do que ela está fazendo
+            // fecha para o toque cair no aplicativo de
+            // baixo, na mesma posição do cursor.
+            fun tapPhoneAt(fx: Float, fy: Float) {
                 PhoneControl.userTookControl()
-                val fx = phoneFx
-                val fy = phoneFy
-                val pkg = PhoneControl.currentPackage()
-                if (pkg.isBlank() || pkg == context.packageName) {
-                    // Sem outro aplicativo na frente, o toque
-                    // cairia no próprio Chat: só aponta.
-                    ScreenMarkers.moveCursorToFraction(
-                        context, fx, fy
-                    )
-                    callStatus = "Cursor apontado no celular. " +
-                        "Abra o aplicativo alvo e toque de novo."
-                    return
-                }
+                phoneFx = fx.coerceIn(0f, 1f)
+                phoneFy = fy.coerceIn(0f, 1f)
+                userMovedPhoneAt = System.currentTimeMillis()
+                ScreenMarkers.moveCursorToFraction(
+                    context, phoneFx, phoneFy
+                )
+                val x = phoneFx
+                val y = phoneFy
+                activityFullscreen = null
                 activityScreenVisible = false
+                callStatus = "Toquei onde o cursor estava."
                 scope.launch {
-                    kotlinx.coroutines.delay(500)
+                    kotlinx.coroutines.delay(600)
                     withContext(Dispatchers.IO) {
-                        PhoneControl.userTapAtFraction(fx, fy)
+                        PhoneControl.userTapAtFraction(x, y)
                     }
+                }
+            }
+            fun tapPhoneCursor() {
+                tapPhoneAt(phoneFx, phoneFy)
+            }
+            // Notebook (v3.14): toque curto na prévia move a
+            // setinha para ali e clica; touchpad clica onde
+            // a setinha já está. Sem pausar ela.
+            fun clickNotebookAt(fx: Float, fy: Float) {
+                PhoneControl.userTookControl()
+                noteFx = fx.coerceIn(0f, 1f)
+                noteFy = fy.coerceIn(0f, 1f)
+                userMovedNoteAt = System.currentTimeMillis()
+                val x = (noteFx * 1000).toInt()
+                val y = (noteFy * 1000).toInt()
+                scope.launch(Dispatchers.IO) {
+                    Notebook.userMouse(
+                        context, "mover", x, y
+                    )
+                    Notebook.userMouse(
+                        context, "clicar", x, y
+                    )
                 }
             }
 
@@ -6436,7 +6608,10 @@ fun ChatApp() {
             }
 
             @Composable
-            fun StepsBox(steps: List<String>, emptyText: String) {
+            fun StepsBox(
+                steps: List<ActionSteps.Step>,
+                emptyText: String
+            ) {
                 Column(
                     modifier = Modifier.fillMaxWidth()
                         .clip(RoundedCornerShape(12.dp))
@@ -6459,45 +6634,189 @@ fun ChatApp() {
                                 .onSurfaceVariant
                         )
                     } else {
-                        steps.takeLast(5)
+                        // Passos com origem (v3.14): o que
+                        // ela está fazendo e como ela viu a
+                        // informação; tocar abre a evidência
+                        // (trecho da nota, site, tela...).
+                        steps.takeLast(8)
                             .forEachIndexed { index, step ->
-                                Row(
+                                val expanded =
+                                    expandedStepId == step.id
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 2.dp),
-                                    verticalAlignment =
-                                        Alignment.CenterVertically
+                                        .clip(
+                                            RoundedCornerShape(
+                                                8.dp
+                                            )
+                                        )
+                                        .clickable {
+                                            expandedStepId =
+                                                if (expanded) {
+                                                    null
+                                                } else {
+                                                    step.id
+                                                }
+                                        }
+                                        .padding(vertical = 3.dp)
                                 ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = MaterialTheme
-                                            .colorScheme.surfaceVariant,
+                                    Row(
                                         modifier = Modifier
-                                            .size(22.dp)
+                                            .fillMaxWidth(),
+                                        verticalAlignment =
+                                            Alignment
+                                                .CenterVertically
                                     ) {
-                                        Box(
-                                            contentAlignment =
-                                                Alignment.Center
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = when (
+                                                step.status
+                                            ) {
+                                                ActionSteps
+                                                    .Status
+                                                    .FAZENDO ->
+                                                    Color(
+                                                        0xFFFB923C
+                                                    )
+                                                ActionSteps
+                                                    .Status
+                                                    .FEITO ->
+                                                    Color(
+                                                        0xFF4ADE80
+                                                    )
+                                                ActionSteps
+                                                    .Status
+                                                    .NAO_CONSEGUI ->
+                                                    MaterialTheme
+                                                        .colorScheme
+                                                        .error
+                                                ActionSteps
+                                                    .Status
+                                                    .CONFIRMACAO ->
+                                                    MaterialTheme
+                                                        .colorScheme
+                                                        .primary
+                                            },
+                                            modifier = Modifier
+                                                .size(22.dp)
                                         ) {
-                                            Text(
-                                                "${index + 1}",
-                                                style = MaterialTheme
+                                            Box(
+                                                contentAlignment =
+                                                    Alignment
+                                                        .Center
+                                            ) {
+                                                Text(
+                                                    "${index + 1}",
+                                                    style =
+                                                        MaterialTheme
+                                                            .typography
+                                                            .labelMedium,
+                                                    color =
+                                                        Color.Black
+                                                )
+                                            }
+                                        }
+                                        Spacer(
+                                            Modifier.width(8.dp)
+                                        )
+                                        Text(
+                                            step.title
+                                                .removeSuffix(
+                                                    "..."
+                                                ),
+                                            style =
+                                                MaterialTheme
                                                     .typography
-                                                    .labelMedium
+                                                    .bodyMedium,
+                                            modifier =
+                                                Modifier
+                                                    .weight(1f),
+                                            maxLines =
+                                                if (expanded) {
+                                                    3
+                                                } else {
+                                                    1
+                                                },
+                                            overflow =
+                                                TextOverflow
+                                                    .Ellipsis
+                                        )
+                                        Icon(
+                                            if (expanded) {
+                                                Icons.Filled
+                                                    .ExpandLess
+                                            } else {
+                                                Icons.Filled
+                                                    .ExpandMore
+                                            },
+                                            contentDescription =
+                                                if (expanded) {
+                                                    "Fechar " +
+                                                        "detalhe " +
+                                                        "do passo"
+                                                } else {
+                                                    "Abrir " +
+                                                        "detalhe " +
+                                                        "do passo"
+                                                },
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                        )
+                                    }
+                                    if (step.origin
+                                            .isNotBlank()
+                                    ) {
+                                        Text(
+                                            step.origin,
+                                            style =
+                                                MaterialTheme
+                                                    .typography
+                                                    .bodySmall,
+                                            color =
+                                                MaterialTheme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                            modifier =
+                                                Modifier
+                                                    .padding(
+                                                        start =
+                                                            30.dp
+                                                    ),
+                                            maxLines =
+                                                if (expanded) {
+                                                    4
+                                                } else {
+                                                    2
+                                                },
+                                            overflow =
+                                                TextOverflow
+                                                    .Ellipsis
+                                        )
+                                    }
+                                    if (expanded &&
+                                        step.detail
+                                            .isNotBlank()
+                                    ) {
+                                        Spacer(
+                                            Modifier
+                                                .height(4.dp)
+                                        )
+                                        SelectionContainer {
+                                            Text(
+                                                step.detail,
+                                                style =
+                                                    MaterialTheme
+                                                        .typography
+                                                        .bodySmall,
+                                                modifier =
+                                                    Modifier
+                                                        .padding(
+                                                            start =
+                                                                30.dp
+                                                        )
                                             )
                                         }
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        step.removeSuffix("..."),
-                                        style = MaterialTheme
-                                            .typography.bodyMedium,
-                                        modifier = Modifier
-                                            .weight(1f),
-                                        maxLines = 1,
-                                        overflow =
-                                            TextOverflow.Ellipsis
-                                    )
                                 }
                             }
                     }
@@ -6514,6 +6833,8 @@ fun ChatApp() {
                 bigArrow: Boolean,
                 onFullscreen: () -> Unit,
                 onDragImage: (Float, Float) -> Unit,
+                onTapImage: (Float, Float) -> Unit =
+                    { _, _ -> },
                 modifier: Modifier = Modifier
             ) {
                 Box(
@@ -6534,6 +6855,19 @@ fun ChatApp() {
                                     .coerceAtLeast(1)
                                 onDragImage(
                                     drag.x / w, drag.y / h
+                                )
+                            }
+                        }
+                        .pointerInput(description + "-tap") {
+                            // Toque curto clica ali (v3.14).
+                            detectTapGestures { offset ->
+                                val w = size.width
+                                    .coerceAtLeast(1)
+                                val h = size.height
+                                    .coerceAtLeast(1)
+                                onTapImage(
+                                    offset.x / w,
+                                    offset.y / h
                                 )
                             }
                         }
@@ -6558,85 +6892,200 @@ fun ChatApp() {
                             ).padding(horizontal = 16.dp)
                         )
                     }
-                    // Cursor desenhado por cima (v3.10): anel
-                    // no celular, seta grande no notebook.
+                    // Cursor por cima (v3.14): mãozinha
+                    // menor no celular, setinha menor no
+                    // notebook, cor e detalhe do tema.
                     BoxWithConstraints(
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        val cursorSize = if (bigArrow) 34.dp
-                            else 30.dp
+                        val cursorSize = if (bigArrow) {
+                            26.dp
+                        } else {
+                            24.dp
+                        }
+                        val style = LocalChatThemeStyle
+                            .current
+                        val cursorColor = style.cursorColor
+                        // Ponta do cursor no ponto exato.
                         val cx = (maxWidth * cursorFx) -
-                            cursorSize / 2
+                            cursorSize * 0.30f
                         val cy = (maxHeight * cursorFy) -
-                            cursorSize / 2
-                        val cursorColor =
-                            LocalChatThemeStyle.current.cursorColor
-                        if (bigArrow) {
-                            Canvas(
-                                modifier = Modifier
-                                    .offset(x = cx, y = cy)
-                                    .size(cursorSize)
-                            ) {
+                            cursorSize * 0.08f
+                        Canvas(
+                            modifier = Modifier
+                                .offset(x = cx, y = cy)
+                                .size(cursorSize)
+                        ) {
+                            val w = size.width
+                            val h = size.height
+                            if (bigArrow) {
                                 val path =
-                                    androidx.compose.ui.graphics
-                                        .Path().apply {
+                                    androidx.compose.ui
+                                        .graphics.Path()
+                                        .apply {
                                             moveTo(
-                                                size.width * 0.15f,
-                                                size.height * 0.05f
+                                                w * 0.18f,
+                                                h * 0.04f
                                             )
                                             lineTo(
-                                                size.width * 0.15f,
-                                                size.height * 0.95f
+                                                w * 0.18f,
+                                                h * 0.92f
                                             )
                                             lineTo(
-                                                size.width * 0.42f,
-                                                size.height * 0.72f
+                                                w * 0.42f,
+                                                h * 0.70f
                                             )
                                             lineTo(
-                                                size.width * 0.58f,
-                                                size.height * 0.98f
+                                                w * 0.58f,
+                                                h * 0.96f
                                             )
                                             lineTo(
-                                                size.width * 0.72f,
-                                                size.height * 0.9f
+                                                w * 0.72f,
+                                                h * 0.88f
                                             )
                                             lineTo(
-                                                size.width * 0.56f,
-                                                size.height * 0.66f
+                                                w * 0.56f,
+                                                h * 0.64f
                                             )
                                             lineTo(
-                                                size.width * 0.9f,
-                                                size.height * 0.66f
+                                                w * 0.90f,
+                                                h * 0.64f
                                             )
                                             close()
                                         }
                                 drawPath(path, cursorColor)
                                 drawPath(
-                                    path,
-                                    Color.Black,
+                                    path, Color.Black,
                                     style = androidx.compose
-                                        .ui.graphics.drawscope
-                                        .Stroke(width = 3f)
+                                        .ui.graphics
+                                        .drawscope.Stroke(
+                                            width = 2.4f
+                                        )
+                                )
+                            } else {
+                                // Mãozinha apontando.
+                                val finger =
+                                    androidx.compose.ui
+                                        .geometry.Rect(
+                                            w * 0.40f,
+                                            h * 0.04f,
+                                            w * 0.58f,
+                                            h * 0.52f
+                                        )
+                                val palm =
+                                    androidx.compose.ui
+                                        .geometry.Rect(
+                                            w * 0.24f,
+                                            h * 0.40f,
+                                            w * 0.80f,
+                                            h * 0.92f
+                                        )
+                                drawRoundRect(
+                                    cursorColor,
+                                    topLeft = finger.topLeft,
+                                    size = finger.size,
+                                    cornerRadius =
+                                        androidx.compose.ui
+                                            .geometry
+                                            .CornerRadius(
+                                                w * 0.09f
+                                            )
+                                )
+                                drawRoundRect(
+                                    cursorColor,
+                                    topLeft = palm.topLeft,
+                                    size = palm.size,
+                                    cornerRadius =
+                                        androidx.compose.ui
+                                            .geometry
+                                            .CornerRadius(
+                                                w * 0.16f
+                                            )
+                                )
+                                drawRoundRect(
+                                    Color.Black,
+                                    topLeft = finger.topLeft,
+                                    size = finger.size,
+                                    cornerRadius =
+                                        androidx.compose.ui
+                                            .geometry
+                                            .CornerRadius(
+                                                w * 0.09f
+                                            ),
+                                    style = androidx.compose
+                                        .ui.graphics
+                                        .drawscope.Stroke(
+                                            width = 1.8f
+                                        )
+                                )
+                                drawRoundRect(
+                                    Color.Black,
+                                    topLeft = palm.topLeft,
+                                    size = palm.size,
+                                    cornerRadius =
+                                        androidx.compose.ui
+                                            .geometry
+                                            .CornerRadius(
+                                                w * 0.16f
+                                            ),
+                                    style = androidx.compose
+                                        .ui.graphics
+                                        .drawscope.Stroke(
+                                            width = 1.8f
+                                        )
                                 )
                             }
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .offset(x = cx, y = cy)
-                                    .size(cursorSize)
-                                    .clip(CircleShape)
-                                    .background(
-                                        LocalChatThemeStyle.current
-                                            .cursorColor
-                                            .copy(alpha = 0.35f)
-                                    )
-                                    .border(
-                                        3.dp,
-                                        LocalChatThemeStyle.current
-                                            .cursorColor,
-                                        CircleShape
-                                    )
-                            )
+                            // Detalhe da forma do tema.
+                            when (style.cursorStyle) {
+                                "folha" -> drawOval(
+                                    Color.White,
+                                    topLeft =
+                                        androidx.compose.ui
+                                            .geometry.Offset(
+                                                w * 0.38f,
+                                                h * 0.70f
+                                            ),
+                                    size = androidx.compose
+                                        .ui.geometry.Size(
+                                            w * 0.20f,
+                                            h * 0.16f
+                                        )
+                                )
+                                "quadrado" -> drawRect(
+                                    Color.White,
+                                    topLeft =
+                                        androidx.compose.ui
+                                            .geometry.Offset(
+                                                w * 0.42f,
+                                                h * 0.72f
+                                            ),
+                                    size = androidx.compose
+                                        .ui.geometry.Size(
+                                            w * 0.16f,
+                                            h * 0.16f
+                                        )
+                                )
+                                "hq" -> drawCircle(
+                                    Color.White,
+                                    radius = w * 0.10f,
+                                    center =
+                                        androidx.compose.ui
+                                            .geometry.Offset(
+                                                w * 0.50f,
+                                                h * 0.80f
+                                            )
+                                )
+                                else -> drawCircle(
+                                    Color.White,
+                                    radius = w * 0.07f,
+                                    center =
+                                        androidx.compose.ui
+                                            .geometry.Offset(
+                                                w * 0.50f,
+                                                h * 0.80f
+                                            )
+                                )
+                            }
                         }
                     }
                     Surface(
@@ -6661,11 +7110,14 @@ fun ChatApp() {
                 }
             }
 
-            val phoneSteps = recentActions.filter {
-                !it.contains("notebook", ignoreCase = true)
+            // Lado certo (v3.14): Obsidian/celular/internet
+            // pelo aparelho na parte Celular; só notebook na
+            // parte Notebook.
+            val phoneSteps = actionSteps.filter {
+                it.side == ActionSteps.Side.CELULAR
             }
-            val notebookSteps = recentActions.filter {
-                it.contains("notebook", ignoreCase = true)
+            val notebookSteps = actionSteps.filter {
+                it.side == ActionSteps.Side.NOTEBOOK
             }
 
             if (activityFullscreen != null) {
@@ -6712,6 +7164,13 @@ fun ChatApp() {
                                         phoneFx + dx,
                                         phoneFy + dy
                                     )
+                                }
+                            },
+                            onTapImage = { fx, fy ->
+                                if (isNotebook) {
+                                    clickNotebookAt(fx, fy)
+                                } else {
+                                    tapPhoneAt(fx, fy)
                                 }
                             },
                             modifier = Modifier.fillMaxSize()
@@ -6960,6 +7419,9 @@ fun ChatApp() {
                                             phoneFy + dy
                                         )
                                     },
+                                    onTapImage = { fx, fy ->
+                                        tapPhoneAt(fx, fy)
+                                    },
                                     modifier = Modifier
                                         .weight(1f)
                                         .fillMaxHeight()
@@ -7041,6 +7503,11 @@ fun ChatApp() {
                                                 noteFy + dy
                                             )
                                         },
+                                        onTapImage = { fx, fy ->
+                                            clickNotebookAt(
+                                                fx, fy
+                                            )
+                                        },
                                         modifier = Modifier
                                             .weight(1f)
                                             .fillMaxHeight()
@@ -7055,10 +7522,8 @@ fun ChatApp() {
                                             )
                                         },
                                         onTap = {
-                                            PhoneControl
-                                                .userTookControl()
-                                            sendNotebookMouse(
-                                                "clicar"
+                                            clickNotebookAt(
+                                                noteFx, noteFy
                                             )
                                         }
                                     )
@@ -13615,6 +14080,41 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
     }
 
     Aviso(
+        "Correções e uso compartilhado (v3.14)",
+        "O efeito ao tocar não quebra mais os botões: ele " +
+            "é só desenho por cima, sem roubar o toque — " +
+            "botão, rolagem, seleção e digitar funcionam " +
+            "com ele ligado. Na tela do que ela está " +
+            "fazendo agora aparece TUDO que ela executa, " +
+            "em tempo real e no lado certo (Obsidian, " +
+            "celular e internet pelo aparelho na parte " +
+            "Celular; só o notebook na parte Notebook), " +
+            "mostrando o que ela está fazendo e como ela " +
+            "viu a informação: por exemplo, \"Lendo a " +
+            "nota X — veio da nota X, da sua pasta do " +
+            "Obsidian\", e tocando no passo abre o trecho " +
+            "lido, o site, a tela ou a saída do comando. " +
+            "Pedindo \"atualiza o aplicativo\" (ou o " +
+            "telefone, nesse sentido) no texto ou falando, " +
+            "ela usa a atualização do próprio Chat até o " +
+            "fim: verifica, baixa, confere e abre a " +
+            "instalação para você só confirmar, dizendo a " +
+            "versão; se já estiver atualizado, ela diz a " +
+            "versão. Ela também não leva você só até o " +
+            "caminho: executa até o fim e confere. E tocar " +
+            "na tela não pausa mais ela: vocês usam o " +
+            "espaço juntos, ela se adapta ao que você " +
+            "mexeu e continua, sem atrapalhar — só " +
+            "\"espere\"/\"para!\" curto para na hora. No " +
+            "modo ensinar, seu toque continua avançando " +
+            "o passo. O cursor ficou menor: mãozinha no " +
+            "celular e setinha no notebook, com cor e " +
+            "detalhe de cada tema; na prévia do celular " +
+            "e do notebook (e na tela cheia), toque curto " +
+            "clica onde você tocou, e o touchpad clica " +
+            "onde o cursor está."
+    )
+    Aviso(
         "Mais 10 temas e funções dos temas (v3.13)",
         "Em Configurações, Personalização, Temas, " +
             "entraram mais 10 temas: Aquário, Vulcão, " +
@@ -13951,8 +14451,8 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "\"para!\" ou \"espere\" para pausar, \"rola até " +
             "aparecer\" tal texto, \"volta ao topo\", \"vai até o " +
             "fim\" e \"modo leitura\" (rola devagar lendo em voz " +
-            "alta, sem repetir). Tocar na tela também pausa a " +
-            "rolagem. Formulário é preenchido campo por campo, " +
+            "alta, sem repetir). Tocar na tela não pausa ela " +
+            "(uso compartilhado desde a v3.14). Formulário é preenchido campo por campo, " +
             "conferindo antes de enviar. Dá para tirar captura da " +
             "tela falando (a imagem aparece na conversa; se o " +
             "aplicativo bloquear a captura, ela avisa) e bloquear " +
@@ -14155,11 +14655,10 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "toques dela mesma eram confundidos com toque seu, " +
             "ela pausava achando que você tinha assumido o " +
             "controle e não terminava o pedido. Agora cada " +
-            "ação dela fica marcada com o alvo, e a pausa só " +
-            "dispara com toque seu de verdade, fora do que ela " +
-            "acabou de fazer. Você continua podendo pegar o " +
-            "controle tocando na tela durante o controle, e " +
-            "\"continuar\" faz ela voltar; no modo ensinar, " +
+            "ação dela fica marcada com o alvo. Desde a " +
+            "v3.14, tocar na tela não pausa mais ela de " +
+            "jeito nenhum: vocês usam o espaço juntos e " +
+            "ela se adapta e continua; no modo ensinar, " +
             "seu toque continua avançando o passo."
     )
     Aviso(
@@ -14267,7 +14766,8 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
             "ou \"só rola\" e ela rola a tela devagarzinho, tipo " +
             "o feed do YouTube, sem ler em voz alta e sem modo " +
             "leitura. \"Mais devagar\" e \"mais rápido\" mudam a " +
-            "velocidade, \"para!\" ou tocar na tela pausa, e ela " +
+            "velocidade, \"para!\" pausa, tocar na tela não " +
+            "pausa ela (uso compartilhado), e ela " +
             "para sozinha no fim da página. Ler junto só no " +
             "\"modo leitura\" ou pedindo para ler. Ela não pode " +
             "mais dizer que autorrolagem precisa estar lendo."

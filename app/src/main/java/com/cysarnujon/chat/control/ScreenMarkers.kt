@@ -1,7 +1,11 @@
 package com.cysarnujon.chat.control
 
 import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
@@ -48,6 +52,151 @@ object ScreenMarkers {
     @Volatile
     var cursorColorArgb: Int = Color.rgb(45, 212, 191)
 
+    /**
+     * Forma do cursor do tema (v3.14): cada tema tem um
+     * cursor diferente combinando (folha, quadrado, HQ,
+     * gota, pílula, chanfro, pergaminho), sempre menor e
+     * legível — mãozinha no celular.
+     */
+    @Volatile
+    var cursorStyle: String = "padrao"
+
+    /**
+     * Mãozinha menor (v3.14, pedido dele: a bolinha redonda
+     * era um pouco grande). Desenha a mão apontando com a
+     * ponta perto do centro, na cor do tema, com o detalhe
+     * da forma do tema no punho.
+     */
+    private class HandCursorView(context: Context) :
+        View(context) {
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val w = width.toFloat()
+            val h = height.toFloat()
+            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = cursorWithAlpha(235)
+                style = Paint.Style.FILL
+            }
+            val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(235, 20, 20, 20)
+                style = Paint.Style.STROKE
+                strokeWidth = w * 0.055f
+                strokeJoin = Paint.Join.ROUND
+            }
+            // Dedo indicador apontando para cima.
+            val finger = RectF(
+                w * 0.40f, h * 0.04f, w * 0.58f, h * 0.52f
+            )
+            canvas.drawRoundRect(
+                finger, w * 0.09f, w * 0.09f, fill
+            )
+            canvas.drawRoundRect(
+                finger, w * 0.09f, w * 0.09f, stroke
+            )
+            // Palma.
+            val palm = RectF(
+                w * 0.24f, h * 0.40f, w * 0.80f, h * 0.92f
+            )
+            canvas.drawRoundRect(
+                palm, w * 0.16f, w * 0.16f, fill
+            )
+            canvas.drawRoundRect(
+                palm, w * 0.16f, w * 0.16f, stroke
+            )
+            // Dedos dobrados (linhas curtas na palma).
+            val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(160, 20, 20, 20)
+                style = Paint.Style.STROKE
+                strokeWidth = w * 0.04f
+                strokeCap = Paint.Cap.ROUND
+            }
+            canvas.drawLine(
+                w * 0.58f, h * 0.46f, w * 0.58f, h * 0.62f,
+                line
+            )
+            canvas.drawLine(
+                w * 0.70f, h * 0.48f, w * 0.70f, h * 0.62f,
+                line
+            )
+            // Polegar.
+            val thumb = Path().apply {
+                moveTo(w * 0.26f, h * 0.66f)
+                quadTo(
+                    w * 0.08f, h * 0.58f,
+                    w * 0.16f, h * 0.44f
+                )
+                quadTo(
+                    w * 0.24f, h * 0.36f,
+                    w * 0.30f, h * 0.48f
+                )
+                close()
+            }
+            canvas.drawPath(thumb, fill)
+            canvas.drawPath(thumb, stroke)
+            // Detalhe da forma do tema no punho.
+            val accent = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = Color.argb(230, 255, 255, 255)
+                style = Paint.Style.FILL
+            }
+            when (cursorStyle) {
+                "folha" -> {
+                    val leaf = Path().apply {
+                        moveTo(w * 0.38f, h * 0.86f)
+                        quadTo(
+                            w * 0.38f, h * 0.70f,
+                            w * 0.56f, h * 0.70f
+                        )
+                        quadTo(
+                            w * 0.56f, h * 0.86f,
+                            w * 0.38f, h * 0.86f
+                        )
+                        close()
+                    }
+                    canvas.drawPath(leaf, accent)
+                }
+                "quadrado" -> canvas.drawRect(
+                    w * 0.42f, h * 0.72f,
+                    w * 0.58f, h * 0.88f, accent
+                )
+                "gota" -> canvas.drawCircle(
+                    w * 0.50f, h * 0.80f, w * 0.09f, accent
+                )
+                "hq" -> {
+                    val star = Path()
+                    for (i in 0 until 8) {
+                        val ang = i * Math.PI / 4
+                        val r = if (i % 2 == 0) {
+                            w * 0.13f
+                        } else {
+                            w * 0.055f
+                        }
+                        val x = w * 0.50f +
+                            (r * kotlin.math.cos(ang))
+                                .toFloat()
+                        val y = h * 0.80f +
+                            (r * kotlin.math.sin(ang))
+                                .toFloat()
+                        if (i == 0) star.moveTo(x, y)
+                        else star.lineTo(x, y)
+                    }
+                    star.close()
+                    canvas.drawPath(star, accent)
+                }
+                "pilula", "chanfro", "pergaminho" ->
+                    canvas.drawRoundRect(
+                        RectF(
+                            w * 0.38f, h * 0.74f,
+                            w * 0.64f, h * 0.86f
+                        ),
+                        w * 0.06f, w * 0.06f, accent
+                    )
+                else -> canvas.drawCircle(
+                    w * 0.50f, h * 0.80f, w * 0.07f, accent
+                )
+            }
+        }
+    }
+
     private fun cursorWithAlpha(alpha: Int): Int = Color.argb(
         alpha, Color.red(cursorColorArgb),
         Color.green(cursorColorArgb), Color.blue(cursorColorArgb)
@@ -92,7 +241,7 @@ object ScreenMarkers {
             windowManager = wm
             val density = appContext.resources.displayMetrics.density
             fun dp(value: Int): Int = (value * density).toInt()
-            val size = dp(24)
+            val size = dp(20)
             val type = if (Build.VERSION.SDK_INT >= 26) {
                 WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
             } else {
@@ -102,7 +251,7 @@ object ScreenMarkers {
             for (marker in markers.take(14)) {
                 val view = TextView(appContext).apply {
                     text = marker.number.toString()
-                    textSize = 12f
+                    textSize = 11f
                     setTextColor(Color.WHITE)
                     gravity = Gravity.CENTER
                     // Meio transparente, cor suave (pedido dele):
@@ -295,7 +444,7 @@ object ScreenMarkers {
         }
         val metrics = appContext.resources.displayMetrics
         val density0 = metrics.density
-        val half = (22 * density0).toInt()
+        val half = (15 * density0).toInt()
         // Nunca cortado na borda (v3.8): centro limitado para
         // o anel inteiro caber na tela.
         val targetX = bounds.centerX().coerceIn(
@@ -311,16 +460,12 @@ object ScreenMarkers {
             windowManager = wm
             val density = appContext.resources.displayMetrics.density
             fun dp(value: Int): Int = (value * density).toInt()
-            val size = dp(44)
+            val size = dp(30)
             var view = cursorView
             if (view == null) {
-                view = View(appContext).apply {
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(cursorWithAlpha(70))
-                        setStroke(dp(3), cursorWithAlpha(230))
-                    }
-                    contentDescription = "Cursor dela: onde ela vai tocar"
+                view = HandCursorView(appContext).apply {
+                    contentDescription =
+                        "Cursor dela: onde ela vai tocar"
                 }
                 val type = if (Build.VERSION.SDK_INT >= 26) {
                     WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -352,6 +497,7 @@ object ScreenMarkers {
                     return@post
                 }
             }
+            view.invalidate()
             val params = view.layoutParams as WindowManager.LayoutParams
             val fromX = params.x + size / 2
             val fromY = params.y + size / 2

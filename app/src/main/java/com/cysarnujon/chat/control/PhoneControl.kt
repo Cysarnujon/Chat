@@ -22,6 +22,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import com.cysarnujon.chat.data.VaultAccess
+import com.cysarnujon.chat.update.Updater
 import com.cysarnujon.chat.voice.CallModes
 import org.json.JSONObject
 import java.io.File
@@ -157,18 +158,20 @@ object PhoneControl {
     var onIdea: ((String) -> Unit)? = null
 
     /**
-     * Ele tocou na tela durante o controle (v3.4): pausa na
-     * hora e devolve o controle, como retomar o mouse no
-     * Skydive. A tela da chamada avisa curto e aguarda ele
-     * mandar continuar; a chamada não trava.
+     * Uso compartilhado (v3.14, pedido dele): ele tocar na
+     * tela/mexer em alguma coisa NÃO pausa ela. Os dois usam
+     * o espaço juntos sem interferir: ela percebe que ele
+     * mexeu, confere a tela de novo e continua a tarefa se
+     * adaptando, sem anunciar pausa e sem exigir
+     * "continuar". Só "espere"/"para!" curto para na hora.
+     * (Antes, v3.4–v3.13, o toque dele pausava o controle.)
      */
-    private val touchPaused = AtomicBoolean(false)
+    @Volatile private var userTouchedAt = 0L
+    @Volatile private var userTouchInfo = ""
 
-    val isTouchPaused: Boolean get() = touchPaused.get()
-
-    /** Avisa a chamada que ele retomou o controle tocando. */
-    @Volatile
-    var onTouchPause: (() -> Unit)? = null
+    /** Ele mexeu na tela depois da última ação dela? */
+    fun userTouchedSince(atMs: Long): Boolean =
+        userTouchedAt > atMs
 
     /**
      * Modo ensinar (v3.4): ele tocou na tela depois do passo
@@ -399,7 +402,6 @@ object PhoneControl {
         setUnderstanding("")
         ScreenMarkers.hide()
         ScreenVision.hideIndicator()
-        touchPaused.set(false)
         stopAutoScroll()
         steps.set(0)
         stopped.set(false)
@@ -415,7 +417,6 @@ object PhoneControl {
         // Parada pedida por ele não é falha: não registra.
         ScreenMarkers.hide()
         ScreenVision.hideIndicator()
-        touchPaused.set(false)
         pendingFailures.clear()
         stopAutoScroll()
         stopped.set(true)
@@ -615,22 +616,21 @@ object PhoneControl {
     }
 
     /**
-     * Toque do usuário fora da bolinha (v2.7 autorrolagem;
-     * v3.4 controle): pausa na hora e devolve o controle.
-     * Toques logo depois de um gesto nosso são ignorados (o
-     * gesto injetado também aparece como toque fora).
+     * Toque do usuário fora da bolinha: uso compartilhado
+     * (v3.14) — não pausa nada, só registra que ele mexeu
+     * para ela se adaptar conferindo a tela.
      */
     fun noteOutsideTouch() {
         noteUserTouch("")
     }
 
     /**
-     * Ele tocou na tela (v3.4 — retomar o controle igual ao
-     * Skydive). Só pausa se houver controle de verdade em
-     * andamento ou tarefa recente; rolar assistindo vídeo sem
-     * controle ativo não pausa nada. No modo ensinar, o toque
-     * dele é o passo feito: avisa para mostrar o próximo.
-     * Toque logo depois de gesto nosso é dela, não dele.
+     * Ele tocou na tela (v3.14): NÃO pausa. Registra o toque
+     * (para a próxima ação dela saber que a tela pode ter
+     * mudado e conferir antes de agir) e segue. No modo
+     * ensinar, o toque dele continua sendo o passo feito:
+     * avisa para mostrar o próximo. Toque dela mesma não
+     * conta como toque dele.
      */
     fun noteUserTouch(
         pkg: String,
@@ -650,65 +650,28 @@ object PhoneControl {
             }
             return
         }
-        // Toque dela mesma nunca pausa (v3.5): ação registrada
-        // com alvo/janela consome o evento, mesmo atrasado ou
-        // em sequência de vários toques.
         if (isOwnTouchEvent(eventBounds, eventLabel)) {
             return
         }
-        val taskRecent = steps.get() > 0 &&
-            System.currentTimeMillis() - lastActionAt < 45_000L
-        if (!executing.get() && !controlling && !autoScrolling &&
-            !taskRecent
-        ) {
-            return
-        }
-        if (autoScrolling && !autoScrollPaused) {
-            pauseAutoScroll()
-        }
-        if (touchPaused.compareAndSet(false, true)) {
-            ScreenMarkers.hideCursor()
-            ScreenVision.hideIndicator()
-            setUnderstanding(
-                "Pausado: você tocou na tela e retomou o controle"
-            )
-            setControlling(false, "Pausado por você")
-            try {
-                onTouchPause?.invoke()
-            } catch (_: Exception) {
-            }
-        }
+        userTouchedAt = System.currentTimeMillis()
+        userTouchInfo = eventLabel.trim().take(60)
     }
 
     /**
-     * Ele assumiu pelo touchpad da tela do que ela está
-     * fazendo (v3.10): pausa ela igual ao toque na tela,
-     * para os dois não brigarem pelo cursor. Só pausa se
-     * ela estava controlando/agindo agora.
+     * Ele mexeu no touchpad da tela do que ela está fazendo
+     * (v3.14): também não pausa — uso compartilhado. Só
+     * registra; ela cede o cursor naquele instante e
+     * continua a tarefa conferindo a tela, sem anunciar
+     * pausa nem exigir "continuar".
      */
     fun userTookControl() {
-        val taskRecent = steps.get() > 0 &&
-            System.currentTimeMillis() - lastActionAt < 45_000L
-        if (!executing.get() && !controlling && !taskRecent) {
-            return
-        }
-        if (touchPaused.compareAndSet(false, true)) {
-            ScreenVision.hideIndicator()
-            setUnderstanding(
-                "Pausado: você assumiu o cursor no touchpad"
-            )
-            setControlling(false, "Pausado por você")
-            try {
-                onTouchPause?.invoke()
-            } catch (_: Exception) {
-            }
-        }
+        userTouchedAt = System.currentTimeMillis()
+        userTouchInfo = "touchpad"
     }
 
     /** Libera a trava de parada (ex.: "continuar" saiu do modo). */
     fun clearStopped() {
         stopped.set(false)
-        touchPaused.set(false)
     }
 
     /** Pendência sensível vencida não arma armadilha (v2.9). */
@@ -755,14 +718,6 @@ object PhoneControl {
             // Comando atual vence anterior: a trava era da tarefa
             // anterior; o pedido de agora executa.
             stopped.set(false)
-        }
-        if (touchPaused.get() && !isWaitCommand(spoken) &&
-            !isStopCommand(spoken) &&
-            cleanWords(spoken).split(" ").size >= 2
-        ) {
-            // Ele mandou continuar / fez pedido novo falando:
-            // a pausa do toque acaba e ela volta a agir.
-            touchPaused.set(false)
         }
         return false
     }
@@ -1378,6 +1333,21 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "atualizar_aplicativo",
+                    "Atualiza o próprio aplicativo Chat até o " +
+                        "fim usando a função de atualização " +
+                        "dele: verifica a versão nova, baixa, " +
+                        "confere o arquivo e abre a instalação " +
+                        "do Android para ele só confirmar. Use " +
+                        "quando ele pedir para atualizar o " +
+                        "aplicativo/app/Chat/telefone nesse " +
+                        "sentido. Se já estiver atualizado, " +
+                        "devolve a versão instalada.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
                     "listar_pasta",
                     "Lista as notas da pasta escolhida pelo usuário " +
                         "(ex.: cofre do Obsidian), incluindo as " +
@@ -1845,8 +1815,9 @@ object PhoneControl {
             "chavinha desligada), diga curto uma vez e " +
             "continue pela lista numerada, sem inventar o que " +
             "não viu. Se ele tocar na tela durante o controle, " +
-            "você pausa na hora e devolve o controle: avise " +
-            "curto e aguarde ele mandar continuar. No modo " +
+            "você NÃO pausa: uso compartilhado, confira a " +
+            "tela, adapte-se e continue sem anunciar pausa. " +
+            "No modo " +
             "ensinar você não toca por ele: mostra onde tocar " +
             "e espera. Pedido já claro no meio da frase: " +
             "comece o primeiro passo seguro sem esperar a " +
@@ -1860,10 +1831,44 @@ object PhoneControl {
             "tocar, use mover_cursor (texto, numero ou x/y " +
             "0-1000)." +
             interpretationInstruction() +
+            finishAndSharedInstruction() +
             vaultInstruction(context) +
             Notebook.instruction(context) +
             disabledInstruction(context)
 
+
+    /**
+     * Regras dele (v3.14): executar até o fim, uso
+     * compartilhado sem pausa por toque e atualizar o
+     * aplicativo quando ele pedir.
+     */
+    fun finishAndSharedInstruction(): String =
+        "\nEXECUTAR ATÉ O FIM (prioridade alta): qualquer " +
+            "coisa no celular/notebook, não leve ele só até " +
+            "o caminho e pare — execute a ação até o fim, " +
+            "todos os passos seguros do pedido, e confira " +
+            "o resultado antes de dizer que fez. Só pare " +
+            "em confirmação sensível (senha/código/" +
+            "pagamento/envio/apagar), ambiguidade real ou " +
+            "bloqueio de verdade, dizendo curto o que " +
+            "falta. Nunca diga que fez o que não conferiu. " +
+            "USO COMPARTILHADO: se ele tocar na tela ou " +
+            "mexer em alguma coisa enquanto você trabalha, " +
+            "NÃO pause, não anuncie pausa e não exija " +
+            "\"continuar\": vocês usam o espaço juntos sem " +
+            "interferir. Perceba a mudança, confira a tela " +
+            "de novo, adapte-se e continue a tarefa, sem " +
+            "atrapalhar o que ele está fazendo. Só " +
+            "\"espere\"/\"para!\" curto para na hora. " +
+            "ATUALIZAR O APLICATIVO: se ele pedir para " +
+            "atualizar o aplicativo/app/Chat/telefone " +
+            "(nesse sentido), use a ferramenta " +
+            "atualizar_aplicativo — é função do próprio " +
+            "aplicativo: ela verifica, baixa, confere e " +
+            "abre a instalação até o fim. Não só abra a " +
+            "página de atualização nem mande ele fazer; " +
+            "diga a versão atual/nova com o que a " +
+            "ferramenta confirmar."
 
     /** Comportamento na chamada (v2.7): direto, espera e atalhos. */
     fun callBehaviorInstruction(context: Context? = null): String =
@@ -1912,6 +1917,7 @@ object PhoneControl {
             "só envie depois do sim dele. Se algo não for possível " +
             "numa tela, diga de forma breve e ofereça alternativa." +
             interpretationInstruction() +
+            finishAndSharedInstruction() +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -1931,6 +1937,7 @@ object PhoneControl {
             "ler_notificacoes|responder_notificacao|" +
             "dispensar_notificacao|criar_lembrete|anotar_ideia|" +
             "mandar_email_trevor|navegar_app|listar_pasta|ler_nota|" +
+            "atualizar_aplicativo|" +
             "mover_cursor|notebook_status|notebook_executar|" +
             "notebook_listar|notebook_ler|notebook_escrever|" +
             "notebook_mouse|notebook_teclas|notebook_tela|" +
@@ -2005,6 +2012,10 @@ object PhoneControl {
             "(apaga a conversa pedida; confirme qual UMA vez " +
             "só e, depois do sim dele, repita o mesmo destino " +
             "para apagar de verdade, sem loop), " +
+            "atualizar_aplicativo {} atualiza o próprio " +
+            "Chat até o fim (verifica, baixa, confere e " +
+            "abre a instalação) quando ele pedir para " +
+            "atualizar o aplicativo/telefone; " +
             "listar_pasta {subpasta} lista as notas da pasta " +
             "escolhida (Obsidian: Agentes, Habilidades, " +
             "Conversas IA) e ler_nota {nome} lê o conteúdo " +
@@ -2050,6 +2061,7 @@ object PhoneControl {
             "mensagem/e-mail, responda com acao null perguntando a " +
             "confirmação em \"falar\" e só execute depois do sim dele, " +
             "com confirmado=true." + interpretationInstruction() +
+            finishAndSharedInstruction() +
             vaultInstruction(context) +
             Notebook.instruction(context) +
             disabledInstruction(context) +
@@ -2079,18 +2091,416 @@ object PhoneControl {
         extra = JSONObject().put("precisa_permissao", true)
     )
 
+
+    // ---- Passos com origem (v3.14) ----
+
+    /** Lado certo na tela do que ela está fazendo. */
+    private fun stepSide(name: String): ActionSteps.Side =
+        if (name.startsWith("notebook_")) {
+            ActionSteps.Side.NOTEBOOK
+        } else {
+            ActionSteps.Side.CELULAR
+        }
+
+    /** Título do passo, no presente, como ele pediu. */
+    private fun stepTitle(name: String, args: JSONObject): String =
+        when (name) {
+            "listar_pasta" -> "Procurando na pasta do Obsidian..."
+            "ler_nota" -> "Lendo a nota \"" +
+                args.optString("nome") + "\"..."
+            "atualizar_aplicativo" ->
+                "Atualizando o aplicativo Chat..."
+            "ver_tela" -> "Olhando a tela do celular..."
+            else -> describeAction(name, args)
+        }
+
+    /**
+     * De onde veio a informação (v3.14): origem real da
+     * evidência, nunca inventada. Sem evidência, diz que
+     * não há registro.
+     */
+    private fun stepOrigin(
+        name: String,
+        args: JSONObject,
+        outcome: JSONObject
+    ): String {
+        val fromTool = outcome.optString("origem").trim()
+        if (fromTool.isNotBlank()) return fromTool
+        val msg = outcome.optString("mensagem")
+        return when {
+            name == "ler_nota" -> {
+                val path = Regex("Nota \"([^\"]+)\"")
+                    .find(msg)?.groupValues?.getOrNull(1)
+                if (path != null) {
+                    "Veio da nota \"$path\", da sua pasta " +
+                        "do Obsidian (pelo celular)."
+                } else {
+                    "Tentou ler na sua pasta do Obsidian " +
+                        "(pelo celular); não achou a nota."
+                }
+            }
+            name == "listar_pasta" -> {
+                val folder = Regex("pasta \"([^\"]+)\"")
+                    .find(msg)?.groupValues?.getOrNull(1)
+                "Veio da sua pasta do Obsidian" +
+                    (if (folder != null) " \"$folder\"" else "") +
+                    " (pelo celular)."
+            }
+            name == "ver_tela" || name == "captura_tela" ->
+                "Veio da tela do seu celular agora."
+            name == "ler_notificacoes" ->
+                "Veio das notificações do seu celular."
+            name == "abrir_link" ->
+                "Link aberto no seu celular: " +
+                    args.optString("url").take(120)
+            name == "atualizar_aplicativo" ->
+                "Veio da verificação de atualização do " +
+                    "próprio aplicativo Chat."
+            name == "navegar_app" ->
+                "Feito dentro do próprio aplicativo Chat."
+            name.startsWith("notebook_") ->
+                "Veio do seu notebook."
+            name == "escrever_nota" ->
+                "Escrito no aplicativo aberto no seu celular."
+            outcome.has("verificado") ->
+                if (outcome.optBoolean("verificado", false)) {
+                    "Feito no seu celular e conferido na " +
+                        "tela depois da ação."
+                } else {
+                    "Feito no seu celular; a tela não mudou " +
+                        "de forma visível depois da ação."
+                }
+            else -> "Feito no seu celular."
+        }
+    }
+
+    /** Evidência do passo para ele tocar e conferir. */
+    private fun stepDetail(
+        name: String,
+        outcome: JSONObject
+    ): String {
+        val fromTool = outcome.optString("detalhe").trim()
+        if (fromTool.isNotBlank()) return fromTool
+        val msg = outcome.optString("mensagem").trim()
+        val screen = outcome.optString("tela").trim()
+        return when (name) {
+            "ler_nota" -> msg
+                .substringAfter("Conteúdo escrito:\n", msg)
+                .substringBefore(
+                    "\nResponda com base no que está " +
+                        "escrito acima."
+                )
+                .trim()
+            "ver_tela" -> screen.ifBlank { msg }
+            else -> listOf(msg, screen)
+                .filter { it.isNotBlank() }
+                .joinToString("\n\n")
+        }
+    }
+
+    /**
+     * Atualizar o aplicativo quando ele pedir (v3.14): ele
+     * pediu "atualiza o telefone" e ela não atualizou, sendo
+     * função que já existe no aplicativo. Agora ela usa a
+     * função de atualização do próprio Chat até o fim:
+     * verifica, baixa, confere o arquivo (versão e
+     * assinatura) e abre a instalação do Android — sem
+     * digitar senha nenhuma. Se já estiver atualizado, diz
+     * a versão. Bloqueante (rede): fora da thread principal.
+     */
+    private fun updateApp(
+        context: Context,
+        stepId: Long
+    ): JSONObject {
+        val installed = Updater.installedVersion(context)
+        fun origin() = "Veio da verificação de atualização " +
+            "do próprio aplicativo Chat (versão instalada " +
+            "$installed)."
+        return when (val check = Updater.check(context)) {
+            is Updater.CheckResult.Error -> result(
+                false,
+                check.message + " Diga curto que não " +
+                    "conseguiu verificar agora e o motivo; " +
+                    "não diga que atualizou.",
+                extra = JSONObject().put("origem", origin())
+                    .put("falar", check.message)
+            )
+            is Updater.CheckResult.UpToDate -> result(
+                true,
+                "Já está atualizado: a versão instalada é " +
+                    "a $installed e a última publicada é a " +
+                    check.latestVersion.ifBlank { installed } +
+                    ". Diga a ele que já está na versão " +
+                    "mais nova, a $installed.",
+                extra = JSONObject()
+                    .put("origem", origin())
+                    .put(
+                        "detalhe",
+                        "Versão instalada: $installed\n" +
+                            "Última publicada: " +
+                            check.latestVersion
+                                .ifBlank { installed }
+                    )
+                    .put("verificado", true)
+                    .put(
+                        "falar",
+                        "Já está atualizado, na versão " +
+                            installed + ", a mais nova."
+                    )
+            )
+            is Updater.CheckResult.UpdateAvailable -> {
+                val release = check.release
+                if (!Updater.canInstall(context)) {
+                    try {
+                        Updater.openInstallPermissionSettings(
+                            context
+                        )
+                    } catch (_: Exception) {
+                    }
+                    return result(
+                        false,
+                        "Há a versão ${release.version} " +
+                            "(instalada: $installed), mas o " +
+                            "Android ainda não permite o Chat " +
+                            "instalar aplicativos. Abri a tela " +
+                            "da permissão: peça para ele " +
+                            "permitir e depois falar " +
+                            "\"atualiza o aplicativo\" de " +
+                            "novo, que aí baixa e instala até " +
+                            "o fim. Não diga que atualizou.",
+                        extra = JSONObject()
+                            .put("origem", origin())
+                            .put("precisa_confirmacao", true)
+                            .put(
+                                "falar",
+                                "Tem a versão " +
+                                    release.version +
+                                    ". Abri a tela da " +
+                                    "permissão para instalar: " +
+                                    "permita e peça de novo " +
+                                    "para atualizar, que eu " +
+                                    "baixo e instalo até o fim."
+                            )
+                    )
+                }
+                var lastPercent = -1
+                val apk = try {
+                    Updater.download(context, release) { p ->
+                        val percent =
+                            if (p >= 0f) (p * 100).toInt()
+                            else -1
+                        if (percent >= 0 &&
+                            percent / 10 != lastPercent / 10
+                        ) {
+                            lastPercent = percent
+                            ActionSteps.finish(
+                                context, stepId,
+                                ActionSteps.Status.FAZENDO,
+                                origin = origin(),
+                                title = "Baixando a atualização " +
+                                    "v${release.version}... " +
+                                    "$percent%"
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    return result(
+                        false,
+                        "Não consegui baixar a atualização " +
+                            "v${release.version}: " +
+                            (e.message ?: "erro de rede") +
+                            " Diga curto o motivo; não diga " +
+                            "que atualizou.",
+                        extra = JSONObject()
+                            .put("origem", origin())
+                            .put(
+                                "falar",
+                                "Não consegui baixar a " +
+                                    "atualização agora. " +
+                                    (e.message ?: "")
+                            )
+                    )
+                }
+                when (val inspect =
+                    Updater.inspectApk(context, apk)) {
+                    is Updater.ApkCheck.Problem -> result(
+                        false,
+                        inspect.message +
+                            " Diga curto o motivo; não diga " +
+                            "que atualizou.",
+                        extra = JSONObject()
+                            .put("origem", origin())
+                            .put("falar", inspect.message)
+                    )
+                    Updater.ApkCheck.Ok -> {
+                        // Instalação pelo Android: ele só
+                        // confirma na tela do sistema. O
+                        // resultado volta pelo callback e
+                        // atualiza o passo; se o aplicativo
+                        // fechar ao instalar, a versão nova
+                        // aparece ao abrir de novo.
+                        Updater.install(context, apk) { ok, message ->
+                            ActionSteps.finish(
+                                context, stepId,
+                                if (ok) {
+                                    ActionSteps.Status.FEITO
+                                } else {
+                                    ActionSteps.Status
+                                        .NAO_CONSEGUI
+                                },
+                                origin = origin(),
+                                detail = "Versão anterior: " +
+                                    "$installed\nVersão nova: " +
+                                    "${release.version}\n" +
+                                    message,
+                                title = if (ok) {
+                                    "Aplicativo atualizado " +
+                                        "para a v" +
+                                        release.version
+                                } else {
+                                    "Atualização v" +
+                                        release.version +
+                                        " não instalada"
+                                }
+                            )
+                            try {
+                                onActionLog?.invoke(
+                                    if (ok) {
+                                        "Feito: aplicativo " +
+                                            "atualizado para a v" +
+                                            release.version
+                                    } else {
+                                        "Não consegui: " +
+                                            "instalar a v" +
+                                            release.version
+                                    }
+                                )
+                            } catch (_: Exception) {
+                            }
+                            setUnderstanding(
+                                if (ok) {
+                                    "Feito: aplicativo " +
+                                        "atualizado para a v" +
+                                        release.version
+                                } else {
+                                    "Não consegui instalar " +
+                                        "a atualização"
+                                }
+                            )
+                        }
+                        result(
+                            true,
+                            "Baixei e conferi a atualização " +
+                                "v${release.version} (você " +
+                                "está na $installed; arquivo " +
+                                "íntegro e mesma assinatura) " +
+                                "e abri a instalação do " +
+                                "Android. Diga para ele tocar " +
+                                "em Instalar/Atualizar na " +
+                                "tela que abriu; depois o " +
+                                "aplicativo reabre já na v" +
+                                release.version +
+                                ", mantendo chaves, conversas " +
+                                "e configurações.",
+                            extra = JSONObject()
+                                .put("origem", origin())
+                                .put(
+                                    "detalhe",
+                                    "Versão instalada: " +
+                                        "$installed\n" +
+                                        "Versão baixada e " +
+                                        "conferida: " +
+                                        release.version +
+                                        "\nInstalação aberta " +
+                                        "no Android, aguardando " +
+                                        "ele tocar em Instalar."
+                                )
+                                .put("verificado", true)
+                                .put(
+                                    "precisa_confirmacao",
+                                    true
+                                )
+                                .put(
+                                    "falar",
+                                    "Baixei e conferi a " +
+                                        "versão " +
+                                        release.version +
+                                        " e abri a instalação. " +
+                                        "Toque em Instalar na " +
+                                        "tela que abriu; depois " +
+                                        "o aplicativo reabre " +
+                                        "atualizado, mantendo " +
+                                        "tudo."
+                                )
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /** Ele pediu para atualizar o aplicativo? (v3.14) */
+    fun isUpdateAppRequest(spoken: String): Boolean {
+        if (isNegated(spoken)) return false
+        val text = cleanWords(spoken)
+        if (Regex(
+                "\\b(atualiza|atualizar|atualize|baixa|baixar)\\b" +
+                    ".{0,30}\\b(notebook|windows|whatsapp|" +
+                    "youtube|instagram|chrome|navegador|outro " +
+                    "aplicativo|esse aplicativo aqui)\\b"
+            ).containsMatchIn(text)
+        ) return false
+        return Regex(
+            "\\b(atualiza|atualizar|atualize)\\b.{0,25}" +
+                "\\b(aplicativo|app|chat|telefone|celular|" +
+                "versao)\\b|\\b(atualiza|atualizar) (ai|agora|por favor)\\b|" +
+                "^atualiza( o aplicativo| o app| o chat|" +
+                " o telefone| o celular)?$|" +
+                "\\b(tem|ha) (atualizacao|versao nova)\\b.{0,20}" +
+                "\\b(instala|instalar|baixa|baixar|atualiza)\\b|" +
+                "\\b(instala|instalar) a (atualizacao|versao nova)\\b"
+        ).containsMatchIn(text)
+    }
+
     /**
      * Executa uma ação pedida pela IA. Bloqueante (gestos/esperas):
      * chamar fora da thread principal e fora da thread do WebSocket.
      */
     fun execute(context: Context, name: String, args: JSONObject): JSONObject {
         appContext = context.applicationContext
+        // Passo na tela do que ela está fazendo (v3.14): toda
+        // ação entra em tempo real, no lado certo (Celular ou
+        // Notebook), e fecha com origem e evidência.
+        val stepId = ActionSteps.start(
+            context, stepSide(name), stepTitle(name, args)
+        )
+        val actionStartedAt = System.currentTimeMillis()
+        // Uso compartilhado (v3.14): se ele acabou de tocar,
+        // ela cede só o instante do toque dele para não
+        // brigar pelo mesmo toque/cursor — sem pausar.
+        if (name in setOf("tocar", "tocar_longo", "escrever")) {
+            val sinceTouch =
+                System.currentTimeMillis() - userTouchedAt
+            if (sinceTouch in 0..900) {
+                try {
+                    Thread.sleep(900 - sinceTouch)
+                } catch (_: Exception) {
+                }
+            }
+        }
         // Chavinha desligada (v3.0): não executa, diz curto como
         // ligar e registra em "Não consegui" no fim da tarefa.
         val blocking = CommandToggles.blockingToggle(context, name)
         if (blocking != null) {
             val msg = CommandToggles.disabledSpeech(blocking)
             pendingFailures.add(msg)
+            ActionSteps.finish(
+                context, stepId,
+                ActionSteps.Status.NAO_CONSEGUI,
+                origin = "Comando desligado nas chavinhas " +
+                    "dele (Comandos ativos).",
+                detail = msg
+            )
             return result(
                 false,
                 msg + " Diga isso de forma breve e não tente " +
@@ -2103,6 +2513,13 @@ object PhoneControl {
         val negatedVerb = negatedToolBlock(name, args)
         if (negatedVerb != null) {
             setUnderstanding("Entendi: não vou fazer isso")
+            ActionSteps.finish(
+                context, stepId,
+                ActionSteps.Status.NAO_CONSEGUI,
+                origin = "Ele negou esta ação falando; " +
+                    "nada foi executado.",
+                detail = lastRequest
+            )
             return result(
                 false,
                 "O usuário NEGOU esta ação falando " +
@@ -2111,27 +2528,6 @@ object PhoneControl {
                     "palavra de comando isolada. Confirme " +
                     "curto que entendeu e aguarde o pedido dele.",
                 extra = JSONObject().put("negado", true)
-            )
-        }
-        // Ele retomou o controle tocando na tela (v3.4):
-        // nenhuma ação nova executa até ele mandar continuar
-        // falando. ver_tela continua liberado para ela saber
-        // onde ele está quando ele mandar voltar.
-        if (touchPaused.get() && name !in setOf(
-                "ver_tela", "esperar", "pedir_permissao",
-                "voltar_chamada", "listar_pasta", "ler_nota",
-                "mover_cursor", "notebook_status",
-                "notebook_listar", "notebook_ler",
-                "notebook_tela"
-            )
-        ) {
-            return result(
-                false,
-                "Ele tocou na tela e retomou o controle: você " +
-                    "está PAUSADA. Não execute ação nenhuma " +
-                    "agora. Avise curto que pausou e aguarde " +
-                    "ele mandar continuar falando.",
-                extra = JSONObject().put("pausado_toque", true)
             )
         }
         // Linha do que ela está fazendo AGORA (v3.3, completando
@@ -2146,7 +2542,7 @@ object PhoneControl {
             markOwnAction(label = args.optString("texto"))
         }
         val screenBefore = screenSignature()
-        val outcome = executeInner(context, name, args)
+        val outcome = executeInner(context, name, args, stepId)
         if (name != "ver_tela" && name != "esperar" &&
             !outcome.optBoolean("ensinando", false)
         ) {
@@ -2226,6 +2622,41 @@ object PhoneControl {
                 try { onConfirmationNeeded?.invoke(raw) } catch (_: Exception) {}
             }
         }
+        // Uso compartilhado (v3.14): ele mexeu na tela durante/
+        // logo antes da ação — ela não pausa, se adapta:
+        // confere a tela de novo antes do próximo passo e
+        // continua a tarefa sem anunciar pausa.
+        if (name != "ver_tela" &&
+            userTouchedAt > actionStartedAt - 5_000L &&
+            userTouchedAt <= System.currentTimeMillis()
+        ) {
+            outcome.put(
+                "ele_mexeu_na_tela",
+                "Ele tocou/mexeu na tela junto com você " +
+                    "(uso compartilhado): NÃO pause nem " +
+                    "anuncie pausa. Confira a tela de novo " +
+                    "(ver_tela) antes do próximo passo, " +
+                    "adapte-se ao que ele mudou e continue " +
+                    "a tarefa até o fim, sem atrapalhar o " +
+                    "que ele está fazendo."
+            )
+        }
+        // Fecha o passo com origem e evidência (v3.14). A
+        // atualização do aplicativo fecha de novo no
+        // callback da instalação.
+        ActionSteps.finish(
+            context, stepId,
+            when {
+                outcome.optBoolean(
+                    "precisa_confirmacao", false
+                ) -> ActionSteps.Status.CONFIRMACAO
+                outcome.optBoolean("ok", false) ->
+                    ActionSteps.Status.FEITO
+                else -> ActionSteps.Status.NAO_CONSEGUI
+            },
+            origin = stepOrigin(name, args, outcome),
+            detail = stepDetail(name, outcome)
+        )
         // Registro de falhas (v3.0): sucesso de ação limpa as
         // falhas intermediárias; falha de verdade fica pendente
         // até o fim da tarefa. Confirmação pendente não é falha.
@@ -2243,7 +2674,10 @@ object PhoneControl {
     }
 
     private fun executeInner(
-        context: Context, name: String, args: JSONObject
+        context: Context,
+        name: String,
+        args: JSONObject,
+        stepId: Long = 0L
     ): JSONObject {
         if (stopped.get()) {
             return result(
@@ -2276,6 +2710,7 @@ object PhoneControl {
                 "ver_tela", "esperar", "pedir_permissao",
                 "tocar", "tocar_longo", "voltar_chamada",
                 "listar_pasta", "ler_nota", "mover_cursor",
+                "atualizar_aplicativo",
                 "notebook_status", "notebook_listar",
                 "notebook_ler", "notebook_tela"
             )
@@ -2322,6 +2757,9 @@ object PhoneControl {
                         }
                     )
                 }
+                "atualizar_aplicativo" -> updateApp(
+                    context, stepId
+                )
                 "listar_pasta" -> listVaultFolder(context, args)
                 "ler_nota" -> readVaultNote(context, args)
                 "mover_cursor" -> moveCursor(context, args)
@@ -2530,7 +2968,9 @@ object PhoneControl {
             "escrever" -> "Escrevendo na tela..."
             "escrever_nota" ->
                 "Escrevendo a nota \"${args.optString("titulo")}\"..."
-            "listar_pasta" -> "Olhando as notas da pasta..."
+            "atualizar_aplicativo" ->
+                "Atualizando o aplicativo Chat..."
+            "listar_pasta" -> "Procurando na pasta do Obsidian..."
             "ler_nota" ->
                 "Lendo a nota \"${args.optString("nome")}\" da pasta..."
             "mover_cursor" -> "Movendo o cursor..."

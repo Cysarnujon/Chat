@@ -89,6 +89,8 @@ data class ChatThemeStyle(
     val bubbleShape: String = "padrao",
     /** v3.13: cor do cursor dela combinando com o tema. */
     val cursorColor: Color = Color(0xFF2DD4BF),
+    /** v3.14: forma do cursor do tema (folha, quadrado...). */
+    val cursorStyle: String = "padrao",
     /** v3.13: cor/forma dos ícones internos do tema. */
     val iconColor: Color = Color.White,
     val iconCornerDp: Int = 12
@@ -1763,14 +1765,73 @@ fun ChatTheme(
                 iconColor = if (def.colors.primary == Color.White ||
                     def.colors.primary == Color.Black
                 ) def.colors.onSurface else def.colors.primary,
-                iconCornerDp = def.shapeCornerDp
+                iconCornerDp = def.shapeCornerDp,
+                cursorStyle = bubbleShapeFor(def.id)
             )
         ) {
-            Box(Modifier.fillMaxSize()) {
+            // Efeito ao tocar (v3.14): quem observa o toque é a
+            // caixa PAI, na passagem Initial e sem consumir
+            // nada. Na v3.13 a camada do efeito ficava POR CIMA
+            // de tudo com pointerInput próprio: no Compose só
+            // o filho mais de cima entra no caminho do toque,
+            // então os botões embaixo nunca recebiam o toque e
+            // ficava só a marquinha (relato dele no aparelho).
+            // Pai observando não rouba: botão, rolagem,
+            // seleção, composer e controle dela recebem tudo.
+            val touchParticles = remember {
+                mutableStateListOf<TouchParticle>()
+            }
+            var touchNowMs by remember { mutableStateOf(0L) }
+            LaunchedEffect(touchParticles.size) {
+                while (touchParticles.isNotEmpty()) {
+                    withFrameMillis { touchNowMs = it }
+                    touchParticles.removeAll {
+                        touchNowMs - it.startMs > 650
+                    }
+                }
+            }
+            Box(
+                Modifier.fillMaxSize().then(
+                    if (touchEffect) {
+                        Modifier.pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(
+                                        PointerEventPass.Initial
+                                    )
+                                    event.changes.forEach { change ->
+                                        if (change.pressed &&
+                                            !change.previousPressed
+                                        ) {
+                                            if (touchParticles.size > 14) {
+                                                touchParticles.removeAt(0)
+                                            }
+                                            touchParticles.add(
+                                                TouchParticle(
+                                                    change.position,
+                                                    System.currentTimeMillis()
+                                                )
+                                            )
+                                            touchNowMs =
+                                                System.currentTimeMillis()
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+            ) {
                 ThemeBackground(def, animatedBackground)
                 content()
-                if (touchEffect) {
-                    TouchEffectOverlay(
+                if (touchEffect && touchParticles.isNotEmpty()) {
+                    // Só desenho, sem pointerInput: não entra no
+                    // caminho do toque de jeito nenhum.
+                    TouchEffectCanvas(
+                        particles = touchParticles,
+                        nowMs = touchNowMs,
                         color = if (def.colors.primary == Color.White ||
                             def.colors.primary == Color.Black
                         ) def.colors.secondary else def.colors.primary,
@@ -1782,85 +1843,58 @@ fun ChatTheme(
     }
 }
 
+/** Partícula do efeito ao tocar (v3.14). */
+private data class TouchParticle(val pos: Offset, val startMs: Long)
+
 /**
- * Efeito ao tocar (v3.13): brilho discreto onde ele toca,
- * só observando o toque (nunca consome nem atrapalha).
+ * Desenho do efeito ao tocar (v3.14): Canvas puro, SEM
+ * pointerInput — nunca consome nem bloqueia toque, botão,
+ * rolagem ou seleção. Quem observa o toque é a caixa pai em
+ * [ChatTheme], na passagem Initial, sem consumir o evento.
  */
 @Composable
-private fun TouchEffectOverlay(color: Color, leaf: Boolean) {
-    data class Particle(val pos: Offset, val startMs: Long)
-    val particles = remember { mutableStateListOf<Particle>() }
-    var nowMs by remember { mutableStateOf(0L) }
-    LaunchedEffect(particles.size) {
-        while (particles.isNotEmpty()) {
-            withFrameMillis { nowMs = it }
-            particles.removeAll { nowMs - it.startMs > 650 }
-        }
-    }
-    Box(
-        Modifier
-            .fillMaxSize()
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        event.changes.forEach { change ->
-                            if (change.pressed && !change.previousPressed) {
-                                if (particles.size > 14) {
-                                    particles.removeAt(0)
-                                }
-                                particles.add(
-                                    Particle(
-                                        change.position,
-                                        System.currentTimeMillis()
-                                    )
-                                )
-                                nowMs = System.currentTimeMillis()
-                            }
-                        }
-                    }
-                }
-            }
-    ) {
-        if (particles.isNotEmpty()) {
-            Canvas(Modifier.fillMaxSize()) {
-                particles.forEach { particle ->
-                    val age = (nowMs - particle.startMs)
-                        .coerceIn(0, 650) / 650f
-                    val alpha = (1f - age) * 0.75f
-                    val radius = 10f + age * 46f
-                    drawCircle(
-                        color.copy(alpha = alpha * 0.35f),
-                        radius = radius, center = particle.pos
+private fun TouchEffectCanvas(
+    particles: List<TouchParticle>,
+    nowMs: Long,
+    color: Color,
+    leaf: Boolean
+) {
+    Canvas(Modifier.fillMaxSize()) {
+        particles.forEach { particle ->
+            val age = (nowMs - particle.startMs)
+                .coerceIn(0, 650) / 650f
+            val alpha = (1f - age) * 0.75f
+            val radius = 10f + age * 46f
+            drawCircle(
+                color.copy(alpha = alpha * 0.35f),
+                radius = radius, center = particle.pos
+            )
+            drawCircle(
+                color.copy(alpha = alpha),
+                radius = radius, center = particle.pos,
+                style = Stroke(width = 2.6f)
+            )
+            for (k in 0 until 6) {
+                val ang = k * Math.PI / 3 + age * 1.2
+                val d = radius * (0.75f + age * 0.55f)
+                val c = Offset(
+                    particle.pos.x +
+                        (d * kotlin.math.cos(ang)).toFloat(),
+                    particle.pos.y +
+                        (d * kotlin.math.sin(ang)).toFloat()
+                )
+                if (leaf) {
+                    drawOval(
+                        color.copy(alpha = alpha),
+                        topLeft = Offset(c.x - 7f, c.y - 3.5f),
+                        size = androidx.compose.ui.geometry
+                            .Size(14f, 7f)
                     )
+                } else {
                     drawCircle(
                         color.copy(alpha = alpha),
-                        radius = radius, center = particle.pos,
-                        style = Stroke(width = 2.6f)
+                        radius = 3.2f, center = c
                     )
-                    for (k in 0 until 6) {
-                        val ang = k * Math.PI / 3 + age * 1.2
-                        val d = radius * (0.75f + age * 0.55f)
-                        val c = Offset(
-                            particle.pos.x +
-                                (d * kotlin.math.cos(ang)).toFloat(),
-                            particle.pos.y +
-                                (d * kotlin.math.sin(ang)).toFloat()
-                        )
-                        if (leaf) {
-                            drawOval(
-                                color.copy(alpha = alpha),
-                                topLeft = Offset(c.x - 7f, c.y - 3.5f),
-                                size = androidx.compose.ui.geometry
-                                    .Size(14f, 7f)
-                            )
-                        } else {
-                            drawCircle(
-                                color.copy(alpha = alpha),
-                                radius = 3.2f, center = c
-                            )
-                        }
-                    }
                 }
             }
         }

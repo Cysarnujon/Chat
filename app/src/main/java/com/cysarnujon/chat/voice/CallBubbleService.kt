@@ -348,7 +348,8 @@ class CallBubbleService : Service() {
             val wm = windowManager ?: return false
             when (event.actionMasked) {
                 MotionEvent.ACTION_OUTSIDE -> {
-                    // Toque fora da bolinha pausa a autorrolagem.
+                    // Toque fora da bolinha: uso compartilhado
+                    // (v3.14), não pausa nada.
                     PhoneControl.noteOutsideTouch()
                     return true
                 }

@@ -429,9 +429,8 @@ object CallModes {
             "companhia\", \"comparar e decidir\", \"fila de vídeos\" " +
             "e \"modo ensinar\" (ela mostra onde tocar e espera " +
             "você tocar, sem fazer por você); tocar na tela " +
-            "durante o controle pausa ela na hora e devolve o " +
-            "controle para você (fale \"continuar\" para ela " +
-            "voltar); " +
+            "durante o controle NÃO pausa ela: vocês usam o " +
+            "espaço juntos, ela se adapta e continua; " +
             "\"para!\" (curto, sozinho) para o controle do celular; " +
             "abrir aplicativo pelo nome, tocar, rolar, escrever, " +
             "voltar, início, recentes, notificações, configurações " +
@@ -549,7 +548,8 @@ object CallModes {
                 "Fila de vídeos" to "Você dita os vídeos um depois do outro",
                 "Modo ensinar / me ensina" to "Ela mostra onde tocar e espera você tocar",
                 "Pronto / toquei" to "No modo ensinar, ela mostra o próximo passo",
-                "Tocar na tela" to "Durante o controle, pausa ela e devolve o controle",
+                "Tocar na tela" to "Não pausa ela: uso compartilhado, ela se adapta e continua",
+                "Atualiza o aplicativo" to "Ela atualiza o Chat até o fim e diz a versão",
                 "O que você está vendo?" to "Ela descreve a tela que enxerga (visão da tela)",
                 "Quais comandos estão ativos?" to "Ela diz os ativos e como desligar",
                 "Manda isso pro Trevor" to "Monta o e-mail do erro (confirma antes)",
@@ -737,8 +737,9 @@ object CallModes {
             "se estiver sem enxergar, diga curto uma vez e " +
             "continue pela lista numerada, sem inventar o que " +
             "não viu. Se ele tocar na tela durante o controle, " +
-            "o aplicativo pausa você na hora: avise curto que " +
-            "pausou e aguarde ele mandar continuar. Quando o " +
+            "NÃO pause: uso compartilhado — confira a tela, " +
+            "adapte-se ao que ele mexeu e continue a tarefa " +
+            "sem anunciar pausa nem exigir continuar. Quando o " +
             "pedido já estiver claro no meio da frase, comece o " +
             "primeiro passo seguro (olhar a tela, abrir o " +
             "aplicativo) sem esperar a frase acabar; mas se ele " +

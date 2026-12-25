@@ -49,7 +49,7 @@ object Updater {
 
     sealed interface CheckResult {
         data class UpdateAvailable(val release: ReleaseInfo) : CheckResult
-        data object UpToDate : CheckResult
+        data class UpToDate(val latestVersion: String = "") : CheckResult
         data class Error(val message: String) : CheckResult
     }
 
@@ -139,7 +139,7 @@ object Updater {
                             isNewer(tag, installedVersion(context)) -> CheckResult.UpdateAvailable(
                                 ReleaseInfo(version, apkUrl, apkName, apkSize)
                             )
-                            else -> CheckResult.UpToDate
+                            else -> CheckResult.UpToDate(version)
                         }
                     }
                 }

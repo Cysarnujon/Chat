@@ -34,10 +34,11 @@ class PhoneControlService : AccessibilityService() {
         if (instance == null) instance = this
         if (event == null) return
         val pkg = event.packageName?.toString().orEmpty()
-        // Ele tocou na tela (v3.4): pausa o controle na hora e
-        // devolve o controle (ou, no modo ensinar, avança o
-        // passo). PhoneControl reconhece o toque dela mesma
-        // pelo alvo registrado (v3.5) e ignora toque no Chat.
+        // Ele tocou na tela: uso compartilhado (v3.14), NÃO
+        // pausa — PhoneControl só registra para ela se
+        // adaptar (no modo ensinar, avança o passo).
+        // Reconhece o toque dela mesma pelo alvo registrado
+        // (v3.5) e ignora toque no Chat.
         if (event.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED ||
             event.eventType == AccessibilityEvent.TYPE_VIEW_LONG_CLICKED ||
             event.eventType ==

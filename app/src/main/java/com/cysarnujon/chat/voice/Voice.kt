@@ -173,7 +173,7 @@ class VoiceSpeaker(context: Context) {
         done?.invoke()
     }
 
-    fun speak(text: String, onFinished: () -> Unit) {
+    fun speak(text: String, volume: Float = 1f, onFinished: () -> Unit) {
         // v2.6: uma voz do aparelho por vez; falar de novo para a anterior.
         VoiceSessions.registerSpeaker(this)
         val gen = ++speakGeneration
@@ -188,18 +188,20 @@ class VoiceSpeaker(context: Context) {
                 var tries = 0
                 while (!ready && tries < 20) { Thread.sleep(150); tries++ }
                 if (gen != speakGeneration) return@Thread
-                if (ready) speakNow(clean, gen) else finish("chat-utterance-$gen")
+                if (ready) speakNow(clean, gen, volume) else finish("chat-utterance-$gen")
             }.start()
             return
         }
-        speakNow(clean, gen)
+        speakNow(clean, gen, volume)
     }
 
-    private fun speakNow(text: String, gen: Int) {
+    private fun speakNow(text: String, gen: Int, volume: Float) {
         if (gen != speakGeneration) return
         tts.language = Locale("pt", "BR")
-        // v2.2: voz do aparelho na saída de mídia, volume máximo do app
-        // (o usuário controla no volume do aparelho), igual à chamada.
+        // v2.2: voz do aparelho na saída de mídia (o usuário
+        // controla no volume do aparelho). v3.23.14: na chamada
+        // o teto do app é 0,70, pedido do usuário; ouvir
+        // mensagem fora da chamada continua em 1,0.
         try {
             tts.setAudioAttributes(
                 AudioAttributes.Builder()
@@ -210,7 +212,7 @@ class VoiceSpeaker(context: Context) {
         } catch (_: Exception) {
         }
         val params = Bundle().apply {
-            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
+            putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume)
         }
         val result = tts.speak(
             text, TextToSpeech.QUEUE_FLUSH, params,

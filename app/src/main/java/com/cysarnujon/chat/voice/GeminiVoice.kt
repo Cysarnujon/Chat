@@ -44,7 +44,11 @@ class PcmPlayer(
      * Com saída de mídia amplificada o microfone ouvia a
      * voz dela no alto-falante e ela se autorrespondia.
      */
-    private val communication: Boolean = false
+    private val communication: Boolean = false,
+    // v3.23.14: teto de volume do app nesta reprodução.
+    // Na chamada o usuário pediu 0,70; fora dela, 1,0.
+    // O botão do celular continua mandando.
+    private val volume: Float = 1f
 ) {
     private var track: AudioTrack? = null
     @Volatile private var stopped = false
@@ -90,7 +94,7 @@ class PcmPlayer(
             .setBufferSizeInBytes(maxOf(minBuf, sampleRate))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        track?.setVolume(1f)
+        track?.setVolume(volume)
         track?.play()
     }
 
@@ -305,7 +309,7 @@ class GeminiLiveCall(
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
     @Volatile private var webSocket: WebSocket? = null
-    private val player = PcmPlayer(24000, communication = true)
+    private val player = PcmPlayer(24000, communication = true, volume = 0.70f)
     private val running = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
     @Volatile private var setupDone = false

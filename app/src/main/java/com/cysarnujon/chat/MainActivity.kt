@@ -3249,7 +3249,7 @@ fun ChatApp() {
         if (geminiKey.isNullOrBlank() ||
             (callActive && currentProvider().id != "gemini")
         ) {
-            speaker.speak(text) { finishOnce() }
+            speaker.speak(text, if (callActive) 0.70f else 1f) { finishOnce() }
             return
         }
         scope.launch {
@@ -3266,7 +3266,7 @@ fun ChatApp() {
                     }
                 }
                 if (gen != speakGeneration) return@launch
-                val player = PcmPlayer(24000)
+                val player = PcmPlayer(24000, volume = if (callActive) 0.70f else 1f)
                 activePcmPlayer = player
                 withContext(Dispatchers.IO) {
                     player.write(pcm)
@@ -3287,7 +3287,7 @@ fun ChatApp() {
                 )
                 if (callActive) callStatus = message
                 if (gen == speakGeneration) {
-                    speaker.speak(text) { finishOnce() }
+                    speaker.speak(text, if (callActive) 0.70f else 1f) { finishOnce() }
                 }
             }
         }

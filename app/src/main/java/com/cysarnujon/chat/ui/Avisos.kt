@@ -94,6 +94,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.14" to "Volume da chamada mais baixo: teto do app em 0,70 nos dois caminhos.",
         "v3.23.13" to "Separação em módulos, etapa 8: barra lateral e menu em arquivo próprio.",
         "v3.23.12" to "Separação em módulos, etapa 7: seção da TV em arquivo próprio.",
         "v3.23.11" to "Separação em módulos, etapa 6: seção do Notebook em arquivo próprio.",
@@ -226,6 +227,15 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Volume da chamada mais baixo (v3.23.14)",
+        "A voz da chamada estava alta. O teto do " +
+            "volume do aplicativo na chamada baixou " +
+            "para 0,70, na voz ao vivo do Gemini e " +
+            "na chamada comum. O botão do celular " +
+            "continua mandando, e ouvir mensagem " +
+            "fora da chamada não mudou."
+    )
     Aviso(
         "Separação em módulos, etapa 8 (v3.23.13)",
         "Continuou a separação do código em partes " +

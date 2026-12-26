@@ -1,5 +1,8 @@
 package com.cysarnujon.chat.ui
 
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +13,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -19,12 +24,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -87,6 +94,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.8" to "Aba Versões ajustada: cada versão expande e recolhe, com o APK da versão para baixar.",
         "v3.23.7" to "Conversa fluida sem tirar função: balão pronto guardado, redesenho só do que mudou e fundo do tema desenhado uma vez.",
         "v3.23.6" to "Rolagem dos balões arrumada e esta aba de Versões nos Avisos.",
         "v3.23.5" to "Separação em módulos, etapa 3: seções de Configurações em arquivo próprio.",
@@ -146,12 +154,86 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         "v1.2" to "Modelos gratuitos do Gemini, voz ao vivo, busca na internet e pastas.",
         "v1.1" to "Configurações, citação, anexos e atualização dentro do aplicativo."
         )
+        // Cada versão expande e recolhe (v3.23.8): fechada mostra só
+        // o número; aberta mostra o que foi feito e o APK daquela
+        // versão para baixar. A v1.5 nunca teve APK publicado (a
+        // v1.6 incluiu o restante dela), então ela mostra isso.
+        val contexto = LocalContext.current
+        val expandidas = remember { mutableStateMapOf<String, Boolean>() }
         versoes.forEach { (versao, oQueFoiFeito) ->
-            Aviso(versao, oQueFoiFeito)
+            val expandida = expandidas[versao] == true
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { expandidas[versao] = !expandida },
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    versao.removePrefix("v"),
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = FontWeight.SemiBold
+                    ),
+                    modifier = Modifier.weight(1f)
+                )
+                Icon(
+                    if (expandida) Icons.Filled.ExpandLess
+                    else Icons.Filled.ExpandMore,
+                    contentDescription = if (expandida) "Recolher" else "Expandir"
+                )
+            }
+            if (expandida) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    oQueFoiFeito,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(Modifier.height(8.dp))
+                if (versao == "v1.5") {
+                    Text(
+                        "Sem APK publicado desta versão.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    OutlinedButton(onClick = {
+                        contexto.startActivity(
+                            Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse(
+                                    "https://github.com/Cysarnujon/Chat" +
+                                        "/releases/download/$versao" +
+                                        "/chat-$versao.apk"
+                                )
+                            )
+                        )
+                    }) {
+                        Text("Baixar APK")
+                    }
+                }
+            }
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+            )
+            Spacer(Modifier.height(16.dp))
         }
         return
     }
 
+    Aviso(
+        "Versões que expandem, com APK para baixar (v3.23.8)",
+        "Na aba Versões aqui dos Avisos, cada " +
+            "versão agora fica fechada mostrando só o " +
+            "número dela. Tocando, ela expande e " +
+            "mostra o que foi feito naquela versão e " +
+            "o botão para baixar o APK dela; tocando " +
+            "de novo, recolhe. Vale para todas as " +
+            "versões da lista. A única sem APK para " +
+            "baixar é a 1.5, que nunca teve arquivo " +
+            "publicado: a 1.6 incluiu o restante dela. " +
+            "Nada foi removido."
+    )
     Aviso(
         "Conversa fluida, sem tirar função (v3.23.7)",
         "Comparando com as primeiras versões, o " +

@@ -686,7 +686,12 @@ object CallModes {
             "curto o que falhou e tente o próximo passo " +
             "seguro, sem dizer que deu certo. Na chamada, " +
             "respostas curtas e naturais, sem narrar cada " +
-            "passo." +
+            "passo. Desligar a chamada: se ele pedir para " +
+            "desligar/encerrar, ou se despedir com o assunto " +
+            "acabado, despeça-se curto e use a ferramenta " +
+            "encerrar_chamada na hora — ela funciona também " +
+            "com o aplicativo em segundo plano. Não desligue " +
+            "no meio de uma tarefa sem ele pedir." +
             "\nMODOS E COMANDOS (o aplicativo impõe estes estados; " +
             "obedeça junto). PRIORIDADE: 1) o pedido de ação que " +
             "ele fala AGORA vence tudo e é executado; 2) \"para\" " +

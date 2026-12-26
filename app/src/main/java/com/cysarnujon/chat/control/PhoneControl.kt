@@ -2136,6 +2136,7 @@ object PhoneControl {
             "tv_status|tv_tecla|tv_volume|" +
             "tv_ligar_desligar|tv_abrir_aplicativo|" +
             "tv_entrada|tv_texto|tv_sequencia|anotar_aprendizado|" +
+            "encerrar_chamada|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -2924,7 +2925,8 @@ object PhoneControl {
                 "listar_pasta", "ler_nota", "mover_cursor",
                 "atualizar_aplicativo",
                 "notebook_status", "notebook_listar", "tv_status",
-                "notebook_ler", "notebook_tela", "anotar_aprendizado"
+                "notebook_ler", "notebook_tela", "anotar_aprendizado",
+                "encerrar_chamada"
             )
         ) {
             setUnderstanding("Ensinando: esperando você fazer o passo")
@@ -2950,6 +2952,27 @@ object PhoneControl {
                 "ver_tela" -> {
                     if (service() == null) notEnabledResult()
                     else result(true, "Tela lida.", screenSummary())
+                }
+                "encerrar_chamada" -> {
+                    // Ela desligar a própria chamada (v3.16,
+                    // restaurado na v3.18.1): a ferramenta era
+                    // declarada e o callback registrado, mas
+                    // faltava este ramo de execução — caía em
+                    // "Ação desconhecida" e ela não desligava,
+                    // inclusive com o app em segundo plano.
+                    val callback = onEndCallRequested
+                    if (callback == null) {
+                        result(
+                            false,
+                            "Não há chamada ativa para encerrar."
+                        )
+                    } else {
+                        callback.invoke()
+                        result(
+                            true,
+                            "Chamada encerrada a pedido dele."
+                        )
+                    }
                 }
                 "pedir_permissao" -> {
                     val opened = PhoneControlService.openSettings(context)
@@ -3234,6 +3257,7 @@ object PhoneControl {
             "tv_texto" -> "Digitando na TV..."
             "tv_sequencia" -> "Fazendo a sequência na TV..."
             "anotar_aprendizado" -> "Anotando o aprendizado..."
+            "encerrar_chamada" -> "Encerrando a chamada..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."

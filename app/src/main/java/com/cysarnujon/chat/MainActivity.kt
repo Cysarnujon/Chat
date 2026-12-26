@@ -743,6 +743,8 @@ fun ChatApp() {
     }
     var resumeNote by remember { mutableStateOf("") }
     var lastLiveUserSaved by remember { mutableStateOf("") }
+    // Fala dele ainda não salva na conversa (v3.18.1).
+    var liveUserSpeechPending by remember { mutableStateOf(false) }
     var callStartedAt by remember { mutableStateOf(0L) }
     // Sincronização imediata (v3.8): última seleção já
     // entregue à chamada e aviso pendente p/ chamada comum.
@@ -1285,6 +1287,34 @@ fun ChatApp() {
     fun addErrorMessage(text: String) {
         val conv = ensureConversation()
         conv.messages.add(ChatMessage(role = "error", text = text))
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+    }
+
+    // Fala dele na chamada entra na conversa (v3.18.1):
+    // antes ela só era salva no temporizador da fala
+    // assentada, que o fim do turno cancelava — se ela
+    // respondia rápido, a fala dele sumia da conversa.
+    // Agora salva no fim de cada turno (e ao encerrar),
+    // sem duplicar o que já entrou.
+    fun saveCallUserSpeech(raw: String) {
+        val text = raw.trim()
+        if (text.isBlank()) return
+        if (text == lastCallSpeech.trim()) {
+            liveUserSpeechPending = false
+        }
+        if (text == lastLiveUserSaved) return
+        lastLiveUserSaved = text
+        val conv = ensureConversation()
+        if (conv.messages.lastOrNull()?.let {
+                it.role == "user" && it.text == text
+            } == true
+        ) return
+        conv.messages.add(ChatMessage(role = "user", text = text))
+        if (conv.title == "Nova conversa") {
+            conv.title = text.take(42)
+        }
         conv.updatedAt = System.currentTimeMillis()
         messagesVersion++
         persistConversations()
@@ -4607,6 +4637,7 @@ fun ChatApp() {
                     scope.launch {
                         if (!callActive || gen != callGeneration) return@launch
                         lastCallSpeech = text
+                        liveUserSpeechPending = true
                         PhoneControl.noteRequest(text)
                         // Imediato só o comando curto de verdade
                         // (v2.9): "para!", "espere" e a saída curta
@@ -4730,24 +4761,7 @@ fun ChatApp() {
                                 return@launch
                             }
                             handledLiveCommand = text
-                            if (text.isNotBlank() &&
-                                text != lastLiveUserSaved
-                            ) {
-                                lastLiveUserSaved = text
-                                val conv = ensureConversation()
-                                if (conv.messages.lastOrNull()?.let {
-                                        it.role == "user" && it.text == text
-                                    } != true
-                                ) {
-                                    conv.messages.add(
-                                        ChatMessage(role = "user", text = text)
-                                    )
-                                    conv.updatedAt =
-                                        System.currentTimeMillis()
-                                    messagesVersion++
-                                    persistConversations()
-                                }
-                            }
+                            saveCallUserSpeech(text)
                             if (handleModeCommand(
                                     text, live = true
                                 )
@@ -4796,8 +4810,14 @@ fun ChatApp() {
                         }
                     }
                 },
-                onTurnComplete = { _, modelText ->
+                onTurnComplete = { userText, modelText ->
                     scope.launch {
+                        // A fala dele entra na conversa antes
+                        // da resposta dela (v3.18.1).
+                        if (gen == callGeneration) {
+                            saveCallUserSpeech(userText)
+                            lastLiveUserSaved = ""
+                        }
                         handledLiveCommand = ""
                         earlyStartedText = ""
                         earlyStartJob?.cancel()
@@ -4898,6 +4918,11 @@ fun ChatApp() {
     }
 
     fun endCall() {
+        // Última fala dele não se perde ao desligar
+        // (v3.18.1): entra na conversa antes de encerrar.
+        if (callUsesLive && liveUserSpeechPending) {
+            saveCallUserSpeech(lastCallSpeech)
+        }
         // Lista 2: resumo/limpeza do diário no fim da chamada
         // (duplicados/vazios fora, teto aplicado).
         try {
@@ -15592,6 +15617,17 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Ela desliga a chamada e sua fala aparece (v3.18.1)",
+        "Correções: ela volta a encerrar a própria " +
+            "chamada quando você pede para desligar ou " +
+            "se despede com o assunto acabado, inclusive " +
+            "em segundo plano, sem precisar abrir o " +
+            "aplicativo. E o que você fala na chamada " +
+            "volta a aparecer na conversa do Chat, " +
+            "antes da resposta dela. Nada do que já " +
+            "existia foi removido."
+    )
     Aviso(
         "Ela aprende, entende melhor e fala mais alto (v3.18.0)",
         "Ela agora guarda aprendizados das conversas " +

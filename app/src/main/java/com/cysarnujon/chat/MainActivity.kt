@@ -1475,40 +1475,15 @@ fun ChatApp() {
 
     /**
      * Espera a chamada acabar e/ou o cooldown passar e retoma o
-     * organizador uma vez. Um esperador só.
+     * organizador uma vez. Um esperador só. O corpo fica num
+     * lambda guardado porque ele e organizeTopicsNow se chamam
+     * (função local não pode ser usada antes de declarada).
      */
+    var scheduleTopicsRetry by remember {
+        mutableStateOf<((Boolean) -> Unit)?>(null)
+    }
     fun scheduleTopicsOrganizerRetry(manual: Boolean) {
-        if (topicsOrganizerWaiting) return
-        topicsOrganizerWaiting = true
-        scope.launch {
-            try {
-                while (true) {
-                    val now = System.currentTimeMillis()
-                    val state =
-                        Lista4.topicsOrganizerState(context)
-                    when {
-                        callActive ->
-                            kotlinx.coroutines.delay(15_000)
-                        state.nextRetryAt > now ->
-                            kotlinx.coroutines.delay(
-                                (state.nextRetryAt - now)
-                                    .coerceIn(1_000L, 60_000L)
-                            )
-                        else -> break
-                    }
-                }
-                if (Lista4.pendingTopicMessages(context)
-                        .isNotEmpty() &&
-                    (manual || CommandToggles.isOn(
-                        context, "topicos_auto"
-                    ))
-                ) {
-                    organizeTopicsNow(manual)
-                }
-            } finally {
-                topicsOrganizerWaiting = false
-            }
-        }
+        scheduleTopicsRetry?.invoke(manual)
     }
 
     /**
@@ -1717,6 +1692,48 @@ fun ChatApp() {
             "Aviso aqui quando terminar ou se falhar; " +
             "perguntar se já organizou só consulta, sem " +
             "lançar de novo."
+    }
+
+    SideEffect {
+        scheduleTopicsRetry = { manual ->
+            if (!topicsOrganizerWaiting) {
+                topicsOrganizerWaiting = true
+                scope.launch {
+                    try {
+                        while (true) {
+                            val now =
+                                System.currentTimeMillis()
+                            val state = Lista4
+                                .topicsOrganizerState(context)
+                            when {
+                                callActive ->
+                                    kotlinx.coroutines
+                                        .delay(15_000)
+                                state.nextRetryAt > now ->
+                                    kotlinx.coroutines.delay(
+                                        (state.nextRetryAt - now)
+                                            .coerceIn(
+                                                1_000L, 60_000L
+                                            )
+                                    )
+                                else -> break
+                            }
+                        }
+                        if (Lista4
+                                .pendingTopicMessages(context)
+                                .isNotEmpty() &&
+                            (manual || CommandToggles.isOn(
+                                context, "topicos_auto"
+                            ))
+                        ) {
+                            organizeTopicsNow(manual)
+                        }
+                    } finally {
+                        topicsOrganizerWaiting = false
+                    }
+                }
+            }
+        }
     }
 
     LaunchedEffect(Unit) {

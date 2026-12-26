@@ -629,6 +629,13 @@ fun ChatApp() {
     var liveModel by remember { mutableStateOf("gemini-4-live") }
     var liveCall by remember { mutableStateOf<GeminiLiveCall?>(null) }
     var callUsesLive by remember { mutableStateOf(false) }
+    // Quem atende a chamada (v3.23, escolha dele):
+    // "gemini_live" = voz ao vivo do Gemini (padrão, com
+    // chave salva); "chosen_model" = modelo escolhido.
+    var callAttendant by remember { mutableStateOf("gemini_live") }
+    // Erro na voz ao vivo e ele tocou "Usar chamada comum":
+    // não volta sozinho pro ao vivo nesta chamada.
+    var callLiveFellBack by remember { mutableStateOf(false) }
     var saveToFolderMsg by remember { mutableStateOf<ChatMessage?>(null) }
     val wavRecorder = remember { WavRecorder() }
     // Ditado pelo microfone do composer (v2.9): a fala vira só
@@ -1117,7 +1124,7 @@ fun ChatApp() {
     fun selectionSnapshot(): String {
         val agentNow = freshAgent()
         return listOf(
-            providerId, currentModel(), liveModel,
+            providerId, currentModel(), liveModel, callAttendant,
             agentNow?.id.orEmpty(), agentNow?.name.orEmpty(),
             agentNow?.systemPrompt.orEmpty(),
             brainText(), memoryText
@@ -1141,10 +1148,16 @@ fun ChatApp() {
         if (!callActive) return
         val snapshot = selectionSnapshot()
         if (snapshot == lastSyncedSelection) return
-        // Lista 7: trocar provedor/modelo ao vivo troca quem
-        // atende de verdade, reiniciando só o caminho da
-        // chamada e mantendo conversa e modo.
-        if ((callProviderId.isNotBlank() &&
+        // Trocar quem atende (v3.23) ou o modelo de quem
+        // está atendendo reinicia só o caminho da chamada,
+        // mantendo conversa e modo. Trocar o provedor do
+        // texto com a voz ao vivo atendendo não reinicia:
+        // quem atende continua o mesmo.
+        val wantLive = callAttendant == "gemini_live" &&
+            !callLiveFellBack &&
+            !store.getKey("gemini").isNullOrBlank()
+        if (wantLive != callUsesLive ||
+            (!callUsesLive && callProviderId.isNotBlank() &&
                 currentProvider().id != callProviderId) ||
             (callUsesLive && callLiveModel.isNotBlank() &&
                 liveModel != callLiveModel)
@@ -1163,6 +1176,9 @@ fun ChatApp() {
             ". Provedor/modelo da conversa: " +
             currentProvider().name + " / " +
             currentModel().ifBlank { "sem modelo" } +
+            ". Quem atende esta chamada: " +
+            (if (callUsesLive) "voz ao vivo do Gemini"
+            else "modelo escolhido") +
             ". Modelo da voz ao vivo: $liveModel. " +
             (if (agentNow != null) {
                 "Instrução completa do agente atual (relida " +
@@ -1907,6 +1923,7 @@ fun ChatApp() {
         aiAvatarUri = prefs.aiAvatarUri
         messageSpacing = prefs.messageSpacing
         geminiVoice = prefs.geminiVoice
+        callAttendant = prefs.callAttendant
         themeExtras = themeExtrasFromJson(prefs.themeExtrasJson)
         if (prefs.biometricLock) locked = true
         conversations.clear()
@@ -5350,10 +5367,12 @@ fun ChatApp() {
         (context as? MainActivity)?.setCallPipEnabled(true)
         CallForegroundService.start(context, "Conectando a chamada...")
         val geminiKey = store.getKey("gemini")
-        // Lista 7: quem atende é o provedor escolhido. Gemini
-        // Live só quando Gemini é a escolha; outro provedor
-        // atende pelo reconhecedor + modelo dele + ferramentas.
-        if (currentProvider().id == "gemini" &&
+        // Quem atende é escolha dele (v3.23): voz ao vivo
+        // do Gemini (padrão, com chave salva) ou o modelo
+        // escolhido. A tela mostra quem está atendendo;
+        // nada escondido atrás do provedor do texto.
+        callLiveFellBack = false
+        if (callAttendant == "gemini_live" &&
             !geminiKey.isNullOrBlank()
         ) {
             // Voz ao vivo do Gemini (Live API).
@@ -5660,11 +5679,24 @@ fun ChatApp() {
         } else {
             callUsesLive = false
             callStatus = "Ouvindo... pode falar"
+            val semChaveGemini =
+                callAttendant == "gemini_live"
+            if (semChaveGemini) {
+                understandingLine = "Sem chave do Gemini: " +
+                    "quem atende é " + currentProvider().name
+            }
             // Saudação (v3.16): "oi, pode falar" uma vez,
             // para ele saber que ela já está ativa. Só
             // depois começa a ouvir (sem eco virar fala).
             commonSpeaking = true
-            speakReply("Oi, pode falar.") {
+            speakReply(
+                if (semChaveGemini) {
+                    "Oi, pode falar. Sem chave do Gemini, " +
+                        "quem atende é o modelo escolhido."
+                } else {
+                    "Oi, pode falar."
+                }
+            ) {
                 commonSpeaking = false
                 if (currentCallActive) {
                     startListeningInCall(force = true)
@@ -5884,6 +5916,7 @@ fun ChatApp() {
         prefs.put("showAvatars", showAvatars)
         prefs.put("messageSpacing", messageSpacing)
         prefs.put("geminiVoice", geminiVoice)
+        prefs.put("callAttendant", callAttendant)
         prefs.put(
             "commandToggles",
             CommandToggles.exportJson(context)
@@ -5942,6 +5975,9 @@ fun ChatApp() {
             showAvatars = prefs.optBoolean("showAvatars", showAvatars)
             messageSpacing = prefs.optString("messageSpacing", messageSpacing)
             geminiVoice = prefs.optString("geminiVoice", geminiVoice)
+            callAttendant = prefs.optString(
+                "callAttendant", callAttendant
+            ).takeIf { it == "chosen_model" } ?: "gemini_live"
             themeExtras = themeExtrasFromJson(
                 prefs.optString("themeExtrasJson", "")
             )
@@ -5995,6 +6031,7 @@ fun ChatApp() {
                 store.setShowAvatars(showAvatars)
                 store.setMessageSpacing(messageSpacing)
                 store.setGeminiVoice(geminiVoice)
+                store.setCallAttendant(callAttendant)
                 store.setThemeExtrasJson(themeExtrasToJson(themeExtras))
                 for ((id, model) in modelByProvider) store.setModel(id, model)
                 for ((id, model) in customModelByProvider) store.setCustomModel(id, model)
@@ -6284,7 +6321,8 @@ fun ChatApp() {
         customModelByProvider, liveModel,
         instrucoes, tom, personalidade, sobreVoce, regras,
         formato, idioma, activeSkillIds, appSkills,
-        noteSkills, noteAgents, memoryText, callActive
+        noteSkills, noteAgents, memoryText, callActive,
+        callAttendant
     ) {
         if (!callActive) return@LaunchedEffect
         kotlinx.coroutines.delay(700)
@@ -7499,6 +7537,7 @@ fun ChatApp() {
                                     OutlinedButton(onClick = {
                                         liveCall?.stop(); liveCall = null
                                         liveError = null; callUsesLive = false
+                                        callLiveFellBack = true
                                         callStatus = "Ouvindo... pode falar"
                                         startListeningInCall(force = true)
                                     }) { Text("Usar chamada comum") }
@@ -7920,6 +7959,23 @@ fun ChatApp() {
                     onGeminiVoiceChange = { value ->
                         geminiVoice = value
                         scope.launch { store.setGeminiVoice(value) }
+                    },
+                    callAttendant = callAttendant,
+                    onCallAttendantChange = { value ->
+                        callAttendant = value
+                        callLiveFellBack = false
+                        scope.launch {
+                            store.setCallAttendant(value)
+                        }
+                        toast(
+                            if (value == "gemini_live") {
+                                "Quem atende a chamada: voz " +
+                                    "ao vivo do Gemini"
+                            } else {
+                                "Quem atende a chamada: " +
+                                    "modelo escolhido"
+                            }
+                        )
                     },
                     onPreviewVoice = { voice, onFinished ->
                         previewVoice(voice, onFinished)
@@ -9727,6 +9783,7 @@ fun ChatApp() {
                     liveCall?.stop(); liveCall = null
                     liveError = null
                     callUsesLive = false
+                    callLiveFellBack = true
                     callStatus = "Ouvindo... pode falar"
                     startListeningInCall(force = true)
                 },
@@ -12020,6 +12077,8 @@ private fun SidebarContent(
     onMessageSpacingChange: (String) -> Unit = {},
     geminiVoice: String = "Kore",
     onGeminiVoiceChange: (String) -> Unit = {},
+    callAttendant: String = "gemini_live",
+    onCallAttendantChange: (String) -> Unit = {},
     onPreviewVoice: (String, () -> Unit) -> Unit = { _, done -> done() },
     themeExtras: ThemeExtras = ThemeExtras(),
     onThemeExtrasChange: (ThemeExtras) -> Unit = {},
@@ -12568,7 +12627,10 @@ private fun SidebarContent(
                     VoiceSettingsSection(
                         geminiVoice = geminiVoice,
                         onGeminiVoiceChange = onGeminiVoiceChange,
-                        onPreviewVoice = onPreviewVoice
+                        onPreviewVoice = onPreviewVoice,
+                        callAttendant = callAttendant,
+                        onCallAttendantChange =
+                            onCallAttendantChange
                     )
                 }
 
@@ -15620,9 +15682,84 @@ private fun SecuritySection(
 private fun VoiceSettingsSection(
     geminiVoice: String,
     onGeminiVoiceChange: (String) -> Unit,
-    onPreviewVoice: (String, () -> Unit) -> Unit
+    onPreviewVoice: (String, () -> Unit) -> Unit,
+    callAttendant: String = "gemini_live",
+    onCallAttendantChange: (String) -> Unit = {}
 ) {
     var previewing by remember { mutableStateOf<String?>(null) }
+    // Quem atende a chamada (v3.23): escolha dele, visível.
+    Text(
+        "Quem atende a chamada",
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontWeight = FontWeight.SemiBold
+        )
+    )
+    Spacer(Modifier.height(4.dp))
+    listOf(
+        "gemini_live" to
+            ("Voz ao vivo do Gemini" to
+                "Rápida, feita para ligação. Precisa da " +
+                    "chave do Gemini salva; o texto continua " +
+                    "no provedor que você escolheu."),
+        "chosen_model" to
+            ("Modelo escolhido" to
+                "Quem atende é o provedor e o modelo da " +
+                    "tela. Modelo de texto pode demorar " +
+                    "mais para responder na ligação.")
+    ).forEach { (id, labelDesc) ->
+        val selected = id == callAttendant
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onCallAttendantChange(id) }
+                .padding(horizontal = 2.dp, vertical = 9.dp)
+        ) {
+            Icon(
+                Icons.Filled.Phone,
+                contentDescription = null,
+                modifier = Modifier.size(22.dp),
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    labelDesc.first,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontWeight = if (selected) {
+                            FontWeight.Bold
+                        } else {
+                            FontWeight.SemiBold
+                        },
+                        fontSize = 17.sp
+                    )
+                )
+                Text(
+                    labelDesc.second,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme
+                        .colorScheme.onSurfaceVariant
+                )
+            }
+            if (selected) {
+                Icon(
+                    Icons.Filled.Check,
+                    contentDescription = "Escolha atual",
+                    tint = Color(0xFF4ADE80),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outline
+                .copy(alpha = 0.35f)
+        )
+    }
+    Spacer(Modifier.height(12.dp))
     Text(
         "Voz do Gemini para ouvir as mensagens e para a chamada de voz.",
         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -16817,6 +16954,28 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Quem atende a chamada é escolha sua (v3.23.0)",
+        "A voz ao vivo do Gemini voltou a atender a " +
+            "chamada, agora como escolha sua, sem ficar " +
+            "escondida: em Configurações, Voz, Quem " +
+            "atende a chamada, você escolhe entre voz ao " +
+            "vivo do Gemini (rápida, com a chave do " +
+            "Gemini salva) e modelo escolhido (quem " +
+            "atende é o provedor e o modelo da tela). O " +
+            "padrão é a voz ao vivo do Gemini. A tela da " +
+            "chamada mostra quem está atendendo de " +
+            "verdade, mesmo com outro provedor no texto. " +
+            "Sem chave do Gemini salva, quem atende é o " +
+            "modelo escolhido e ela avisa o motivo. " +
+            "Trocar a opção durante a chamada troca quem " +
+            "atende mantendo a conversa e o modo. Nada " +
+            "foi removido: instrução curta, espera você " +
+            "terminar, desligar falando, histórico na " +
+            "chamada, erro no Não consegui, volume no " +
+            "seu botão, organizador pausando na chamada " +
+            "e todos os controles continuam."
+    )
     Aviso(
         "Organizador de tópicos arrumado (v3.22.1)",
         "O organizador de tópicos agora roda um por vez, " +

@@ -94,6 +94,8 @@ class Store(private val context: Context) {
         val MESSAGE_SPACING = stringPreferencesKey("message_spacing")
         // Voz do Gemini escolhida (v2.0): ouvir mensagem + chamada ao vivo.
         val GEMINI_VOICE = stringPreferencesKey("gemini_voice")
+        // Quem atende a chamada (v3.23): "gemini_live" ou "chosen_model".
+        val CALL_ATTENDANT = stringPreferencesKey("call_attendant")
         // Funções extras de tema (v3.13): JSON único.
         val THEME_EXTRAS = stringPreferencesKey("theme_extras_json")
         fun model(providerId: String) = stringPreferencesKey("model_$providerId")
@@ -139,6 +141,7 @@ class Store(private val context: Context) {
         val aiAvatarUri: String = "",
         val messageSpacing: String = "normal",
         val geminiVoice: String = "Kore",
+        val callAttendant: String = "gemini_live",
         val themeExtrasJson: String = ""
     )
 
@@ -185,6 +188,8 @@ class Store(private val context: Context) {
             aiAvatarUri = p[Keys.AI_AVATAR_URI] ?: "",
             messageSpacing = p[Keys.MESSAGE_SPACING] ?: "normal",
             geminiVoice = p[Keys.GEMINI_VOICE]?.takeIf { it.isNotBlank() } ?: "Kore",
+            callAttendant = p[Keys.CALL_ATTENDANT]
+                ?.takeIf { it == "chosen_model" } ?: "gemini_live",
             themeExtrasJson = p[Keys.THEME_EXTRAS] ?: ""
         )
     }
@@ -233,6 +238,8 @@ class Store(private val context: Context) {
     suspend fun setAiAvatarUri(v: String) = context.dataStore.edit { it[Keys.AI_AVATAR_URI] = v }
     suspend fun setMessageSpacing(v: String) = context.dataStore.edit { it[Keys.MESSAGE_SPACING] = v }
     suspend fun setGeminiVoice(v: String) = context.dataStore.edit { it[Keys.GEMINI_VOICE] = v }
+    suspend fun setCallAttendant(v: String) =
+        context.dataStore.edit { it[Keys.CALL_ATTENDANT] = v }
     suspend fun setThemeExtrasJson(v: String) =
         context.dataStore.edit { it[Keys.THEME_EXTRAS] = v }
 

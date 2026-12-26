@@ -141,7 +141,7 @@ class PcmPlayer(
          * v3.23.17: 0,5, metade do 1,0 anterior, a pedido
          * do usuário. Vale também para ouvir mensagem.
          */
-        private const val GAIN = 0.5
+        private const val GAIN = 1.0
 
         /**
          * Ganho na chamada ao vivo (v3.18): a saída de
@@ -154,7 +154,7 @@ class PcmPlayer(
         // v3.23.17: 0,5, metade do 1,0 anterior, a pedido
         // do usuário. O multiplicador da chamada (0,25)
         // continua valendo por cima, e o botão dele manda.
-        private const val COMMUNICATION_GAIN = 0.5
+        private const val COMMUNICATION_GAIN = 1.0
 
         /** Escala PCM 16-bit little-endian linearmente (ganho < 1). */
         fun scalePcm16(pcm: ByteArray, gain: Double): ByteArray {
@@ -337,7 +337,8 @@ class GeminiLiveCall(
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
     @Volatile private var webSocket: WebSocket? = null
-    private val player = PcmPlayer(24000, communication = true, volume = 0.25f)
+    // v3.23.19: multiplicador 1,0, volume só no botão dele.
+    private val player = PcmPlayer(24000, communication = true, volume = 1f)
     private val running = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
     @Volatile private var setupDone = false
@@ -373,8 +374,6 @@ class GeminiLiveCall(
     // reconhecer o eco voltando como "fala do usuário".
     @Volatile private var recentModelSpeech = ""
     @Volatile private var recentModelSpeechAt = 0L
-    private var previousAudioMode = AudioManager.MODE_NORMAL
-    private var speakerForced = false
     @Volatile private var connectionGeneration = 0
     @Volatile private var transientRetries = 0
     @Volatile private var reconnectPending = false
@@ -382,9 +381,6 @@ class GeminiLiveCall(
     @Volatile private var bargeUntilMs = 0L
     @Volatile private var bargeMutedAtMs = 0L
     @Volatile private var userSpeechDuringModelAudio = false
-    // v3.18: roteamos para o alto-falante pela API nova
-    // (setCommunicationDevice); só limpamos se fomos nós.
-    private var communicationDeviceSet = false
     @Volatile private var greeted = false
 
     /**
@@ -394,86 +390,14 @@ class GeminiLiveCall(
      * ao modo anterior ao encerrar.
      */
     private fun setCommunicationAudio(on: Boolean) {
-        try {
-            val am = appContext.getSystemService(
-                AudioManager::class.java
-            ) ?: return
-            if (on) {
-                previousAudioMode = am.mode
-                am.mode = AudioManager.MODE_IN_COMMUNICATION
-                // Lista 7: não forçar volume nem apagar o ajuste
-                // feito nos botões. O modo de comunicação faz os
-                // botões controlarem a chamada e liga o AEC.
-                // Alto-falante só quando não há fone/Bluetooth:
-                // sem isso alguns aparelhos caem no fone de
-                // ouvido e a voz some; com fone conectado, a
-                // rota dele é respeitada.
-                val external = if (Build.VERSION.SDK_INT >=
-                    Build.VERSION_CODES.S
-                ) {
-                    am.availableCommunicationDevices.any {
-                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    am.isWiredHeadsetOn || am.isBluetoothScoOn
-                }
-                speakerForced = !external
-                if (speakerForced) {
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = true
-                    if (Build.VERSION.SDK_INT >=
-                        Build.VERSION_CODES.S
-                    ) {
-                        try {
-                            val speaker = am
-                                .availableCommunicationDevices
-                                .firstOrNull {
-                                    it.type ==
-                                        AudioDeviceInfo
-                                            .TYPE_BUILTIN_SPEAKER
-                                }
-                            if (speaker != null) {
-                                communicationDeviceSet =
-                                    am.setCommunicationDevice(
-                                        speaker
-                                    )
-                            }
-                        } catch (e: Exception) {
-                            onConnectionProblem(
-                                "Não consegui rotear a chamada para o alto-falante: " +
-                                    sanitize(e.message)
-                            )
-                        }
-                    }
-                }
-            } else {
-                if (Build.VERSION.SDK_INT >=
-                    Build.VERSION_CODES.S &&
-                    communicationDeviceSet
-                ) {
-                    try {
-                        am.clearCommunicationDevice()
-                    } catch (_: Exception) {
-                    }
-                    communicationDeviceSet = false
-                }
-                if (speakerForced) {
-                    @Suppress("DEPRECATION")
-                    am.isSpeakerphoneOn = false
-                    speakerForced = false
-                }
-                am.mode = previousAudioMode
-            }
-        } catch (e: Exception) {
-            onConnectionProblem(
-                "Não consegui ajustar o áudio da chamada: " +
-                    sanitize(e.message)
-            )
+        // v3.23.19: sem alto-falante forçado. A rota é o
+        // fone de ouvido do aparelho (fone/Bluetooth
+        // conectado continua respeitado), com modo de
+        // comunicação e cancelador de eco como antes.
+        if (on) {
+            CallAudioRoute.enter(appContext, "live")
+        } else {
+            CallAudioRoute.exit(appContext, "live")
         }
     }
 

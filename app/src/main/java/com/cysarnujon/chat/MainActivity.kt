@@ -342,6 +342,7 @@ import com.cysarnujon.chat.voice.CallForegroundService
 import com.cysarnujon.chat.voice.GeminiLiveCall
 import com.cysarnujon.chat.voice.LiveCamera
 import com.cysarnujon.chat.voice.PcmPlayer
+import com.cysarnujon.chat.voice.CallAudioRoute
 import com.cysarnujon.chat.voice.VoiceRecognizer
 import com.cysarnujon.chat.voice.WavRecorder
 import com.cysarnujon.chat.voice.VoiceSessions
@@ -3249,7 +3250,7 @@ fun ChatApp() {
         if (geminiKey.isNullOrBlank() ||
             (callActive && currentProvider().id != "gemini")
         ) {
-            speaker.speak(text, if (callActive) 0.125f else 1f) { finishOnce() }
+            speaker.speak(text, 1f, inCall = callActive) { finishOnce() }
             return
         }
         scope.launch {
@@ -3266,7 +3267,7 @@ fun ChatApp() {
                     }
                 }
                 if (gen != speakGeneration) return@launch
-                val player = PcmPlayer(24000, volume = if (callActive) 0.25f else 1f)
+                val player = PcmPlayer(24000, communication = callActive, volume = 1f)
                 activePcmPlayer = player
                 withContext(Dispatchers.IO) {
                     player.write(pcm)
@@ -3287,7 +3288,7 @@ fun ChatApp() {
                 )
                 if (callActive) callStatus = message
                 if (gen == speakGeneration) {
-                    speaker.speak(text, if (callActive) 0.125f else 1f) { finishOnce() }
+                    speaker.speak(text, 1f, inCall = callActive) { finishOnce() }
                 }
             }
         }
@@ -5388,6 +5389,9 @@ fun ChatApp() {
         commonControlJob?.cancel(); commonControlJob = null
         speakGeneration++
         val gen = ++callGeneration
+        // v3.23.19: chamada no fone de ouvido do aparelho
+        // (fone/Bluetooth conectado continua respeitado).
+        CallAudioRoute.enter(context, "call")
         callActive = true
         callProviderId = currentProvider().id
         callLiveModel = liveModel
@@ -5836,6 +5840,7 @@ fun ChatApp() {
         handledLiveCommand = ""
         liveCall?.stop()
         liveCall = null
+        CallAudioRoute.exit(context, "call")
         callUsesLive = false
         callListening = false
         callRecognizer.stop()

@@ -94,6 +94,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.19" to "Chamada no fone de ouvido, volume só no botão: multiplicador e ganho em 1,0.",
         "v3.23.18" to "Voz do aparelho na chamada mais baixa: metade do volume anterior.",
         "v3.23.17" to "Ganho da voz pela metade nos dois caminhos, na chamada e ao ouvir mensagem.",
         "v3.23.16" to "Volume da chamada em 0,25 nos dois caminhos.",
@@ -231,6 +232,17 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Chamada no fone de ouvido, volume só no botão (v3.23.19)",
+        "Teste pedido por você: a chamada sai " +
+            "no fone de ouvido do aparelho, igual " +
+            "ligação comum, sem alto-falante " +
+            "forçado. Fone ou Bluetooth conectado " +
+            "continua respeitado. Multiplicador e " +
+            "ganho em 1,0 nos dois caminhos, sem " +
+            "corte nenhum: o volume é só o botão " +
+            "do celular."
+    )
     Aviso(
         "Voz do aparelho na chamada mais baixa (v3.23.18)",
         "Quem fala na chamada comum é a voz " +

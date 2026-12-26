@@ -3,6 +3,9 @@ package com.cysarnujon.chat.voice
 import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -128,6 +131,72 @@ class VoiceRecognizer(
     }
 }
 
+/**
+ * Rota de áudio da chamada (v3.23.19, pedido do usuário):
+ * fone de ouvido do aparelho, igual ligação comum, sem
+ * alto-falante forçado. Fone/Bluetooth conectado continua
+ * respeitado. Modo de comunicação continua, então o
+ * cancelador de eco trabalha e os botões mandam no volume
+ * da chamada. Donos nomeados: a rota só sai quando o
+ * último dono sai (chamada comum e ao vivo dividem).
+ */
+object CallAudioRoute {
+    private val owners = mutableSetOf<String>()
+    private var previousMode = AudioManager.MODE_NORMAL
+
+    @Synchronized
+    fun enter(context: Context, owner: String) {
+        try {
+            val am = context.applicationContext
+                .getSystemService(AudioManager::class.java) ?: return
+            if (owners.isEmpty()) previousMode = am.mode
+            owners.add(owner)
+            am.mode = AudioManager.MODE_IN_COMMUNICATION
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = false
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val devices = am.availableCommunicationDevices
+                val external = devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                        it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                        it.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                }
+                val target = external ?: devices.firstOrNull {
+                    it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+                }
+                if (target != null) {
+                    am.setCommunicationDevice(target)
+                } else {
+                    am.clearCommunicationDevice()
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    fun exit(context: Context, owner: String) {
+        try {
+            owners.remove(owner)
+            if (owners.isNotEmpty()) return
+            val am = context.applicationContext
+                .getSystemService(AudioManager::class.java) ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                try {
+                    am.clearCommunicationDevice()
+                } catch (_: Exception) {
+                }
+            }
+            @Suppress("DEPRECATION")
+            am.isSpeakerphoneOn = false
+            am.mode = previousMode
+        } catch (_: Exception) {
+        }
+    }
+}
+
 /** Síntese de voz (pt-BR) usando o TextToSpeech do Android. */
 class VoiceSpeaker(context: Context) {
     var onError: ((String) -> Unit)? = null
@@ -173,7 +242,12 @@ class VoiceSpeaker(context: Context) {
         done?.invoke()
     }
 
-    fun speak(text: String, volume: Float = 1f, onFinished: () -> Unit) {
+    fun speak(
+        text: String,
+        volume: Float = 1f,
+        inCall: Boolean = false,
+        onFinished: () -> Unit
+    ) {
         // v2.6: uma voz do aparelho por vez; falar de novo para a anterior.
         VoiceSessions.registerSpeaker(this)
         val gen = ++speakGeneration
@@ -188,24 +262,35 @@ class VoiceSpeaker(context: Context) {
                 var tries = 0
                 while (!ready && tries < 20) { Thread.sleep(150); tries++ }
                 if (gen != speakGeneration) return@Thread
-                if (ready) speakNow(clean, gen, volume) else finish("chat-utterance-$gen")
+                if (ready) speakNow(clean, gen, volume, inCall) else finish("chat-utterance-$gen")
             }.start()
             return
         }
-        speakNow(clean, gen, volume)
+        speakNow(clean, gen, volume, inCall)
     }
 
-    private fun speakNow(text: String, gen: Int, volume: Float) {
+    private fun speakNow(
+        text: String,
+        gen: Int,
+        volume: Float,
+        inCall: Boolean
+    ) {
         if (gen != speakGeneration) return
         tts.language = Locale("pt", "BR")
-        // v2.2: voz do aparelho na saída de mídia (o usuário
-        // controla no volume do aparelho). v3.23.14: na chamada
-        // o teto do app é 0,70, pedido do usuário; ouvir
-        // mensagem fora da chamada continua em 1,0.
+        // v3.23.19: na chamada a voz do aparelho sai pela
+        // comunicação (fone de ouvido, volume só no botão,
+        // multiplicador 1,0); ouvir mensagem fora da
+        // chamada continua na mídia, em 1,0.
         try {
             tts.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setUsage(
+                        if (inCall) {
+                            AudioAttributes.USAGE_VOICE_COMMUNICATION
+                        } else {
+                            AudioAttributes.USAGE_MEDIA
+                        }
+                    )
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )

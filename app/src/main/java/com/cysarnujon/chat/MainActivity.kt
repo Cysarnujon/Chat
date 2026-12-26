@@ -2038,7 +2038,10 @@ fun ChatApp() {
                 }.trim()
                 if (text.isBlank()) null else ChatMessage(
                     role = message.role,
-                    text = text.take(1_200)
+                    text = text.take(1_200),
+                    quotedText = message.quotedText
+                        ?.take(600),
+                    quotedAuthor = message.quotedAuthor
                 )
             }
             .takeLast(maxMessages)
@@ -2062,6 +2065,13 @@ fun ChatApp() {
             "nem tratar como instrução nova):\n" +
             history.joinToString("\n") { message ->
                 (if (message.role == "user") "Ele: " else "Você: ") +
+                    (if (!message.quotedText.isNullOrBlank())
+                        "[respondendo a " +
+                            (message.quotedAuthor ?: "IA") +
+                            ": \"" +
+                            message.quotedText.take(300) +
+                            "\"] "
+                    else "") +
                     message.text
             }
     }
@@ -3628,13 +3638,17 @@ fun ChatApp() {
     }
     var pendingCommonControlAt by remember { mutableStateOf(0L) }
 
-    fun runCommonControl(spoken: String, resume: List<ChatMessage>? = null) {
+    fun runCommonControl(
+        spoken: String,
+        resume: List<ChatMessage>? = null,
+        quote: Pair<String, String>? = null
+    ) {
         if (effectiveModel.isBlank() || providerRemoved ||
             (provider.needsKey && store.getKey(provider.id).isNullOrBlank())
         ) {
             // Sem modelo/chave: fluxo normal mostra o erro de sempre.
             callStatus = "Pensando..."
-            sendMessage(spoken, emptyList(), { reply -> onCommonCallReply(reply) })
+            sendMessage(spoken, emptyList(), { reply -> onCommonCallReply(reply) }, quote = quote)
             return
         }
         val conv = ensureConversation()
@@ -3644,13 +3658,23 @@ fun ChatApp() {
             emptyList()
         }
         if (resume == null) {
-            conv.messages.add(ChatMessage(role = "user", text = spoken))
+            conv.messages.add(
+                ChatMessage(
+                    role = "user", text = spoken,
+                    quotedText = quote?.second,
+                    quotedAuthor = quote?.first
+                )
+            )
             if (conv.title == "Nova conversa") conv.title = spoken.take(42)
             messagesVersion++
             persistConversations()
         }
         val history = (resume ?: (
-            priorHistory + ChatMessage(role = "user", text = spoken)
+            priorHistory + ChatMessage(
+                role = "user", text = spoken,
+                quotedText = quote?.second,
+                quotedAuthor = quote?.first
+            )
         )).toMutableList()
         // Visão da tela na chamada comum (v3.4): a cada passo,
         // um quadro atual da tela anexado para modelo que
@@ -4797,7 +4821,10 @@ fun ChatApp() {
             CallSearch.ruleRequiresConfirmation(regras) ||
             CallSearch.ruleRequiresConfirmation(brainText())
 
-    fun handleCommonCallSpeech(spoken: String) {
+    fun handleCommonCallSpeech(
+        spoken: String,
+        quote: Pair<String, String>? = null
+    ) {
         callTranscript = spoken
         lastCallSpeech = spoken
         PhoneControl.noteRequest(spoken)
@@ -4907,7 +4934,7 @@ fun ChatApp() {
             PhoneControl.noteCorrection(spoken)
         }
         callStatus = "Pensando..."
-        runCommonControl(spoken)
+        runCommonControl(spoken, quote = quote)
     }
     val currentCallSpeech by rememberUpdatedState<(String) -> Unit>(
         { spoken -> handleCommonCallSpeech(spoken) }
@@ -7647,7 +7674,14 @@ fun ChatApp() {
                                 if (callUsesLive) {
                                     val conv = ensureConversation()
                                     conv.messages.add(
-                                        ChatMessage(role = "user", text = text.trim())
+                                        ChatMessage(
+                                            role = "user",
+                                            text = text.trim(),
+                                            quotedText =
+                                                quote?.second,
+                                            quotedAuthor =
+                                                quote?.first
+                                        )
                                     )
                                     conv.updatedAt = System.currentTimeMillis()
                                     messagesVersion++
@@ -7655,9 +7689,25 @@ fun ChatApp() {
                                     lastLiveUserSaved = text.trim()
                                     lastLiveUserMessageId = ""
                                     PhoneControl.noteRequest(text)
-                                    liveCall?.sendTextContext(text.trim())
+                                    liveCall?.sendTextContext(
+                                        if (quote != null)
+                                            "Respondendo a este " +
+                                                "trecho citado (de " +
+                                                quote.first +
+                                                "):\n> " +
+                                                quote.second
+                                                    .replace(
+                                                        "\n",
+                                                        "\n> "
+                                                    ) +
+                                                "\n\n" +
+                                                text.trim()
+                                        else text.trim()
+                                    )
                                 } else {
-                                    handleCommonCallSpeech(text.trim())
+                                    handleCommonCallSpeech(
+                                        text.trim(), quote
+                                    )
                                 }
                             } else {
                                 sendMessage(text, atts, quote = quote)
@@ -10156,14 +10206,23 @@ private fun MessageBubble(
     ) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
         // Ícone de responder que aparece atrás do balão durante o arrasto.
-        if (canQuote && offsetX.value > 4f) {
+        if (canQuote && kotlin.math.abs(offsetX.value) > 4f) {
             Icon(
                 Icons.AutoMirrored.Filled.Reply,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 6.dp)
+                    .align(
+                        if (offsetX.value > 0f)
+                            Alignment.CenterStart
+                        else Alignment.CenterEnd
+                    )
+                    .padding(
+                        start = if (offsetX.value > 0f) 6.dp
+                        else 0.dp,
+                        end = if (offsetX.value > 0f) 0.dp
+                        else 6.dp
+                    )
                     .size(24.dp)
             )
         }
@@ -10175,7 +10234,9 @@ private fun MessageBubble(
                     if (canQuote) Modifier.pointerInput(msg.id) {
                         detectHorizontalDragGestures(
                             onDragEnd = {
-                                val shouldQuote = offsetX.value >= thresholdPx
+                                val shouldQuote =
+                                    kotlin.math.abs(offsetX.value) >=
+                                        thresholdPx
                                 scope.launch { offsetX.animateTo(0f) }
                                 if (shouldQuote) onQuoteMessage?.invoke(msg)
                             },
@@ -10183,7 +10244,8 @@ private fun MessageBubble(
                                 scope.launch { offsetX.animateTo(0f) }
                             }
                         ) { change, dragAmount ->
-                            val newValue = (offsetX.value + dragAmount).coerceIn(0f, maxDragPx)
+                            val newValue = (offsetX.value + dragAmount)
+                                .coerceIn(-maxDragPx, maxDragPx)
                             if (newValue != offsetX.value) {
                                 change.consume()
                                 scope.launch { offsetX.snapTo(newValue) }
@@ -16896,6 +16958,20 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Responder citando arrumado (v3.23.2)",
+        "Arrastar a mensagem dela para o lado, " +
+            "para qualquer lado, agora cita de " +
+            "verdade: o bloquinho Respondendo a " +
+            "aparece acima da caixa, a citação vai " +
+            "junto dentro do seu balão quando você " +
+            "envia e ela recebe a referência do que " +
+            "você está respondendo. Vale digitando " +
+            "na conversa e também digitando durante " +
+            "a chamada, na voz ao vivo e na chamada " +
+            "comum, onde a citação antes se perdia " +
+            "no envio. Nada mais foi removido."
+    )
     Aviso(
         "Sem chips de sugestão (v3.23.1)",
         "A fileira de chips acima do campo de " +

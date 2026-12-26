@@ -219,6 +219,7 @@ fun SidebarContent(
     onConversationThemeChange: (String, String) -> Unit = { _, _ -> },
     agents: List<AgentType> = emptyList(),
     onDailySummaryNow: () -> Unit = {},
+    avisosInitialTab: String = "avisos",
     toolNames: List<String> = emptyList()
 ) {
     Column(Modifier.fillMaxHeight()) {
@@ -255,7 +256,6 @@ fun SidebarContent(
                         ) -> onClose()
                         tab == "personalizacao" && personalizacaoTab != "menu" ->
                             onPersonalizacaoTabChange("menu")
-                        tab == "ideias" -> onTabChange("projetos")
                         tab in setOf(
                             "controle", "notebook", "tv"
                         ) -> onTabChange("dispositivos")
@@ -655,10 +655,6 @@ fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("documentos") }
                     SidebarTab(
-                        label = "Iniciativa", icon = Icons.Filled.Bolt,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("iniciativa") }
-                    SidebarTab(
                         label = "Permissões",
                         icon = Icons.Filled.Security,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -673,22 +669,9 @@ fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("dispositivos") }
                     SidebarTab(
-                        label = "Comandos", icon = Icons.Filled.Terminal,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("comandos") }
-                    SidebarTab(
                         label = "Comandos ativos", icon = Icons.Filled.Check,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("comandos_ativos") }
-                    SidebarTab(
-                        label = "Não consegui",
-                        icon = Icons.Filled.HistoryToggleOff,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("nao_consegui") }
-                    SidebarTab(
-                        label = "Prompts prontos", icon = Icons.Filled.Bolt,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("prompts") }
                     SidebarTab(
                         label = "Respostas", icon = Icons.Filled.Thermostat,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -709,10 +692,6 @@ fun SidebarContent(
                         label = "Segurança", icon = Icons.Filled.Fingerprint,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("seguranca") }
-                    SidebarTab(
-                        label = "Projetos futuros", icon = Icons.Filled.Lightbulb,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("projetos") }
                     SidebarTab(
                         label = "Atualização", icon = Icons.Filled.SystemUpdate,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -745,12 +724,6 @@ fun SidebarContent(
 
                 "documentos" -> {
                     DocumentosSection()
-                }
-
-                "iniciativa" -> {
-                    IniciativaSection(
-                        onDailySummaryNow = onDailySummaryNow
-                    )
                 }
 
                 "permissoes" -> {
@@ -812,31 +785,8 @@ fun SidebarContent(
                     )
                 }
 
-                "comandos" -> {
-                    CommandsSection()
-                }
-
                 "comandos_ativos" -> {
                     ActiveCommandsSection()
-                }
-
-                "nao_consegui" -> {
-                    FailureLogSection()
-                }
-
-                "projetos" -> {
-                    SidebarTab(
-                        label = "Ideias", icon = Icons.Filled.Lightbulb,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("ideias") }
-                }
-
-                "ideias" -> {
-                    FutureIdeasSection()
-                }
-
-                "prompts" -> {
-                    PromptsSection(quickPrompts, onPromptsChange)
                 }
 
                 "uso" -> {
@@ -873,7 +823,7 @@ fun SidebarContent(
                 }
 
                 "avisos" -> {
-                    AvisosSection(store = store, keyVersion = keyVersion)
+                    AvisosSection(store = store, keyVersion = keyVersion, initialTab = avisosInitialTab)
                 }
 
                 "busca" -> {

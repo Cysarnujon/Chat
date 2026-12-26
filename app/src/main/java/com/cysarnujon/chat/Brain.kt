@@ -75,7 +75,7 @@ import org.json.JSONObject
 val BRAIN_TABS = listOf(
     "Memória", "Instruções", "Habilidades", "Tom", "Personalidade",
     "Sobre você", "Regras", "Formato", "Idioma", "Aprendizados",
-    "Agentes"
+    "Agentes", "Iniciativa", "Prompts prontos"
 )
 
 /**
@@ -579,6 +579,8 @@ fun BrainSection(
     folderLinked: Boolean,
     onRefreshSkills: () -> Unit,
     onAgentsChanged: () -> Unit = {},
+    iniciativaSection: @Composable () -> Unit = {},
+    promptsSection: @Composable () -> Unit = {},
     initialTab: String = "Memória"
 ) {
     var tab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -710,6 +712,11 @@ fun BrainSection(
             )
             "Aprendizados" -> AprendizadosTab()
             "Agentes" -> AgentesTab(onAgentsChanged)
+            // v3.23.21: Iniciativa e Prompts prontos entraram nesta
+            // mesma barra do Cérebro (pedido do usuário), saindo da
+            // tela principal de Configurações.
+            "Iniciativa" -> iniciativaSection()
+            "Prompts prontos" -> promptsSection()
             else -> BrainOptionsTab(
                 description = "Idioma das respostas. Toque numa opção ou escreva outro.",
                 options = IDIOMA_OPTIONS,

@@ -730,6 +730,11 @@ fun ChatApp() {
     var autoThemeTick by remember { mutableStateOf(0) }
 
     var sidebarTab by remember { mutableStateOf("configuracoes") }
+    // v3.23.21: aba inicial do Cérebro e de Avisos, para ela abrir
+    // direto em Iniciativa/Prompts prontos e em Não consegui/
+    // Projetos futuros/Comandos, que mudaram de lugar.
+    var brainInitialTab by remember { mutableStateOf("Memória") }
+    var avisosInitialTab by remember { mutableStateOf("avisos") }
     var settingsOpen by remember { mutableStateOf(false) }
     var personalizacaoTab by remember { mutableStateOf("menu") }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -4639,7 +4644,8 @@ fun ChatApp() {
      * do que aconteceu (sucesso ou o motivo curto).
      */
     fun sendFailureListToTrevor(): String {
-        sidebarTab = "nao_consegui"
+        avisosInitialTab = "nao_consegui"
+        sidebarTab = "avisos"
         settingsOpen = true
         callScreenVisible = false
         if (!toggleOn("email_trevor")) {
@@ -6593,7 +6599,26 @@ fun ChatApp() {
             },
             folderLinked = saveFolderEnabled && saveFolderUri.isNotBlank(),
             onRefreshSkills = { refreshNoteSkills() },
-            onAgentsChanged = { refreshUserAgents() }
+            onAgentsChanged = { refreshUserAgents() },
+            iniciativaSection = {
+                IniciativaSection(
+                    onDailySummaryNow = {
+                        postAssistantNote(dailySummaryText())
+                    }
+                )
+            },
+            promptsSection = {
+                PromptsSection(
+                    quickPrompts,
+                    onPromptsChange = { list ->
+                        quickPrompts = list
+                        scope.launch {
+                            store.setPrompts(promptsToJson(list))
+                        }
+                    }
+                )
+            },
+            initialTab = brainInitialTab
         )
     }
 
@@ -6626,8 +6651,6 @@ fun ChatApp() {
                     sidebarTab == "personalizacao" &&
                         personalizacaoTab != "menu" ->
                         personalizacaoTab = "menu"
-                    sidebarTab == "ideias" ->
-                        sidebarTab = "projetos"
                     sidebarTab in setOf(
                         "controle", "notebook", "tv"
                     ) -> sidebarTab = "dispositivos"
@@ -6841,32 +6864,52 @@ fun ChatApp() {
                 "pasta" -> openSettings(
                     "pasta", "Salvar conversas numa pasta"
                 )
-                "cerebro" -> openSettings("cerebro", "o Cérebro")
+                "cerebro" -> {
+                    brainInitialTab = "Memória"
+                    openSettings("cerebro", "o Cérebro")
+                }
                 "voz" -> openSettings("voz", "a Voz")
                 "controle" -> openSettings(
                     "controle", "o Controlar o celular"
                 )
-                "comandos" -> openSettings("comandos", "os Comandos")
+                "comandos" -> {
+                    avisosInitialTab = "comandos"
+                    openSettings("avisos", "os Comandos, dentro de Avisos")
+                }
                 "comandos_ativos" -> openSettings(
                     "comandos_ativos", "os Comandos ativos"
                 )
-                "nao_consegui" -> openSettings(
-                    "nao_consegui", "o Não consegui"
-                )
+                "nao_consegui" -> {
+                    avisosInitialTab = "nao_consegui"
+                    openSettings(
+                        "avisos", "o Não consegui, dentro de Avisos"
+                    )
+                }
                 // v3.1: ela toca em "Mandar pro Trevor" de
                 // verdade — abre a página e o e-mail preenchido
                 // para ele confirmar o envio.
                 "mandar_lista_trevor", "mandar_pro_trevor" ->
                     sendFailureListToTrevor()
                 "copiar_lista_nao_consegui", "copiar_lista" -> {
-                    sidebarTab = "nao_consegui"
+                    avisosInitialTab = "nao_consegui"
+                    sidebarTab = "avisos"
                     settingsOpen = true
                     callScreenVisible = false
                     copyFailureList()
                 }
-                "prompts" -> openSettings(
-                    "prompts", "os Prompts prontos"
-                )
+                "prompts" -> {
+                    brainInitialTab = "Prompts prontos"
+                    openSettings(
+                        "cerebro",
+                        "os Prompts prontos, dentro do Cérebro"
+                    )
+                }
+                "iniciativa" -> {
+                    brainInitialTab = "Iniciativa"
+                    openSettings(
+                        "cerebro", "a Iniciativa, dentro do Cérebro"
+                    )
+                }
                 "respostas" ->
                     openSettings("respostas", "as Respostas")
                 "busca" -> openSettings(
@@ -6878,13 +6921,19 @@ fun ChatApp() {
                 )
                 "seguranca" ->
                     openSettings("seguranca", "a Segurança")
-                "projetos" -> openSettings(
-                    "projetos", "os Projetos futuros"
-                )
-                "ideias" -> openSettings("ideias", "as Ideias")
+                "projetos", "ideias" -> {
+                    avisosInitialTab = "projetos"
+                    openSettings(
+                        "avisos",
+                        "os Projetos futuros, dentro de Avisos"
+                    )
+                }
                 "atualizacao" ->
                     openSettings("atualizacao", "a Atualização")
-                "avisos" -> openSettings("avisos", "os Avisos")
+                "avisos" -> {
+                    avisosInitialTab = "avisos"
+                    openSettings("avisos", "os Avisos")
+                }
                 "dispositivos" -> openSettings(
                     "dispositivos", "os Dispositivos"
                 )
@@ -8026,6 +8075,7 @@ fun ChatApp() {
                     backupExport = { buildBackupJson() },
                     onRestoreBackup = { json -> restoreBackup(json) },
                     brainSection = brainSection,
+                    avisosInitialTab = avisosInitialTab,
                     agents = allAgents(),
                     onDailySummaryNow = {
                         postAssistantNote(dailySummaryText())

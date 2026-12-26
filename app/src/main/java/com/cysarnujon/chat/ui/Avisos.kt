@@ -3,6 +3,8 @@ package com.cysarnujon.chat.ui
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -57,7 +59,7 @@ import kotlinx.coroutines.withContext
  * Gemini", que saiu da lista de Configurações e veio para cá.
  */
 @Composable
-fun AvisosSection(store: Store, keyVersion: Int) {
+fun AvisosSection(store: Store, keyVersion: Int, initialTab: String = "avisos") {
     @Composable
     fun Aviso(titulo: String, texto: String) {
         Text(
@@ -78,8 +80,14 @@ fun AvisosSection(store: Store, keyVersion: Int) {
 
     // Aba de versões (lista 8, v3.23.6): cada versão e o que foi feito
     // nela, montada dos avisos desta página e do histórico do repositório.
-    var abaAvisos by remember { mutableStateOf("avisos") }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    var abaAvisos by remember(initialTab) { mutableStateOf(initialTab) }
+    // v3.23.21: Não consegui, Projetos futuros e Comandos entraram
+    // aqui dentro de Avisos (pedido do usuário), saindo da tela
+    // principal de Configurações. Avisos e Versões ficam iguais.
+    Row(
+        modifier = Modifier.horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         FilterChip(
             selected = abaAvisos == "avisos",
             onClick = { abaAvisos = "avisos" },
@@ -90,10 +98,31 @@ fun AvisosSection(store: Store, keyVersion: Int) {
             onClick = { abaAvisos = "versoes" },
             label = { Text("Versões") }
         )
+        FilterChip(
+            selected = abaAvisos == "nao_consegui",
+            onClick = { abaAvisos = "nao_consegui" },
+            label = { Text("Não consegui") }
+        )
+        FilterChip(
+            selected = abaAvisos == "projetos",
+            onClick = { abaAvisos = "projetos" },
+            label = { Text("Projetos futuros") }
+        )
+        FilterChip(
+            selected = abaAvisos == "comandos",
+            onClick = { abaAvisos = "comandos" },
+            label = { Text("Comandos") }
+        )
     }
     Spacer(Modifier.height(16.dp))
+    when (abaAvisos) {
+        "nao_consegui" -> { FailureLogSection(); return }
+        "projetos" -> { FutureIdeasSection(); return }
+        "comandos" -> { CommandsSection(); return }
+    }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.21" to "Configurações mais curta: Iniciativa e Prompts prontos dentro do Cérebro; Não consegui, Projetos futuros e Comandos dentro de Avisos.",
         "v3.23.20" to "Ganho da chamada em 1,5 na voz ao vivo; voz do aparelho já estava no máximo do Android (1,0). Ouvir mensagem também em 1,5.",
         "v3.23.19" to "Chamada no fone de ouvido, volume só no botão: multiplicador e ganho em 1,0.",
         "v3.23.18" to "Voz do aparelho na chamada mais baixa: metade do volume anterior.",
@@ -233,6 +262,19 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Configurações mais curta (v3.23.21)",
+        "Do jeito que você pediu: Iniciativa e " +
+            "Prompts prontos entraram na barra do " +
+            "Cérebro, junto de Memória, Instruções, " +
+            "Habilidades e Tom. Não consegui, " +
+            "Projetos futuros e Comandos entraram " +
+            "aqui dentro de Avisos, nas abas aí em " +
+            "cima. A tela principal de " +
+            "Configurações caiu de 22 para 17 " +
+            "seções. Nada foi removido: cada uma " +
+            "continua inteira, só mudou de lugar."
+    )
     Aviso(
         "Ganho da chamada em 1,5 (v3.23.20)",
         "Teste pedido por você: no fone de " +
@@ -575,7 +617,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
             "combinada e tarefa parada, trabalha em " +
             "segundo plano avisando quando termina e " +
             "entrega o resumo do dia na hora escolhida " +
-            "(Configurações, Iniciativa). Tela Equipe " +
+            "(Configurações, Cérebro, Iniciativa). Tela Equipe " +
             "nova: conversa com cada agente e grupo com " +
             "todos, com as passagens da equipe. Ela " +
             "propõe guardar a sequência que acertou como " +
@@ -1124,7 +1166,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     )
     Aviso(
         "Projetos futuros",
-        "Em Configurações → Projetos futuros → Ideias ficam guardadas as " +
+        "Em Configurações → Avisos → Projetos futuros ficam guardadas as " +
             "ideias para os três pontinhos das mensagens (compartilhar, " +
             "traduzir, resumir, explicar, continuar escrevendo, fixar " +
             "mensagem, salvar como prompt e adicionar à memória), para " +
@@ -1382,7 +1424,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     )
     Aviso(
         "Não consegui: registro de falhas (v3.0)",
-        "Em Configurações → Não consegui fica registrado, só " +
+        "Em Configurações → Avisos → Não consegui fica registrado, só " +
             "neste aparelho, o que você pediu na chamada e ela " +
             "não conseguiu fazer: o pedido, a data e hora e o " +
             "motivo curto (item não encontrado, sem permissão, " +

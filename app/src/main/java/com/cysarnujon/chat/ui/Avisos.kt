@@ -94,6 +94,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.9" to "Separação em módulos, etapa 4: seções restantes de Configurações em arquivo próprio.",
         "v3.23.8" to "Aba Versões ajustada: cada versão expande e recolhe, com o APK da versão para baixar.",
         "v3.23.7" to "Conversa fluida sem tirar função: balão pronto guardado, redesenho só do que mudou e fundo do tema desenhado uma vez.",
         "v3.23.6" to "Rolagem dos balões arrumada e esta aba de Versões nos Avisos.",
@@ -221,6 +222,18 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Separação em módulos, etapa 4 (v3.23.9)",
+        "Continuou a separação do código em partes " +
+            "menores. Nesta etapa as seções de " +
+            "Configurações Busca semântica, Prompts " +
+            "prontos, Uso, Respostas, Backup e " +
+            "restauração, Segurança, Voz e Ideias " +
+            "futuras saíram do arquivo principal " +
+            "para um arquivo próprio. Nada muda no " +
+            "uso: mesmas telas, mesmos botões. Se " +
+            "algo parecer diferente, avise."
+    )
     Aviso(
         "Versões que expandem, com APK para baixar (v3.23.8)",
         "Na aba Versões aqui dos Avisos, cada " +

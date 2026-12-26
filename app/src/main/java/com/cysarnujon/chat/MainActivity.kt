@@ -7208,12 +7208,15 @@ fun ChatApp() {
 
                     // Mensagens (com papel de parede atrás, se escolhido)
                     val conv = activeConversation()
-                    @Suppress("UNUSED_EXPRESSION") messagesVersion
-                    // Cópia da lista a cada recomposição: com a mesma
-                    // referência mutável o Compose pulava a MessageList e a
-                    // marcação do marca-texto só aparecia ao sair e voltar
-                    // da conversa (bug relatado pelo usuário na v1.9).
-                    val messages = conv?.messages?.toList().orEmpty()
+                    // Cópia memorizada da lista (lista 8, v3.23.6): antes
+                    // era cópia nova a cada recomposição e os balões
+                    // redesenhavam à toa. A chave inclui messagesVersion,
+                    // que sobe em toda troca dentro da lista (marca-texto
+                    // e reação inclusive, o bug da v1.9), o tamanho
+                    // (mensagem nova/removida) e a conversa aberta.
+                    val messages = remember(
+                        conv?.id, messagesVersion, conv?.messages?.size
+                    ) { conv?.messages?.toList().orEmpty() }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         WallpaperBackground(wallpaperColor, wallpaperUri)
                     if (!loaded) {
@@ -10211,13 +10214,21 @@ private fun MessageBubble(
         else emptyList()
     }
 
-    var containerPos by remember(msg.id) { mutableStateOf(IntOffset.Zero) }
+    // Posição do balão guardada FORA do estado do Compose (lista 8,
+    // v3.23.6): antes era mutableState e cada quadro da rolagem escrevia
+    // nela, redesenhando todos os balões visíveis sem parar. A posição só
+    // serve para ancorar o menu flutuante de seleção de texto; o menu lê
+    // o valor guardado quando abre (a abertura já redesenha pelo estado
+    // do próprio menu), então seleção e marca-texto funcionam igual.
+    val containerPos = remember(msg.id) {
+        object { var value = IntOffset.Zero }
+    }
     Column(
         Modifier
             .fillMaxWidth()
             .onGloballyPositioned { coords ->
                 val pos = coords.positionInRoot()
-                containerPos = IntOffset(pos.x.toInt(), pos.y.toInt())
+                containerPos.value = IntOffset(pos.x.toInt(), pos.y.toInt())
             }
     ) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
@@ -10690,9 +10701,9 @@ private fun MessageBubble(
                 val approxHalfWidth = with(density) { 150.dp.roundToPx() }
                 val above = with(density) { 58.dp.roundToPx() }
                 IntOffset(
-                    x = (rect.center.x.toInt() - containerPos.x - approxHalfWidth)
+                    x = (rect.center.x.toInt() - containerPos.value.x - approxHalfWidth)
                         .coerceAtLeast(0),
-                    y = rect.top.toInt() - containerPos.y - above
+                    y = rect.top.toInt() - containerPos.value.y - above
                 )
             } else {
                 IntOffset(0, with(density) { (-54).dp.roundToPx() })
@@ -10942,16 +10953,57 @@ private fun VoiceMessagePlayer(
 }
 
 /** Avatar redondo ao lado da mensagem (foto escolhida ou ícone padrão). */
+/**
+ * Cache pequeno de imagens dos balões (lista 8, v3.23.6): avatar e anexo
+ * eram decodificados em tamanho cheio na thread principal toda vez que o
+ * balão reentrava na tela durante a rolagem. Agora decodifica reduzido
+ * uma vez e guarda; rolar de volta reaproveita.
+ */
+private val bubbleBitmapCache =
+    object : LinkedHashMap<String, android.graphics.Bitmap>(16, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<String, android.graphics.Bitmap>?
+        ): Boolean = size > 24
+    }
+
+private fun cachedBubbleBitmap(
+    key: String,
+    decode: () -> android.graphics.Bitmap?
+): android.graphics.Bitmap? {
+    synchronized(bubbleBitmapCache) { bubbleBitmapCache[key]?.let { return it } }
+    val bitmap = decode() ?: return null
+    synchronized(bubbleBitmapCache) { bubbleBitmapCache[key] = bitmap }
+    return bitmap
+}
+
+/** Maior potência de 2 que mantém a imagem >= [target] no maior lado. */
+private fun bitmapSampleSize(width: Int, height: Int, target: Int): Int {
+    var sample = 1
+    while (maxOf(width, height) / (sample * 2) >= target) sample *= 2
+    return sample
+}
+
 @Composable
 fun MessageAvatar(uriString: String, isUser: Boolean) {
     val context = LocalContext.current
     val bitmap = remember(uriString) {
-        if (uriString.isBlank()) null else try {
-            context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
-                android.graphics.BitmapFactory.decodeStream(it)
+        if (uriString.isBlank()) null else cachedBubbleBitmap("avatar:$uriString") {
+            try {
+                val bounds = android.graphics.BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+                }
+                val options = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = bitmapSampleSize(bounds.outWidth, bounds.outHeight, 128)
+                }
+                context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, options)
+                }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) {
-            null
         }
     }
     Box(
@@ -13724,13 +13776,22 @@ private fun readAttachment(context: android.content.Context, uri: Uri): Attachme
 }
 
 private fun decodeDataUrl(dataUrl: String): android.graphics.Bitmap? {
-    return try {
-        val b64 = dataUrl.substringAfter("base64,", "")
-        if (b64.isBlank()) return null
-        val bytes = Base64.decode(b64, Base64.DEFAULT)
-        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    } catch (_: Exception) {
-        null
+    return cachedBubbleBitmap("anexo:${dataUrl.length}:${dataUrl.hashCode()}") {
+        try {
+            val b64 = dataUrl.substringAfter("base64,", "")
+            if (b64.isBlank()) return@cachedBubbleBitmap null
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val bounds = android.graphics.BitmapFactory.Options().apply {
+                inJustDecodeBounds = true
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val options = android.graphics.BitmapFactory.Options().apply {
+                inSampleSize = bitmapSampleSize(bounds.outWidth, bounds.outHeight, 1024)
+            }
+            android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        } catch (_: Exception) {
+            null
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 package com.cysarnujon.chat.ui
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -66,6 +68,105 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+
+    // Aba de versões (lista 8, v3.23.6): cada versão e o que foi feito
+    // nela, montada dos avisos desta página e do histórico do repositório.
+    var abaAvisos by remember { mutableStateOf("avisos") }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = abaAvisos == "avisos",
+            onClick = { abaAvisos = "avisos" },
+            label = { Text("Avisos") }
+        )
+        FilterChip(
+            selected = abaAvisos == "versoes",
+            onClick = { abaAvisos = "versoes" },
+            label = { Text("Versões") }
+        )
+    }
+    Spacer(Modifier.height(16.dp))
+    if (abaAvisos == "versoes") {
+        val versoes = listOf(
+        "v3.23.6" to "Rolagem dos balões arrumada e esta aba de Versões nos Avisos.",
+        "v3.23.5" to "Separação em módulos, etapa 3: seções de Configurações em arquivo próprio.",
+        "v3.23.4" to "Separação em módulos, etapa 2: temas e aparência em arquivo próprio.",
+        "v3.23.3" to "Separação em módulos, etapa 1: tela de Avisos em arquivo próprio.",
+        "v3.23.2" to "Responder citando arrumado, arrastando para qualquer lado e digitando na chamada.",
+        "v3.23.1" to "Sem chips de sugestão acima do campo de mensagem.",
+        "v3.23.0" to "Quem atende a chamada é escolha sua: voz ao vivo do Gemini ou modelo escolhido.",
+        "v3.22.1" to "Organizador de tópicos arrumado: um por vez, com estado, pausa na chamada e erro visível.",
+        "v3.22.0" to "Chamada simplificada: um caminho só, instrução curta, só o modelo interpreta, volume no botão.",
+        "v3.21.0" to "Avatar de cada agente, grupos de agentes, Equipe/Grupos/Tópicos na barra lateral e agente para cada função.",
+        "v3.20.1" to "Tarefa em segundo plano sem duplicar na fila.",
+        "v3.20.0" to "Iniciativa, trabalho em segundo plano, resumo do dia, Equipe, Tópicos, projetos e mais.",
+        "v3.19.0" to "Equipe de agentes e criar agente falando.",
+        "v3.18.1" to "Ela desliga a chamada em segundo plano e sua fala aparece na conversa.",
+        "v3.18.0" to "Diário de aprendizados, entender e associar melhor na chamada, busca no YouTube da TV e volume.",
+        "v3.17.0" to "Controle de TV em tela cheia, aba Dispositivos e direcional flutuante fluido.",
+        "v3.16.5" to "Controle de TV igual ao teclado, no protocolo e no visual.",
+        "v3.16.4" to "Ela controla a TV na chamada e controle remoto na página TV.",
+        "v3.16.3" to "TV do jeito do teclado: pareamento refeito.",
+        "v3.16.2" to "TV Philips: duas rotas de pareamento, Google e Philips.",
+        "v3.16.1" to "Pareamento da TV corrigido.",
+        "v3.16" to "TV, direcional flutuante, confirmação antes de pesquisar e voz em volume normal.",
+        "v3.15" to "Sem se autorresponder na chamada, sem números na tela e cursor do tema.",
+        "v3.14" to "Correções e uso compartilhado: efeito ao tocar, passos com origem e atualização até o fim.",
+        "v3.13" to "Mais 10 temas e funções dos temas para todos eles.",
+        "v3.12" to "Mais 10 temas novos.",
+        "v3.11" to "12 temas novos.",
+        "v3.10" to "Celular e notebook na mesma tela do que ela está fazendo.",
+        "v3.9" to "Tela do que ela está fazendo ao tocar na bolinha.",
+        "v3.8" to "Cursor sempre ativo, sincronização na chamada e conexão com o notebook.",
+        "v3.7" to "Chamada sem barra, só a bolinha do ícone.",
+        "v3.6" to "Uma coisa só: conversa e chamada juntas.",
+        "v3.5" to "Ela não se pausa mais com o próprio toque.",
+        "v3.4" to "Igual ao Skydive: enxerga a tela, cursor, ensina e pausa.",
+        "v3.3" to "Balõezinhos numerados e sequência em silêncio.",
+        "v3.2" to "Entender e associar comandos na chamada.",
+        "v3.1" to "Alarme de verdade, pausar vídeo e lista do Não consegui.",
+        "v3.0" to "Comandos ativos com chavinha, registro Não consegui e autorrolagem sem ler.",
+        "v2.9" to "Voltar sem sair do aplicativo, aba Comandos e correção do \"entendido, parei\".",
+        "v2.8" to "Só a bolinha sem janela quadrada, modos sem bloqueio, \"Ei, Chat\" e e-mail para o Trevor.",
+        "v2.7" to "Novo ícone, bolinha flutuante, navegação completa, autorrolagem e atalhos prontos.",
+        "v2.6" to "Correção das vozes duplicadas na chamada e gaveta de aplicativos.",
+        "v2.5" to "Controlar o celular por voz na chamada.",
+        "v2.4" to "Links da pesquisa na tela da chamada, com player do YouTube no tamanho certo.",
+        "v2.3" to "Sem llama.cpp, balões compactos e chamada em janelinha.",
+        "v2.2" to "Voz da chamada mais alta e provedores gratuitos sem cartão.",
+        "v2.1" to "Chamada de voz ao vivo corrigida, sem ficar presa em Conectando.",
+        "v2.0" to "Balão do tamanho do texto, marca-texto na hora, Voz, Projetos futuros e mensagem de voz.",
+        "v1.9" to "Três pontinhos, Cérebro, Avisos num lugar só e personalização.",
+        "v1.8" to "Configurações sem bloco e 22 novidades.",
+        "v1.7" to "Player do YouTube corrigido, fontes só se pedir, atualização com diagnóstico e agentes por notas.",
+        "v1.6" to "Player do YouTube embutido, cartão de prévia de links e copiar link.",
+        "v1.5" to "Marca-texto colorido, conversas salvas em pasta/Obsidian e provedores compactos com pesquisa.",
+        "v1.4" to "Provedores gratuitos atualizados e novo layout da caixa de digitar.",
+        "v1.3" to "Busca na internet para todos os modelos e seletor de modelo corrigido.",
+        "v1.2" to "Modelos gratuitos do Gemini, voz ao vivo, busca na internet e pastas.",
+        "v1.1" to "Configurações, citação, anexos e atualização dentro do aplicativo."
+        )
+        versoes.forEach { (versao, oQueFoiFeito) ->
+            Aviso(versao, oQueFoiFeito)
+        }
+        return
+    }
+
+    Aviso(
+        "Rolagem dos balões e aba de Versões (v3.23.6)",
+        "A rolagem da conversa ficou leve: os balões " +
+            "não ficam mais avisando onde estão a cada " +
+            "quadro nem redesenhando todos de uma vez, " +
+            "a lista de mensagens não é refeita à toa e " +
+            "avatar e foto anexada são guardados " +
+            "reduzidos em vez de decodificados de novo " +
+            "ao rolar de volta. A seleção de texto e o " +
+            "marca-texto com cor continuam iguais: " +
+            "segurar, selecionar, Marcar e escolher a " +
+            "cor. E aqui nos Avisos entrou a aba " +
+            "Versões, com cada versão do aplicativo e " +
+            "o que foi feito nela, da v1.1 até esta. " +
+            "Nada foi removido."
+    )
     Aviso(
         "Separação em módulos, etapa 3 (v3.23.5)",
         "Continuou a separação do código em partes " +

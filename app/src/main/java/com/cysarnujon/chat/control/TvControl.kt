@@ -64,7 +64,10 @@ import javax.net.ssl.X509TrustManager
  *    tudo TLS com certificado próprio guardado no
  *    arquivo PKCS12 interno do aplicativo, do mesmo
  *    jeito do teclado dele que já conecta nesta TV
- *    (v3.16.3). Mensagens protobuf
+ *    (v3.16.3; protocolo conferido de novo contra o
+ *    repositório teclado: pareamento, certificado,
+ *    handshake, timeouts e status iguais aos dele).
+ *    Mensagens protobuf
  *    escritas à mão (varint + campos), sem biblioteca nova.
  * 2. JointSpace da Philips (HTTP 1925) como reserva para
  *    modelos que aceitam sem pareamento.
@@ -456,6 +459,20 @@ object TvControl {
                 }
             } catch (_: Exception) {
                 try { file.delete() } catch (_: Exception) {}
+                // Identidade trocou: o pareamento Google
+                // antigo era com o certificado anterior e
+                // não vale mais (igual ao teclado: trocar
+                // o certificado exige parear de novo).
+                if (route(context) == "google") {
+                    prefs(context).edit()
+                        .putBoolean("paired", false)
+                        .putString("route", "").apply()
+                    recordDiag(
+                        context,
+                        "google identidade ilegível: " +
+                            "pareamento antigo limpo"
+                    )
+                }
             }
         }
         val (certDer, keyPkcs8) = generateIdentity()
@@ -746,7 +763,7 @@ object TvControl {
             shift += 7
             if (shift > 28) return null
         }
-        if (length <= 0 || length > 1_000_000) return null
+        if (length < 0 || length > 1_000_000) return null
         val buffer = ByteArray(length.toInt())
         var read = 0
         while (read < buffer.size) {
@@ -813,7 +830,9 @@ object TvControl {
         val kind: String = "google",
         internal val jsDeviceId: String = "",
         internal val jsAuthKey: String = "",
-        internal val jsTimestamp: Long = 0L
+        internal val jsTimestamp: Long = 0L,
+        internal val createdAtMs: Long =
+            System.currentTimeMillis()
     )
 
     @Volatile
@@ -836,8 +855,32 @@ object TvControl {
         }
         cancelPairing()
         saveAddress(context, host)
-        val google = startGooglePairing(context, host)
+        val (google, googleProgressed) =
+            startGooglePairing(context, host)
         if (google.optBoolean("ok", false)) return google
+        // Se o Google já avançou (TLS + ack do pedido), a
+        // TV pode estar abrindo a tela do código: cair na
+        // hora para o JointSpace trocaria a tela e
+        // mascararia a causa, como apontado na revisão.
+        // Nesse caso devolve o erro do Google, com o
+        // diagnóstico separado por rota. O JointSpace
+        // continua como alternativa quando o Google nem
+        // responde (porta recusada/sem resposta/TLS).
+        if (googleProgressed) {
+            recordDiag(
+                context,
+                "pareamento: google avancou e falhou; " +
+                    "sem fallback imediato p/ philips"
+            )
+            return err(
+                "A TV respondeu pelo Google TV, mas o " +
+                    "pareamento não fechou. Confira se " +
+                    "apareceu código nela, espere a tela " +
+                    "voltar ao normal e toque em Parear " +
+                    "de novo. Se continuar, toque em " +
+                    "Copiar diagnóstico e me mande."
+            )
+        }
         val philips = startJointSpacePairing(context, host)
         if (philips.optBoolean("ok", false)) return philips
         val message =
@@ -868,10 +911,12 @@ object TvControl {
      * juntas e com nome de serviço errado, e a TV
      * fechava sem mostrar código.
      */
+    /** Devolve (resultado, avancouAteAckDoPedido). */
     private fun startGooglePairing(
         context: Context, host: String
-    ): JSONObject {
+    ): Pair<JSONObject, Boolean> {
         var socket: SSLSocket? = null
+        var progressed = false
         return try {
             val trustManager = CapturingTrustManager()
             socket = connectTls(
@@ -931,6 +976,7 @@ object TvControl {
                 )
             )
             expect(11)
+            progressed = true
             send(
                 bytesField(
                     20,
@@ -963,7 +1009,7 @@ object TvControl {
                     "Esperando código (Google TV): a TV deve " +
                         "estar mostrando um código de 6 " +
                         "caracteres. Digite ele aqui."
-                )
+                ) to true
         } catch (e: Exception) {
             try {
                 socket?.close()
@@ -981,7 +1027,7 @@ object TvControl {
                 context,
                 "google $kind: ${e.message?.take(120)}"
             )
-            err("Google TV: $kind.")
+            err("Google TV: $kind.") to progressed
         }
     }
 
@@ -1030,8 +1076,15 @@ object TvControl {
                 null
             }
         }
+        // Algumas TVs devolvem auth_key/timestamp sem
+        // error_id exatamente "SUCCESS"; o que importa
+        // para o grant é ter os dois.
+        val hasAuth = json != null &&
+            json.optString("auth_key").isNotBlank() &&
+            json.optLong("timestamp") != 0L
         if (resp == null || json == null ||
-            json.optString("error_id") != "SUCCESS"
+            (json.optString("error_id") != "SUCCESS" &&
+                !hasAuth)
         ) {
             recordDiag(
                 context,
@@ -1083,6 +1136,17 @@ object TvControl {
                 "Nenhum pareamento em andamento. Toque em " +
                     "Parear primeiro, com a TV ligada."
             )
+        if (session.kind == "google" &&
+            System.currentTimeMillis() -
+            session.createdAtMs > 180_000
+        ) {
+            cancelPairing()
+            return err(
+                "O código venceu (passou de 3 minutos). " +
+                    "Toque em Parear e digite o código " +
+                    "novo que a TV mostrar."
+            )
+        }
         return if (session.kind == "philips") {
             finishJointSpacePairing(context, session, rawCode)
         } else {
@@ -1254,18 +1318,28 @@ object TvControl {
             output.flush()
             var ok = false
             var statusSeen = 0L
-            val deadline = System.currentTimeMillis() + 12000
+            // Igual ao teclado: soTimeout de 15 s, status
+            // 0 ou 200 aceitos, mensagem fora de ordem é
+            // ignorada até o ack do secret (campo 41).
+            val deadline = System.currentTimeMillis() + 15000
             while (System.currentTimeMillis() < deadline) {
                 val reply = readMessage(input) ?: break
                 val fields = parseFields(reply)
                 val status = (fields[2]?.firstOrNull() as? Long)
                     ?: 200L
                 statusSeen = status
-                if (fields.containsKey(41) && status == 200L) {
+                recordDiag(
+                    context,
+                    "google secret: campos=" +
+                        fields.keys.sorted()
+                            .joinToString(",") +
+                        " status=$status"
+                )
+                if (status != 200L && status != 0L) break
+                if (fields.containsKey(41)) {
                     ok = true
                     break
                 }
-                if (status != 200L) break
             }
             try {
                 socket.close()
@@ -1340,6 +1414,23 @@ object TvControl {
     var tvMuted: Boolean? = null
         private set
     private val remoteLock = Any()
+    @Volatile
+    var activeFeatures: Int = 0
+        private set
+    @Volatile
+    var textFieldValue: String = ""
+        private set
+    // Counters do IME, como no teclado: os vivos vêm do
+    // remote_ime_key_inject; os do batch_edit recebido
+    // são reserva.
+    @Volatile
+    private var imeCounterFromKeyInject: Int? = null
+    @Volatile
+    private var fieldCounterFromKeyInject: Int? = null
+    @Volatile
+    private var imeCounterFromBatchEdit = 0
+    @Volatile
+    private var fieldCounterFromBatchEdit = 0
 
     private fun closeRemote() {
         synchronized(remoteLock) {
@@ -1380,6 +1471,23 @@ object TvControl {
             } catch (_: Exception) {
             }
             remoteSocket = null
+            if (route(context) == "google" &&
+                !identityFile(context).exists()
+            ) {
+                // Sem o arquivo de identidade, gerar um
+                // certificado novo aqui só faria a TV
+                // recusar: parear de novo é o caminho.
+                recordDiag(
+                    context,
+                    "google 6466: identidade ausente, " +
+                        "parear de novo"
+                )
+                return null
+            }
+            imeCounterFromKeyInject = null
+            fieldCounterFromKeyInject = null
+            imeCounterFromBatchEdit = 0
+            fieldCounterFromBatchEdit = 0
             val socket = try {
                 connectTls(context, host, REMOTE_PORT)
             } catch (_: Exception) {
@@ -1438,7 +1546,18 @@ object TvControl {
                                             5,
                                             "com.cysarnujon.chat"
                                         ) +
-                                        stringField(6, "3.16.3")
+                                        stringField(
+                                            6,
+                                            appVersionName(context)
+                                        )
+                                this.activeFeatures =
+                                    activeFeatures
+                                recordDiag(
+                                    context,
+                                    "google 6466: configure " +
+                                        "tv=$tvFeatures " +
+                                        "ativas=$activeFeatures"
+                                )
                                 sendRemote(
                                     socket,
                                     bytesField(
@@ -1457,6 +1576,10 @@ object TvControl {
                             // remote_set_active da TV ->
                             // responde o nosso.
                             fields.containsKey(2) -> {
+                                recordDiag(
+                                    context,
+                                    "google 6466: set_active"
+                                )
                                 sendRemote(
                                     socket,
                                     bytesField(
@@ -1485,13 +1608,66 @@ object TvControl {
                             fields.containsKey(20) -> {
                                 val appInfo = innerOf(20)[1]
                                     ?.firstOrNull() as? ByteArray
-                                val pkg = appInfo?.let {
-                                    parseFields(it)[12]
-                                        ?.firstOrNull()
-                                        as? ByteArray
-                                }?.toString(Charsets.UTF_8)
+                                val appFields = appInfo?.let {
+                                    parseFields(it)
+                                }
+                                imeCounterFromKeyInject =
+                                    (appFields?.get(1)
+                                        ?.firstOrNull() as? Long)
+                                        ?.toInt()
+                                val pkg = appFields?.get(12)
+                                    ?.firstOrNull()
+                                    ?.let { it as? ByteArray }
+                                    ?.toString(Charsets.UTF_8)
                                 if (!pkg.isNullOrBlank()) {
                                     currentApp = pkg
+                                }
+                                val textField = innerOf(20)[2]
+                                    ?.firstOrNull() as? ByteArray
+                                val textFields = textField?.let {
+                                    parseFields(it)
+                                }
+                                fieldCounterFromKeyInject =
+                                    (textFields?.get(1)
+                                        ?.firstOrNull() as? Long)
+                                        ?.toInt()
+                                (textFields?.get(2)
+                                    ?.firstOrNull()
+                                    as? ByteArray)
+                                    ?.toString(Charsets.UTF_8)
+                                    ?.let { textFieldValue = it }
+                            }
+                            // remote_ime_batch_edit recebido:
+                            // counters de reserva e valor do
+                            // campo, como no teclado.
+                            fields.containsKey(21) -> {
+                                val inner = innerOf(21)
+                                imeCounterFromBatchEdit =
+                                    (inner[1]?.firstOrNull()
+                                        as? Long)?.toInt() ?: 0
+                                fieldCounterFromBatchEdit =
+                                    (inner[2]?.firstOrNull()
+                                        as? Long)?.toInt() ?: 0
+                                val edit = inner[3]
+                                    ?.lastOrNull() as? ByteArray
+                                val imeObject = edit?.let {
+                                    parseFields(it)[2]
+                                        ?.firstOrNull()
+                                        as? ByteArray
+                                }
+                                imeObject?.let {
+                                    (parseFields(it)[3]
+                                        ?.firstOrNull()
+                                        as? ByteArray)
+                                        ?.toString(
+                                            Charsets.UTF_8
+                                        )
+                                        ?.takeIf { v ->
+                                            v.isNotEmpty()
+                                        }
+                                        ?.let { v ->
+                                            textFieldValue = v
+                                        }
                                 }
                             }
                             // remote_start: ligada/desligada;
@@ -1501,8 +1677,15 @@ object TvControl {
                             fields.containsKey(40) -> {
                                 val started = innerOf(40)[1]
                                     ?.firstOrNull() as? Long
-                                if (started != null) {
+                                if (started != null &&
+                                    tvIsOn != (started != 0L)
+                                ) {
                                     tvIsOn = started != 0L
+                                    recordDiag(
+                                        context,
+                                        "google 6466: start " +
+                                            "ligada=$tvIsOn"
+                                    )
                                 }
                                 if (!startedOnce) {
                                     startedOnce = true
@@ -1614,10 +1797,69 @@ object TvControl {
         val socket = ensureRemote(context, host) ?: return false
         return try {
             // remote_app_link_launch_request (campo 90).
+            // Package id sem esquema vira market://launch,
+            // como no teclado/referência; deep link vai
+            // como está.
+            val target = if (link.contains("://")) {
+                link
+            } else {
+                "market://launch?id=$link"
+            }
             sendRemote(
                 socket,
-                bytesField(90, stringField(1, link))
+                bytesField(90, stringField(1, target))
             )
+            true
+        } catch (_: Exception) {
+            closeRemote()
+            false
+        }
+    }
+
+    private fun appVersionName(context: Context): String =
+        try {
+            context.applicationContext.packageManager
+                .getPackageInfo(
+                    context.applicationContext.packageName, 0
+                ).versionName ?: "1.0.0"
+        } catch (_: Exception) {
+            "1.0.0"
+        }
+
+    /**
+     * Envia texto ao campo focado na TV via
+     * remote_ime_batch_edit, igual ao sendText do
+     * teclado (counters mais recentes, preferindo os do
+     * remote_ime_key_inject). A semântica de substituir
+     * ou anexar varia por TV/aplicativo. Bloqueante;
+     * false sem sessão pareada ou texto vazio. Ainda sem
+     * ferramenta tv_* nem botão na página TV: fica
+     * pronto para a interface usar.
+     */
+    fun sendText(context: Context, text: String): Boolean {
+        if (text.isEmpty()) return false
+        val host = host(context)
+        if (host.isBlank() || route(context) != "google") {
+            return false
+        }
+        val socket = ensureRemote(context, host) ?: return false
+        val imeCounter =
+            imeCounterFromKeyInject ?: imeCounterFromBatchEdit
+        val fieldCounter = fieldCounterFromKeyInject
+            ?: fieldCounterFromBatchEdit
+        // edit_info{insert=1, text_field_status{
+        // start=end=len(texto)-1, value=texto}}, como na
+        // referência/teclado.
+        val imeObject = intField(
+            1, (text.length - 1).toLong()
+        ) + intField(2, (text.length - 1).toLong()) +
+            stringField(3, text)
+        val editInfo = intField(1, 1) + bytesField(2, imeObject)
+        val batchEdit = intField(1, imeCounter.toLong()) +
+            intField(2, fieldCounter.toLong()) +
+            bytesField(3, editInfo)
+        return try {
+            sendRemote(socket, bytesField(21, batchEdit))
             true
         } catch (_: Exception) {
             closeRemote()
@@ -1689,10 +1931,14 @@ object TvControl {
                     )
                 }
                 if (body != null) {
+                    val bytes = body.toByteArray(Charsets.UTF_8)
                     conn.doOutput = true
-                    conn.outputStream.use {
-                        it.write(body.toByteArray(Charsets.UTF_8))
-                    }
+                    // Comprimento fixo: sem ele o
+                    // HttpURLConnection pode mandar chunked,
+                    // que servidor embutido de TV às vezes
+                    // não aceita bem.
+                    conn.setFixedLengthStreamingMode(bytes.size)
+                    conn.outputStream.use { it.write(bytes) }
                 }
                 val code = conn.responseCode
                 val stream = if (code in 200..299) {
@@ -1780,7 +2026,12 @@ object TvControl {
             "https://$host:1926$path", method,
             body?.toString(), user, pass
         )
-        if (secure != null && secure.code != 404) return secure
+        if (secure != null && secure.code != 404 &&
+            !(user.isBlank() &&
+                (secure.code == 401 || secure.code == 403))
+        ) {
+            return secure
+        }
         val plain = jsRaw(
             "http://$host:1925$path", method,
             body?.toString(), "", ""
@@ -2285,7 +2536,24 @@ object TvControl {
             // Rota Google só se pareada por ela; Philips
             // tenta também sem pareamento (1925 aberto).
             if (name == "google" && route != "google") continue
-            if (send() == repeat) {
+            val sent = send()
+            if (sent in 1 until repeat) {
+                // Enviou parte: tentar a outra rota
+                // duplicaria teclas na TV. Para aqui e
+                // conta o que aconteceu.
+                recordDiag(
+                    context,
+                    "tecla $key: parcial $sent/$repeat " +
+                        "via $name, sem duplicar"
+                )
+                return err(
+                    "Mandei $sent de $repeat " +
+                        "${key.replace("_", " ")} e a TV " +
+                        "parou de responder no meio. " +
+                        "Confira a conexão e tente de novo."
+                )
+            }
+            if (sent == repeat) {
                 if (key == "ligar_desligar") Thread.sleep(600)
                 return ok(
                     "Mandei ${key.replace("_", " ")} para a TV" +

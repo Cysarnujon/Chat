@@ -68,6 +68,7 @@ import com.cysarnujon.chat.voice.CallModes
 import com.cysarnujon.chat.voice.WakeWordService
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import com.cysarnujon.chat.normalizeForSearch
 
 // Etapa 3 da separação em módulos (v3.23.5): as seções de Configurações
 // Comandos, Comandos ativos, Não consegui, Pasta de salvamento e

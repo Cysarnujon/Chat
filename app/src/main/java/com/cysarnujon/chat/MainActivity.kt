@@ -13481,7 +13481,7 @@ private fun SubTab(
 
 
 /** Minúsculas e sem acentos, para pesquisar sem se preocupar com isso. */
-private fun normalizeForSearch(text: String): String =
+fun normalizeForSearch(text: String): String =
     java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD)
         .replace(Regex("\\p{Mn}+"), "")
 

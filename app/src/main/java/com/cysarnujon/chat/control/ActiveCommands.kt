@@ -179,7 +179,8 @@ object CommandToggles {
             "tv", "TV",
             "Ela controla sua TV Philips/Google TV na " +
                 "rede local (ligar, volume, setinhas, " +
-                "aplicativos)",
+                "aplicativos, digitar na busca e " +
+                "sequências prontas)",
             "Capacidades"
         ),
         Toggle(
@@ -261,7 +262,7 @@ object CommandToggles {
         "notebook_teclas", "notebook_tela" -> "notebook"
         "tv_status", "tv_tecla", "tv_volume",
         "tv_ligar_desligar", "tv_abrir_aplicativo",
-        "tv_entrada" -> "tv"
+        "tv_entrada", "tv_texto", "tv_sequencia" -> "tv"
         "navegar_app" -> "navegar_app"
         "atalho" -> "atalhos"
         "criar_lembrete", "anotar_ideia" -> "lembretes_ideias"

@@ -19,7 +19,10 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.math.BigInteger
 import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -84,7 +87,7 @@ object TvControl {
     val toolNames = setOf(
         "tv_status", "tv_tecla", "tv_volume",
         "tv_ligar_desligar", "tv_abrir_aplicativo",
-        "tv_entrada"
+        "tv_entrada", "tv_texto", "tv_sequencia"
     )
 
     fun instruction(context: Context?): String {
@@ -95,7 +98,14 @@ object TvControl {
             "do Google dele na rede local com as " +
             "ferramentas tv_*: ligar/desligar, volume, " +
             "setinhas/OK/voltar/home, abrir aplicativos " +
-            "como YouTube e trocar entrada. " +
+            "como YouTube, trocar entrada, digitar texto " +
+            "na busca da TV (tv_texto, nunca senha, " +
+            "código ou PIN) e fazer sequência pronta " +
+            "numa chamada só (tv_sequencia, passos " +
+            "separados por ponto e vírgula). Cada " +
+            "comando confere o estado da TV antes e " +
+            "depois quando a rota informa; só afirme o " +
+            "estado que a ferramenta devolver. " +
             if (paired) {
                 "A TV está pareada pela rota " +
                     routeLabel(context) +
@@ -369,6 +379,32 @@ object TvControl {
                             }
                             val ip = info.host?.hostAddress
                                 ?: return
+                            // Alguns anúncios mDNS trazem o
+                            // MAC nos atributos TXT; se vier
+                            // e for a TV já conhecida, guarda
+                            // para Wake-on-LAN (item 7). Sem
+                            // MAC no anúncio, nada muda.
+                            try {
+                                val mac = info.attributes
+                                    ?.values
+                                    ?.map {
+                                        String(
+                                            it, Charsets.UTF_8
+                                        )
+                                    }
+                                    ?.firstOrNull {
+                                        MAC_REGEX.matches(
+                                            it.trim()
+                                        )
+                                    }
+                                if (mac != null &&
+                                    (host(context).isBlank() ||
+                                        host(context) == ip)
+                                ) {
+                                    saveMac(context, mac)
+                                }
+                            } catch (_: Exception) {
+                            }
                             synchronized(found) {
                                 found[ip] = FoundTv(
                                     info.serviceName
@@ -707,7 +743,8 @@ object TvControl {
     private fun connectTls(
         context: Context, host: String, port: Int,
         trustManager: CapturingTrustManager =
-            CapturingTrustManager()
+            CapturingTrustManager(),
+        connectTimeoutMs: Int = 10000
     ): SSLSocket {
         val socket = sslContext(context, trustManager)
             .socketFactory.createSocket() as SSLSocket
@@ -715,7 +752,9 @@ object TvControl {
         // (como no teclado) a assinatura RSA-PSS do
         // TLS 1.3 funciona; o problema antigo era a
         // chave do AndroidKeyStore.
-        socket.connect(InetSocketAddress(host, port), 10000)
+        socket.connect(
+            InetSocketAddress(host, port), connectTimeoutMs
+        )
         socket.soTimeout = 15000
         socket.startHandshake()
         return socket
@@ -1235,6 +1274,7 @@ object TvControl {
                     .putBoolean("paired", true)
                     .putString("route", "philips")
                     .apply()
+                learnMac(context, session.host)
                 return JSONObject().put("ok", true)
                     .put("rota", "philips")
                     .put(
@@ -1361,6 +1401,7 @@ object TvControl {
                 .putBoolean("paired", true)
                 .putString("route", "google")
                 .apply()
+            learnMac(context, session.host)
             JSONObject().put("ok", true)
                 .put("rota", "google")
                 .put(
@@ -1432,6 +1473,16 @@ object TvControl {
     @Volatile
     private var fieldCounterFromBatchEdit = 0
 
+    /** Estado vivo da rota Google; limpo sem sessão. */
+    private fun clearLiveState() {
+        tvIsOn = null
+        currentApp = ""
+        tvVolumeLevel = null
+        tvVolumeMax = null
+        tvMuted = null
+        textFieldValue = ""
+    }
+
     private fun closeRemote() {
         synchronized(remoteLock) {
             try {
@@ -1441,6 +1492,7 @@ object TvControl {
             remoteSocket = null
             remoteHost = ""
             remoteReady = false
+            clearLiveState()
         }
     }
 
@@ -1488,8 +1540,18 @@ object TvControl {
             fieldCounterFromKeyInject = null
             imeCounterFromBatchEdit = 0
             fieldCounterFromBatchEdit = 0
+            // Sessão nova: estado antigo não vale como
+            // confirmação; a TV reenvia energia/app/volume
+            // ao conectar (remote_start, ime, volume).
+            clearLiveState()
             val socket = try {
-                connectTls(context, host, REMOTE_PORT)
+                // Rede local: conectar é rápido ou a TV
+                // está dormindo; 4 s basta e a reconexão
+                // automática (item 7) não trava o comando.
+                connectTls(
+                    context, host, REMOTE_PORT,
+                    connectTimeoutMs = 4000
+                )
             } catch (_: Exception) {
                 return null
             }
@@ -1726,6 +1788,7 @@ object TvControl {
                             remoteSocket = null
                             remoteHost = ""
                             remoteReady = false
+                            clearLiveState()
                         }
                     }
                 }
@@ -1758,6 +1821,7 @@ object TvControl {
                 }
                 return null
             }
+            learnMac(context, host)
             return socket
         }
     }
@@ -1832,16 +1896,22 @@ object TvControl {
      * teclado (counters mais recentes, preferindo os do
      * remote_ime_key_inject). A semântica de substituir
      * ou anexar varia por TV/aplicativo. Bloqueante;
-     * false sem sessão pareada ou texto vazio. Ainda sem
-     * ferramenta tv_* nem botão na página TV: fica
-     * pronto para a interface usar.
+     * false sem sessão pareada ou texto vazio. Usado
+     * pela ferramenta tv_texto (item 8) e pronto para
+     * a interface usar.
      */
     fun sendText(context: Context, text: String): Boolean {
-        if (text.isEmpty()) return false
-        val host = host(context)
-        if (host.isBlank() || route(context) != "google") {
-            return false
-        }
+        if (route(context) != "google") return false
+        return sendTextTo(context, host(context), text)
+    }
+
+    private fun sendTextTo(
+        context: Context, host: String, text: String
+    ): Boolean {
+        if (text.isEmpty() || host.isBlank()) return false
+        // Sem identidade pareada, conectar geraria
+        // certificado novo que a TV recusa; não tenta.
+        if (!identityFile(context).exists()) return false
         val socket = ensureRemote(context, host) ?: return false
         val imeCounter =
             imeCounterFromKeyInject ?: imeCounterFromBatchEdit
@@ -1907,7 +1977,8 @@ object TvControl {
      */
     private fun jsRaw(
         urlText: String, method: String, body: String?,
-        user: String, pass: String
+        user: String, pass: String,
+        fast: Boolean = false
     ): JsResp? {
         fun once(authHeader: String?): JsResp? {
             return try {
@@ -1919,8 +1990,10 @@ object TvControl {
                     conn.hostnameVerifier =
                         javax.net.ssl.HostnameVerifier { _, _ -> true }
                 }
-                conn.connectTimeout = 5000
-                conn.readTimeout = 6000
+                // Leitura de estado (fast) não pode
+                // travar o comando se a TV dormiu.
+                conn.connectTimeout = if (fast) 1200 else 5000
+                conn.readTimeout = if (fast) 1800 else 6000
                 conn.requestMethod = method
                 conn.setRequestProperty(
                     "Content-Type", "application/json"
@@ -2018,13 +2091,14 @@ object TvControl {
      */
     private fun jsCall(
         context: Context, host: String, method: String,
-        path: String, body: JSONObject? = null
+        path: String, body: JSONObject? = null,
+        fast: Boolean = false
     ): JsResp? {
         val user = jsUser(context)
         val pass = jsPass(context)
         val secure = jsRaw(
             "https://$host:1926$path", method,
-            body?.toString(), user, pass
+            body?.toString(), user, pass, fast
         )
         if (secure != null && secure.code != 404 &&
             !(user.isBlank() &&
@@ -2034,7 +2108,7 @@ object TvControl {
         }
         val plain = jsRaw(
             "http://$host:1925$path", method,
-            body?.toString(), "", ""
+            body?.toString(), "", "", fast
         )
         recordDiag(
             context,
@@ -2047,13 +2121,26 @@ object TvControl {
     }
 
     private fun jointSpaceSystem(
-        context: Context, host: String
+        context: Context, host: String,
+        fast: Boolean = false
     ): JSONObject? {
         for (path in listOf("/6/system", "/system")) {
-            val resp = jsCall(context, host, "GET", path)
+            val resp = jsCall(
+                context, host, "GET", path, fast = fast
+            )
             if (resp != null && resp.code in 200..299) {
                 try {
-                    return JSONObject(resp.text)
+                    val system = JSONObject(resp.text)
+                    // Alguns modelos informam o MAC no
+                    // system; guarda p/ Wake-on-LAN.
+                    extractMac(system)?.let { mac ->
+                        if (host(context).isBlank() ||
+                            host(context) == host
+                        ) {
+                            saveMac(context, mac)
+                        }
+                    }
+                    return system
                 } catch (_: Exception) {
                 }
             }
@@ -2072,9 +2159,12 @@ object TvControl {
     }
 
     private fun jointSpacePower(
-        context: Context, host: String
+        context: Context, host: String,
+        fast: Boolean = false
     ): String? {
-        val resp = jsCall(context, host, "GET", "/6/powerstate")
+        val resp = jsCall(
+            context, host, "GET", "/6/powerstate", fast = fast
+        )
         if (resp == null || resp.code !in 200..299) return null
         return try {
             JSONObject(resp.text).optString("powerstate")
@@ -2097,9 +2187,13 @@ object TvControl {
     }
 
     private fun jointSpaceVolume(
-        context: Context, host: String
+        context: Context, host: String,
+        fast: Boolean = false
     ): JSONObject? {
-        val resp = jsCall(context, host, "GET", "/6/audio/volume")
+        val resp = jsCall(
+            context, host, "GET", "/6/audio/volume",
+            fast = fast
+        )
         if (resp == null || resp.code !in 200..299) return null
         return try {
             JSONObject(resp.text)
@@ -2175,6 +2269,650 @@ object TvControl {
         return resp != null && resp.code in 200..299
     }
 
+    /**
+     * Aplicativo/atividade atual pelo JointSpace
+     * (GET /6/activities/current). O formato varia por
+     * modelo; lê defensivamente e devolve "" se a TV
+     * não informar (nunca inventa).
+     */
+    private fun jointSpaceCurrentApp(
+        context: Context, host: String
+    ): String {
+        val resp = jsCall(
+            context, host, "GET", "/6/activities/current",
+            fast = true
+        )
+        if (resp == null || resp.code !in 200..299) return ""
+        return try {
+            val json = JSONObject(resp.text)
+            val component = json.optJSONObject("component")
+            listOf(
+                component?.optString("packageName").orEmpty(),
+                json.optString("packageName"),
+                component?.optString("className").orEmpty(),
+                json.optString("label"),
+                json.optString("name")
+            ).firstOrNull { it.isNotBlank() } ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Entrada atual pelo JointSpace
+     * (GET /6/sources/current, ex.: {"id":"hdmi1"}).
+     * "" se o modelo não informar.
+     */
+    private fun jointSpaceCurrentSource(
+        context: Context, host: String
+    ): String {
+        val resp = jsCall(
+            context, host, "GET", "/6/sources/current",
+            fast = true
+        )
+        if (resp == null || resp.code !in 200..299) return ""
+        return try {
+            val json = JSONObject(resp.text)
+            json.optString("id").ifBlank {
+                json.optString("name")
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /** Define o volume pelo JointSpace (escala da TV). */
+    private fun jointSpaceSetVolume(
+        context: Context, host: String, level: Int
+    ): Boolean {
+        val resp = jsCall(
+            context, host, "POST", "/6/audio/volume",
+            JSONObject()
+                .put("muted", false)
+                .put("current", level)
+        )
+        return resp != null && resp.code in 200..299
+    }
+
+    /**
+     * Texto direto pelo JointSpace (item 8). Nem todo
+     * modelo expõe entrada de texto: tenta os caminhos
+     * conhecidos e só afirma sucesso com 2xx da TV.
+     * null = sem resposta (conexão), senão a resposta.
+     */
+    private fun jointSpaceText(
+        context: Context, host: String, text: String
+    ): JsResp? {
+        var last: JsResp? = null
+        for (path in listOf("/6/input/text", "/6/input/keyboard")) {
+            val resp = jsCall(
+                context, host, "POST", path,
+                JSONObject().put("text", text)
+            )
+            if (resp != null && resp.code in 200..299) {
+                return resp
+            }
+            last = resp ?: last
+            // Sem resposta é conexão, não caminho errado:
+            // não insiste no segundo caminho.
+            if (resp == null) break
+        }
+        return last
+    }
+
+    // ---------- estado, reconexão e Wake-on-LAN ----------
+    // Itens 5-7 da lista: saber/confirmar o estado em
+    // volta de cada comando, esperar a TV entre passos
+    // e reconectar/acordar sozinha sem parear de novo.
+    // O que cada rota realmente informa:
+    // - Google: remote_start (ligada/desligada),
+    //   remote_ime_key_inject (app atual e campo de
+    //   texto) e remote_set_volume_level (volume/mudo),
+    //   já parseados pelo leitor da sessão 6466. Não
+    //   informa a entrada HDMI.
+    // - Philips: GET /6/powerstate, /6/audio/volume,
+    //   /6/activities/current e /6/sources/current.
+    // Dado que a rota não der é omitido, nunca inventado.
+
+    private val MAC_REGEX = Regex(
+        "(?i)^([0-9a-f]{2}[:-]){5}[0-9a-f]{2}$"
+    )
+
+    private data class TvSnapshot(
+        val reachable: Boolean,
+        val routeUsed: String,
+        val powerOn: Boolean? = null,
+        val app: String = "",
+        val volume: Int? = null,
+        val volumeMax: Int? = null,
+        val muted: Boolean? = null,
+        val source: String = ""
+    )
+
+    private fun normalizeText(text: String): String =
+        java.text.Normalizer.normalize(
+            text.lowercase(), java.text.Normalizer.Form.NFD
+        ).replace(Regex("\\p{Mn}+"), "")
+            .replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    private fun friendlyApp(raw: String): String {
+        val value = raw.trim()
+        if (value.isBlank()) return ""
+        val lower = value.lowercase()
+        return when {
+            "youtube" in lower -> "YouTube"
+            "netflix" in lower -> "Netflix"
+            "primevideo" in lower || "amazonvideo" in lower ||
+                "amazon" in lower -> "Prime Video"
+            "disney" in lower -> "Disney+"
+            "globoplay" in lower -> "Globoplay"
+            "spotify" in lower -> "Spotify"
+            "hbomax" in lower || ".max" in lower ||
+                "wbd" in lower -> "Max"
+            "launcher" in lower || "tvhome" in lower ->
+                "tela inicial"
+            "settings" in lower -> "Configurações da TV"
+            "playtv" in lower || "droidtv" in lower ||
+                "channels" in lower -> "TV ao vivo"
+            "tvinput" in lower -> "entrada HDMI"
+            else -> value.take(40)
+        }
+    }
+
+    private fun friendlySource(raw: String): String {
+        val clean = raw.trim().lowercase()
+            .replace(" ", "").replace("_", "").replace("-", "")
+        return when {
+            clean.startsWith("hdmi") && clean.length > 4 ->
+                "HDMI " + clean.drop(4)
+            clean == "tv" || clean.contains("antena") ->
+                "TV (antena)"
+            clean.startsWith("usb") -> "USB"
+            else -> raw.trim().take(30)
+        }
+    }
+
+    /** Estado em frase curta; omite o que não se sabe. */
+    private fun formatState(
+        snap: TvSnapshot, before: TvSnapshot? = null
+    ): String {
+        val parts = mutableListOf<String>()
+        snap.powerOn?.let { on ->
+            var part = if (on) "ligada" else "desligada (standby)"
+            val old = before?.powerOn
+            if (old != null && old != on) {
+                part += " (antes " +
+                    (if (old) "ligada" else "desligada") + ")"
+            }
+            parts += part
+        }
+        val app = friendlyApp(snap.app)
+        if (app.isNotBlank()) {
+            var part = if (app == "tela inicial") {
+                "na tela inicial"
+            } else {
+                "app $app"
+            }
+            val oldApp = friendlyApp(before?.app.orEmpty())
+            if (oldApp.isNotBlank() && oldApp != app) {
+                part += " (antes $oldApp)"
+            }
+            parts += part
+        }
+        snap.volume?.let { level ->
+            var part = "volume $level"
+            snap.volumeMax?.takeIf { it > 0 }?.let { max ->
+                part += "/$max"
+            }
+            if (snap.muted == true) part += " (mudo)"
+            val old = before?.volume
+            if (old != null && old != level) {
+                part += " (antes $old)"
+            }
+            parts += part
+        }
+        if (snap.source.isNotBlank()) {
+            var part = "entrada " + friendlySource(snap.source)
+            val old = before?.source.orEmpty()
+            if (old.isNotBlank() &&
+                friendlySource(old) != friendlySource(snap.source)
+            ) {
+                part += " (antes " + friendlySource(old) + ")"
+            }
+            parts += part
+        }
+        return if (parts.isEmpty()) {
+            "sem detalhes de estado"
+        } else {
+            parts.joinToString(", ")
+        }
+    }
+
+    private fun googleSnapshot(
+        context: Context, host: String, settleMs: Long
+    ): TvSnapshot {
+        val ready = remoteSocket != null &&
+            remoteReady && remoteHost == host
+        if (!ready && ensureRemote(context, host) == null) {
+            return TvSnapshot(false, "google")
+        }
+        // Dá tempo de remote_start/ime/volume chegarem
+        // depois de conectar ou de um comando.
+        if (settleMs > 0) Thread.sleep(settleMs)
+        return TvSnapshot(
+            reachable = true,
+            routeUsed = "google",
+            powerOn = tvIsOn,
+            app = currentApp,
+            volume = tvVolumeLevel,
+            volumeMax = tvVolumeMax,
+            muted = tvMuted
+        )
+    }
+
+    private fun philipsSnapshot(
+        context: Context, host: String
+    ): TvSnapshot {
+        val power = jointSpacePower(context, host, fast = true)
+        if (power == null &&
+            jointSpaceSystem(context, host, fast = true) == null
+        ) {
+            // Sem resposta: não chama os outros endpoints
+            // para não travar o comando em timeouts.
+            return TvSnapshot(false, "philips")
+        }
+        val volume = jointSpaceVolume(context, host, fast = true)
+        learnMac(context, host)
+        return TvSnapshot(
+            reachable = true,
+            routeUsed = "philips",
+            powerOn = power?.let { it.equals("On", true) },
+            app = jointSpaceCurrentApp(context, host),
+            volume = volume?.takeIf { it.has("current") }
+                ?.optInt("current"),
+            volumeMax = volume?.takeIf { it.has("max") }
+                ?.optInt("max"),
+            muted = volume?.takeIf { it.has("muted") }
+                ?.optBoolean("muted"),
+            source = jointSpaceCurrentSource(context, host)
+        )
+    }
+
+    private fun snapshot(
+        context: Context, host: String,
+        settleMs: Long = 250
+    ): TvSnapshot =
+        if (route(context) == "google") {
+            googleSnapshot(context, host, settleMs)
+        } else {
+            // Philips pareada, ou sonda Philips aberta
+            // sem pareamento (comportamento que já existia
+            // nas teclas).
+            philipsSnapshot(context, host)
+        }
+
+    private fun snapshotOrNull(
+        context: Context, host: String,
+        settleMs: Long = 250
+    ): TvSnapshot? = try {
+        if (host.isBlank() || !isLocalHost(host)) {
+            null
+        } else {
+            snapshot(context, host, settleMs)
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    /**
+     * Resumo curto do estado da TV (contrato com a tela
+     * "O que ela está fazendo"). Bloqueante: chamar fora
+     * da thread principal. Nunca lança exceção e nunca
+     * acorda a TV só para olhar o estado.
+     */
+    fun stateSummary(context: Context): String {
+        return try {
+            val host = host(context)
+            when {
+                host.isBlank() ->
+                    "TV ainda não conectada. Conecte em " +
+                        "Configurações, em TV, com ela " +
+                        "ligada no mesmo Wi-Fi."
+                !isLocalHost(host) ->
+                    "O endereço guardado da TV não é da " +
+                        "rede local. Confira em " +
+                        "Configurações, em TV."
+                !isPaired(context) ->
+                    "TV ainda não pareada. Pareie em " +
+                        "Configurações, em TV, com ela " +
+                        "ligada no mesmo Wi-Fi."
+                else -> {
+                    val snap = snapshot(context, host)
+                    if (!snap.reachable) {
+                        "TV pareada via " +
+                            routeLabel(context) +
+                            ", mas não respondeu agora; " +
+                            "pode estar em descanso ou " +
+                            "fora do Wi-Fi."
+                    } else {
+                        summaryText(context, snap)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            "Não consegui ver o estado da TV agora."
+        }
+    }
+
+    private fun summaryText(
+        context: Context, snap: TvSnapshot
+    ): String {
+        val name = tvName(context)
+        return (if (name.isNotBlank()) {
+            "TV $name: "
+        } else {
+            "TV: "
+        }) + formatState(snap) + ", conectada via " +
+            (if (snap.routeUsed == "google") {
+                "Google TV."
+            } else {
+                "Philips (JointSpace)."
+            })
+    }
+
+    // ----- MAC e Wake-on-LAN (item 7) -----
+
+    private fun saveMac(context: Context, rawMac: String) {
+        val mac = rawMac.trim().replace("-", ":").uppercase()
+        if (!MAC_REGEX.matches(mac) ||
+            mac == "00:00:00:00:00:00" ||
+            mac == "FF:FF:FF:FF:FF:FF"
+        ) {
+            return
+        }
+        try {
+            prefs(context).edit().putString("mac", mac).apply()
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun savedMac(context: Context): String {
+        val mac = prefs(context).getString("mac", "") ?: ""
+        return if (MAC_REGEX.matches(mac)) mac else ""
+    }
+
+    private fun extractMac(json: JSONObject, depth: Int = 0): String? {
+        if (depth > 3) return null
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            val value = json.opt(key)
+            if (key.lowercase().contains("mac") &&
+                value is String && MAC_REGEX.matches(value.trim())
+            ) {
+                return value.trim()
+            }
+            when (value) {
+                is JSONObject ->
+                    extractMac(value, depth + 1)?.let { return it }
+                is JSONArray -> {
+                    for (i in 0 until value.length()) {
+                        value.optJSONObject(i)?.let { item ->
+                            extractMac(item, depth + 1)
+                                ?.let { return it }
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    /**
+     * Aprende o MAC da TV sem segredo nenhum: do que já
+     * foi guardado (mDNS/system Philips) ou, best-effort,
+     * da tabela ARP do sistema. Android novo pode não
+     * deixar ler a tabela; aí fica sem MAC e a reconexão
+     * é só reabrir o canal. Guarda nas prefs comuns
+     * (MAC não é credencial) ao parear/conectar.
+     */
+    private fun learnMac(context: Context, host: String): String? {
+        val saved = savedMac(context)
+        val savedHost = host(context)
+        if (saved.isNotBlank() &&
+            (savedHost.isBlank() || savedHost == host)
+        ) {
+            return saved
+        }
+        return try {
+            val arp = File("/proc/net/arp")
+            if (!arp.canRead()) return null
+            for (line in arp.readLines().drop(1)) {
+                val cols = line.trim().split(Regex("\\s+"))
+                if (cols.size >= 4 && cols[0] == host &&
+                    MAC_REGEX.matches(cols[3])
+                ) {
+                    if (savedHost.isBlank() || savedHost == host) {
+                        saveMac(context, cols[3])
+                    }
+                    return cols[3].uppercase()
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Magic packet UDP 9; true se conseguiu enviar. */
+    private fun sendWakeOnLan(
+        context: Context, host: String
+    ): Boolean {
+        val mac = learnMac(context, host) ?: return false
+        return try {
+            val macBytes = mac.replace("-", ":").split(":")
+                .map { it.toInt(16).toByte() }.toByteArray()
+            if (macBytes.size != 6) return false
+            val packet = ByteArray(6 + 16 * 6) { 0xFF.toByte() }
+            for (i in 0 until 16) {
+                macBytes.copyInto(packet, 6 + i * 6)
+            }
+            val destinations = mutableListOf("255.255.255.255")
+            val parts = host.split(".")
+            if (parts.size == 4 &&
+                parts.all { it.toIntOrNull() != null }
+            ) {
+                destinations +=
+                    "${parts[0]}.${parts[1]}.${parts[2]}.255"
+                destinations += host
+            }
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                repeat(2) { round ->
+                    for (dest in destinations.distinct()) {
+                        socket.send(
+                            DatagramPacket(
+                                packet, packet.size,
+                                InetAddress.getByName(dest), 9
+                            )
+                        )
+                    }
+                    if (round == 0) Thread.sleep(120)
+                }
+            }
+            recordDiag(context, "wol: magic packet enviado")
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Reconecta sozinha com a identidade já pareada, sem
+     * parear de novo e sem pedir código: Wake-on-LAN se
+     * houver MAC (TV dormindo), espera curta e reabre o
+     * canal da rota. True se a TV voltou a responder.
+     */
+    private fun wakeAndReconnect(
+        context: Context, host: String
+    ): Boolean {
+        val woke = sendWakeOnLan(context, host)
+        recordDiag(
+            context,
+            "reconectar rota=${route(context)} " +
+                "wol=${if (woke) "sim" else "sem MAC"}"
+        )
+        Thread.sleep(if (woke) 2500 else 500)
+        return if (route(context) == "google") {
+            closeRemote()
+            ensureRemote(context, host) != null
+        } else {
+            jointSpacePower(context, host, fast = true) != null ||
+                jointSpaceSystem(context, host, fast = true) != null
+        }
+    }
+
+    private fun currentAppNow(
+        context: Context, host: String
+    ): String =
+        if (route(context) == "google") {
+            currentApp
+        } else {
+            jointSpaceCurrentApp(context, host)
+        }
+
+    private fun powerNow(
+        context: Context, host: String
+    ): Boolean? =
+        if (route(context) == "google") {
+            tvIsOn
+        } else {
+            jointSpacePower(context, host, fast = true)
+                ?.let { it.equals("On", true) }
+        }
+
+    /**
+     * Ritmo depois de um comando que a TV aceitou
+     * (item 6): abrir aplicativo espera conferindo o
+     * app atual (até ~3,5 s), ligar/desligar confere a
+     * energia (até ~2,5 s), entrada espera a troca e
+     * tecla/volume/texto esperam curto. Não afirma
+     * sucesso sozinho: quem confirma é o estado lido
+     * depois, na resposta.
+     */
+    private fun settleAfterCommand(
+        context: Context, host: String, name: String,
+        args: JSONObject, result: JSONObject,
+        beforeApp: String
+    ) {
+        if (!result.optBoolean("ok", false)) return
+        when (name) {
+            "tv_abrir_aplicativo" -> {
+                if (!result.optBoolean("_abriu_direto", false)) {
+                    Thread.sleep(600)
+                    return
+                }
+                val wanted = normalizeText(
+                    args.optString("aplicativo")
+                )
+                val deadline =
+                    System.currentTimeMillis() + 3500
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(450)
+                    val now = currentAppNow(context, host)
+                    val friendly = normalizeText(friendlyApp(now))
+                    val matched = wanted.isNotBlank() &&
+                        friendly.isNotBlank() &&
+                        (friendly.contains(wanted) ||
+                            wanted.contains(friendly))
+                    val changed = now.isNotBlank() &&
+                        now != beforeApp &&
+                        friendly != "tela inicial"
+                    if (matched || changed) break
+                }
+            }
+            "tv_ligar_desligar" -> {
+                val wantOn = when (
+                    args.optString("acao").lowercase()
+                ) {
+                    "ligar" -> true
+                    "desligar" -> false
+                    else -> null
+                }
+                if (wantOn == null) {
+                    Thread.sleep(900)
+                } else {
+                    val deadline =
+                        System.currentTimeMillis() + 2500
+                    while (System.currentTimeMillis() < deadline) {
+                        if (powerNow(context, host) == wantOn) {
+                            break
+                        }
+                        Thread.sleep(400)
+                    }
+                }
+            }
+            "tv_entrada" -> Thread.sleep(1000)
+            "tv_texto" -> Thread.sleep(300)
+            else -> Thread.sleep(320)
+        }
+    }
+
+    /**
+     * Executa um comando que muda algo e, se ele falhar
+     * por conexão sem ter enviado nada confirmado
+     * (marcador interno _retentavel), reconecta/acorda
+     * e repete uma vez (item 7). Falha parcial nunca é
+     * repetida inteira, para não duplicar teclas.
+     */
+    private fun runMutating(
+        context: Context, host: String, name: String,
+        args: JSONObject, wakeOnRetry: Boolean
+    ): Pair<JSONObject, Boolean> {
+        val first = executeRaw(context, host, name, args)
+        if (first.optBoolean("ok", false) ||
+            !first.optBoolean("_retentavel", false)
+        ) {
+            return first to false
+        }
+        if (wakeOnRetry) {
+            wakeAndReconnect(context, host)
+        } else {
+            // Já acordou antes da primeira tentativa:
+            // só reabre o canal e repete.
+            closeRemote()
+            Thread.sleep(400)
+        }
+        return executeRaw(context, host, name, args) to true
+    }
+
+    /** Acrescenta o estado depois (item 5) à resposta. */
+    private fun appendState(
+        result: JSONObject, before: TvSnapshot?,
+        after: TvSnapshot?, retried: Boolean
+    ): JSONObject {
+        val okResult = result.optBoolean("ok", false)
+        val key = if (okResult) "mensagem" else "erro"
+        var text = result.optString(key)
+        if (retried) {
+            text += " Reconectei e repeti uma vez."
+        }
+        when {
+            after != null && after.reachable -> {
+                text += " Estado agora: " +
+                    formatState(after, before) + "."
+                result.put("estado", formatState(after, before))
+            }
+            okResult -> text +=
+                " Não consegui confirmar o estado " +
+                "depois (a TV não respondeu)."
+        }
+        result.put(key, text.trim())
+        result.remove("_retentavel")
+        result.remove("_abriu_direto")
+        return result
+    }
+
     // ---------- ferramentas tv_* ----------
 
     private fun err(message: String): JSONObject =
@@ -2237,7 +2975,11 @@ object TvControl {
     /**
      * Executa uma ferramenta tv_* (bloqueante). Devolve
      * JSON ok/mensagem/erro, sem afirmar o que a TV não
-     * confirmou.
+     * confirmou. Comando que muda algo lê o estado
+     * antes, acorda/reconecta se a TV não responder,
+     * executa (repetindo uma vez se falhar por conexão
+     * sem envio confirmado), espera no ritmo certo e
+     * inclui o estado depois na resposta (itens 5-7).
      */
     fun execute(
         context: Context, name: String, args: JSONObject
@@ -2245,8 +2987,86 @@ object TvControl {
         val host = normalizeHost(
             args.optString("endereco").ifBlank { host(context) }
         )
+        return try {
+            when (name) {
+                "tv_status" -> status(context, host)
+                "tv_sequencia" ->
+                    sequenceAction(context, host, args)
+                in toolNames -> {
+                    notReady(context, host)?.let { return it }
+                    var before = snapshotOrNull(context, host)
+                    var woke = false
+                    if (before != null && !before.reachable &&
+                        name == "tv_ligar_desligar" &&
+                        args.optString("acao")
+                            .lowercase() == "desligar"
+                    ) {
+                        // Não acorda a TV só para desligar:
+                        // sem resposta, ela provavelmente
+                        // já está em descanso.
+                        return err(
+                            "A TV não respondeu; pode já " +
+                                "estar desligada ou em " +
+                                "descanso. Não acordei ela " +
+                                "só para desligar."
+                        )
+                    }
+                    if (before != null && !before.reachable) {
+                        // TV dormindo/sem canal: acorda e
+                        // reconecta antes do comando, sem
+                        // parear de novo (item 7).
+                        wakeAndReconnect(context, host)
+                        woke = true
+                        before = snapshotOrNull(context, host)
+                    }
+                    val (result, retried) = runMutating(
+                        context, host, name, args,
+                        wakeOnRetry = !woke
+                    )
+                    settleAfterCommand(
+                        context, host, name, args, result,
+                        before?.app.orEmpty()
+                    )
+                    val after = if (
+                        result.optBoolean("ok", false) ||
+                        before?.reachable == true
+                    ) {
+                        snapshotOrNull(context, host, 60)
+                    } else {
+                        before
+                    }
+                    appendState(result, before, after, retried)
+                }
+                else -> err(
+                    "Ferramenta de TV desconhecida: $name"
+                )
+            }
+        } catch (e: Exception) {
+            recordDiag(
+                context,
+                "ferramenta $name erro " +
+                    e.javaClass.simpleName
+            )
+            err(
+                "Não consegui falar com a TV agora. " +
+                    "Confira se ela está ligada e no " +
+                    "mesmo Wi-Fi e tente de novo."
+            )
+        }
+    }
+
+    /**
+     * Despacho cru de um comando tv_* que muda algo,
+     * sem estado antes/depois nem repetição: quem chama
+     * (execute ou a sequência) cuida disso. Falha por
+     * conexão sem envio confirmado leva o marcador
+     * interno _retentavel.
+     */
+    private fun executeRaw(
+        context: Context, host: String, name: String,
+        args: JSONObject
+    ): JSONObject {
         return when (name) {
-            "tv_status" -> status(context, host)
             "tv_tecla" -> {
                 val key = args.optString("tecla").trim()
                     .lowercase().replace(" ", "_")
@@ -2254,38 +3074,7 @@ object TvControl {
                     .coerceIn(1, 20)
                 keyAction(context, host, key, repeat)
             }
-            "tv_volume" -> {
-                val acao = args.optString("acao")
-                    .trim().lowercase()
-                val passos = args.optInt("passos", 0)
-                val delta = when {
-                    passos != 0 -> passos
-                    acao in setOf(
-                        "subir", "aumentar", "mais"
-                    ) -> 1
-                    acao in setOf(
-                        "descer", "diminuir", "menos",
-                        "abaixar"
-                    ) -> -1
-                    else -> 0
-                }
-                when {
-                    acao == "mudo" || args.has("mudo") ->
-                        keyAction(context, host, "mudo", 1)
-                    delta > 0 -> keyAction(
-                        context, host, "volume_mais",
-                        delta.coerceAtMost(20)
-                    )
-                    delta < 0 -> keyAction(
-                        context, host, "volume_menos",
-                        (-delta).coerceAtMost(20)
-                    )
-                    else -> err(
-                        "Faltou a ação de volume " +
-                            "(subir, descer ou mudo)."
-                    )
-                }
-            }
+            "tv_volume" -> volumeAction(context, host, args)
             "tv_ligar_desligar" -> {
                 val wantOn = when (
                     args.optString("acao").lowercase()
@@ -2327,7 +3116,7 @@ object TvControl {
                                 "Se ela estiver em descanso " +
                                 "profundo, pode não acordar " +
                                 "pela rede."
-                        )
+                        ).put("_retentavel", true)
                     }
                 } else if (wantOn != null && tvIsOn == wantOn) {
                     ok(
@@ -2354,15 +3143,26 @@ object TvControl {
             "tv_entrada" -> {
                 val input = args.optString("entrada").trim()
                     .lowercase().replace(" ", "")
-                val key = when {
-                    input.contains("hdmi1") -> "hdmi1"
-                    input.contains("hdmi2") -> "hdmi2"
-                    input.contains("hdmi3") -> "hdmi3"
-                    input.contains("hdmi4") -> "hdmi4"
-                    else -> "entrada"
+                if (input.isBlank()) {
+                    err(
+                        "Faltou a entrada da TV " +
+                            "(hdmi1 a hdmi4 ou entradas)."
+                    )
+                } else {
+                    val key = when {
+                        input.contains("hdmi1") -> "hdmi1"
+                        input.contains("hdmi2") -> "hdmi2"
+                        input.contains("hdmi3") -> "hdmi3"
+                        input.contains("hdmi4") -> "hdmi4"
+                        else -> "entrada"
+                    }
+                    keyAction(context, host, key, 1)
                 }
-                keyAction(context, host, key, 1)
             }
+            "tv_texto" -> textAction(
+                context, host, args.optString("texto")
+            )
+            "tv_sequencia" -> sequenceAction(context, host, args)
             else -> err("Ferramenta de TV desconhecida: $name")
         }
     }
@@ -2390,58 +3190,54 @@ object TvControl {
         return null
     }
 
+    /**
+     * tv_status: mesmo resumo enriquecido de
+     * stateSummary (item 5), com sonda diagnóstica
+     * quando a TV não responde ou falta parear. Não
+     * acorda a TV só para olhar.
+     */
     private fun status(context: Context, host: String): JSONObject {
         notReady(context, host)?.let { return it }
         val paired = isPaired(context)
         val route = route(context)
-        if (route == "philips") {
-            val system = jointSpaceSystem(context, host)
-            if (system != null) {
-                val power = jointSpacePower(context, host)
-                val volume = jointSpaceVolume(context, host)
-                val model = system.optString("model")
-                    .ifBlank { system.optString("name") }
-                return ok(
-                    "TV conectada pela Philips em $host" +
-                        (if (model.isNotBlank()) " ($model)" else "") +
-                        when {
-                            power.equals("On", true) -> ", ligada"
-                            power != null -> ", em descanso"
-                            else -> ""
-                        } +
-                        (volume?.let {
-                            ", volume ${it.optInt("current")}" +
-                                if (it.optBoolean("muted")) {
-                                    " (mudo)"
-                                } else {
-                                    ""
-                                }
-                        } ?: "") + "."
-                ).put("pareada", true).put("rota", "philips")
+        var philipsSystem: JSONObject? = null
+        var philipsProbed = false
+        if (paired) {
+            val snap = snapshotOrNull(context, host)
+            if (snap != null && snap.reachable) {
+                recordDiag(
+                    context,
+                    "status ${snap.routeUsed}: respondeu"
+                )
+                return ok(summaryText(context, snap))
+                    .put("pareada", true)
+                    .put("rota", snap.routeUsed)
+                    .put("estado", formatState(snap))
             }
-            return err(
-                "A TV pareada pela Philips não respondeu " +
-                    "em $host. Confira se ela está ligada " +
-                    "e no mesmo Wi-Fi."
-            )
-        }
-        if ((route == "google" && paired) || paired) {
-            val remote = ensureRemote(context, host)
-            if (remote != null) {
-                Thread.sleep(300)
-                recordDiag(context, "google 6466: conectado")
-                return ok(
-                    "TV conectada pelo Google TV em $host" +
-                        (tvName(context).takeIf { it.isNotBlank() }
-                            ?.let { " ($it)" } ?: "") +
-                        when (tvIsOn) {
-                            true -> ", ligada."
-                            false -> ", desligada (standby)."
-                            null -> "."
-                        }
-                ).put("pareada", true).put("rota", "google")
+            if (route == "philips") {
+                return err(
+                    "A TV pareada pela Philips não " +
+                        "respondeu em $host. Confira se " +
+                        "ela está ligada e no mesmo Wi-Fi."
+                )
             }
             recordDiag(context, "google 6466: não conectou")
+            // Pareada pelo Google mas sem canal: a Philips
+            // responder ajuda o diagnóstico, sem trocar a
+            // rota nem pedir pareamento de novo.
+            philipsSystem =
+                jointSpaceSystem(context, host, fast = true)
+            philipsProbed = true
+            if (philipsSystem != null) {
+                return err(
+                    "A TV pareada pelo Google TV não " +
+                        "respondeu pelo controle agora, " +
+                        "mas respondeu pela Philips em " +
+                        "$host. Confira se ela está " +
+                        "ligada e no mesmo Wi-Fi e tente " +
+                        "de novo; não precisa parear de novo."
+                )
+            }
         }
         // Sem pareamento: sonda as portas para o diagnóstico.
         val googlePort = try {
@@ -2457,13 +3253,23 @@ object TvControl {
             e.javaClass.simpleName
         }
         recordDiag(context, "google 6467 porta: $googlePort")
-        val system = jointSpaceSystem(context, host)
+        val system = if (philipsProbed) {
+            philipsSystem
+        } else {
+            jointSpaceSystem(context, host, fast = true)
+        }
         if (system != null) {
             val model = system.optString("model")
                 .ifBlank { system.optString("name") }
+            val snap = snapshotOrNull(context, host)
             return ok(
                 "A TV respondeu pela Philips em $host" +
                     (if (model.isNotBlank()) " ($model)" else "") +
+                    (if (snap != null && snap.reachable) {
+                        ": " + formatState(snap)
+                    } else {
+                        ""
+                    }) +
                     ", mas ainda falta parear em " +
                     "Configurações, em TV."
             ).put("pareada", false).put("rota", "philips")
@@ -2498,6 +3304,37 @@ object TvControl {
             )
         }
         val route = route(context)
+        // Ritmo entre repetições (item 6) e, se a TV
+        // parar no meio já tendo recebido parte,
+        // reconecta e continua as restantes uma vez,
+        // sem perder nem duplicar as já enviadas
+        // (itens 6-7). Se nada foi enviado, quem repete
+        // o comando inteiro é o execute/sequência.
+        fun sendRepeated(
+            total: Int, sendOnce: () -> Boolean
+        ): Int {
+            val intervalMs = if (
+                key == "volume_mais" || key == "volume_menos"
+            ) {
+                180L
+            } else {
+                300L
+            }
+            var sent = 0
+            var retriedMid = false
+            while (sent < total) {
+                if (sendOnce()) {
+                    sent++
+                    if (sent < total) Thread.sleep(intervalMs)
+                } else if (sent > 0 && !retriedMid) {
+                    retriedMid = true
+                    wakeAndReconnect(context, host)
+                } else {
+                    break
+                }
+            }
+            return sent
+        }
         fun viaPhilips(): Int {
             if (key.startsWith("hdmi")) {
                 return if (jointSpaceSource(context, host, key)) {
@@ -2507,25 +3344,15 @@ object TvControl {
                 }
             }
             if (jsKey == null) return 0
-            var sent = 0
-            repeat(repeat) {
-                if (jointSpaceKey(context, host, jsKey)) {
-                    sent++
-                    if (repeat > 1) Thread.sleep(220)
-                }
+            return sendRepeated(repeat) {
+                jointSpaceKey(context, host, jsKey)
             }
-            return sent
         }
         fun viaGoogle(): Int {
             if (code == null) return 0
-            var sent = 0
-            repeat(repeat) {
-                if (sendKey(context, host, code)) {
-                    sent++
-                    if (repeat > 1) Thread.sleep(220)
-                }
+            return sendRepeated(repeat) {
+                sendKey(context, host, code)
             }
-            return sent
         }
         val order = if (route == "philips") {
             listOf("philips" to ::viaPhilips, "google" to ::viaGoogle)
@@ -2576,7 +3403,7 @@ object TvControl {
                 } else {
                     "."
                 })
-        )
+        ).put("_retentavel", true)
     }
 
     private fun openApp(
@@ -2587,8 +3414,10 @@ object TvControl {
         if (route == "philips" &&
             jointSpaceOpenApp(context, host, app)
         ) {
-            Thread.sleep(800)
+            // A espera conferindo o app atual é do
+            // settleAfterCommand (item 6).
             return ok("Pedi para a TV abrir $app pela Philips.")
+                .put("_abriu_direto", true)
         }
         val normalized = app.lowercase()
             .replace(" ", "").replace("+", "")
@@ -2602,14 +3431,14 @@ object TvControl {
         if (route == "google" && link != null &&
             launchAppLink(context, host, link)
         ) {
-            Thread.sleep(800)
             return ok("Pedi para a TV abrir $app pelo Google TV.")
+                .put("_abriu_direto", true)
         }
         if (route != "philips" &&
             jointSpaceOpenApp(context, host, app)
         ) {
-            Thread.sleep(800)
             return ok("Pedi para a TV abrir $app pela Philips.")
+                .put("_abriu_direto", true)
         }
         val home = keyAction(context, host, "home", 1)
         return if (home.optBoolean("ok", false)) {
@@ -2622,4 +3451,630 @@ object TvControl {
             home
         }
     }
+
+    // ---------- volume, texto e sequência ----------
+    // Itens 8-9 da lista, mais o "definir" de volume
+    // que a definição da ferramenta já prometia.
+
+    private fun volumeAction(
+        context: Context, host: String, args: JSONObject
+    ): JSONObject {
+        val acao = args.optString("acao").trim().lowercase()
+        if (acao == "mudo" || args.has("mudo")) {
+            return keyAction(context, host, "mudo", 1)
+        }
+        if (acao == "definir" || args.has("nivel")) {
+            val nivel = args.optInt("nivel", -1)
+            if (nivel !in 0..100) {
+                return err(
+                    "O nível de volume é de 0 a 100."
+                )
+            }
+            return defineVolume(context, host, nivel)
+        }
+        val passos = args.optInt("passos", 0)
+        val delta = when {
+            passos != 0 -> passos
+            acao in setOf("subir", "aumentar", "mais") -> 1
+            acao in setOf(
+                "descer", "diminuir", "menos", "abaixar"
+            ) -> -1
+            else -> 0
+        }
+        return when {
+            delta > 0 -> keyAction(
+                context, host, "volume_mais",
+                delta.coerceAtMost(20)
+            )
+            delta < 0 -> keyAction(
+                context, host, "volume_menos",
+                (-delta).coerceAtMost(20)
+            )
+            else -> err(
+                "Faltou a ação de volume " +
+                    "(subir, descer, mudo ou definir)."
+            )
+        }
+    }
+
+    /**
+     * Volume em nível 0-100: Philips define direto na
+     * escala dela; Google anda com teclas a partir do
+     * nível/máximo que a TV informou. Sem saber o
+     * volume atual, não inventa: pede subir/descer.
+     */
+    private fun defineVolume(
+        context: Context, host: String, nivel: Int
+    ): JSONObject {
+        if (route(context) != "google") {
+            val volume = jointSpaceVolume(context, host)
+            if (volume == null) {
+                return err(
+                    "A TV não respondeu para definir o volume."
+                ).put("_retentavel", true)
+            }
+            val current = volume.takeIf { it.has("current") }
+                ?.optInt("current")
+            val max = volume.takeIf { it.has("max") }
+                ?.optInt("max")?.takeIf { it > 0 }
+            if (current != null && max != null) {
+                val target = Math.round(nivel * max / 100f)
+                if (jointSpaceSetVolume(context, host, target)) {
+                    return ok(
+                        "Pedi volume $nivel% na TV pela Philips."
+                    )
+                }
+                return volumeKeys(context, host, target - current)
+            }
+            return err(
+                "A TV não informou o volume atual para " +
+                    "definir o nível; use subir/descer."
+            )
+        }
+        val snap = snapshotOrNull(context, host)
+        if (snap == null || !snap.reachable) {
+            return err(
+                "A TV não respondeu para definir o volume."
+            ).put("_retentavel", true)
+        }
+        val current = snap.volume
+        val max = snap.volumeMax?.takeIf { it > 0 }
+        if (current == null || max == null) {
+            return err(
+                "A TV não informou o volume atual para " +
+                    "definir o nível; use subir/descer."
+            )
+        }
+        val target = Math.round(nivel * max / 100f)
+        return volumeKeys(context, host, target - current)
+    }
+
+    private fun volumeKeys(
+        context: Context, host: String, delta: Int
+    ): JSONObject {
+        if (delta == 0) {
+            return ok("O volume já está nesse nível.")
+        }
+        val result = keyAction(
+            context, host,
+            if (delta > 0) "volume_mais" else "volume_menos",
+            Math.abs(delta).coerceAtMost(60)
+        )
+        return if (result.optBoolean("ok", false)) {
+            ok("Ajustei o volume da TV para o nível pedido.")
+        } else {
+            result
+        }
+    }
+
+    /**
+     * Texto que parece senha/código/PIN nunca é
+     * digitado pelo assistente: curto só de dígitos,
+     * código curto de pareamento ou pedido explícito.
+     */
+    private fun looksLikeSecret(text: String): Boolean {
+        val trimmed = text.trim()
+        val digitsOnly = trimmed.replace(Regex("[\\s-]"), "")
+        if (digitsOnly.length in 3..10 &&
+            digitsOnly.all { it.isDigit() }
+        ) {
+            return true
+        }
+        if (Regex("(?i)^[0-9a-f]{6}$").matches(trimmed) &&
+            trimmed.any { it.isDigit() } &&
+            trimmed.any { it.isLetter() }
+        ) {
+            return true
+        }
+        val norm = normalizeText(trimmed)
+        val firstWord = norm.substringBefore(" ")
+        if (firstWord in setOf(
+                "senha", "password", "pin", "codigo", "otp", "cvv"
+            )
+        ) {
+            return true
+        }
+        return listOf(
+            "minha senha", "meu pin", "codigo de pareamento",
+            "codigo da tv", "pin da tv", "senha do wifi",
+            "senha da tv"
+        ).any { norm.contains(it) }
+    }
+
+    /**
+     * tv_texto (item 8): digita direto no campo/busca
+     * da TV. Google usa o sendText (remote_ime_batch_
+     * edit); Philips tenta a entrada de texto do
+     * JointSpace. A outra rota é reserva quando existe.
+     */
+    private fun textAction(
+        context: Context, host: String, rawText: String
+    ): JSONObject {
+        val text = rawText.trim()
+        if (text.isBlank()) {
+            return err("Faltou o texto para digitar na TV.")
+        }
+        if (looksLikeSecret(text)) {
+            return err(
+                "Não digito senha, código ou PIN na TV. " +
+                    "Esse código você digita na TV; para " +
+                    "busca, me diga o texto da busca."
+            )
+        }
+        if (text.length > 200) {
+            return err(
+                "Texto longo demais para digitar na TV " +
+                    "(máximo de 200 caracteres)."
+            )
+        }
+        var noResponse = false
+        fun viaGoogle(): Boolean {
+            if (!identityFile(context).exists()) return false
+            val sent = sendTextTo(context, host, text)
+            if (!sent) noResponse = true
+            return sent
+        }
+        fun viaPhilips(): Boolean {
+            val resp = jointSpaceText(context, host, text)
+            if (resp == null) noResponse = true
+            return resp != null && resp.code in 200..299
+        }
+        val order = if (route(context) == "google") {
+            listOf("google" to ::viaGoogle, "philips" to ::viaPhilips)
+        } else {
+            listOf("philips" to ::viaPhilips, "google" to ::viaGoogle)
+        }
+        for ((name, send) in order) {
+            if (name == "google" &&
+                route(context) != "google" &&
+                !identityFile(context).exists()
+            ) {
+                continue
+            }
+            if (send()) {
+                Thread.sleep(400)
+                val confirmed = name == "google" &&
+                    textFieldValue.contains(text)
+                return ok(
+                    if (confirmed) {
+                        "Digitei o texto na TV e conferi " +
+                            "no campo dela."
+                    } else if (name == "google") {
+                        "Digitei o texto na TV pelo Google TV."
+                    } else {
+                        "Digitei o texto na TV pela Philips."
+                    }
+                )
+            }
+        }
+        recordDiag(context, "texto: nenhuma rota aceitou")
+        val failure = err(
+            "Não consegui digitar o texto na TV. " +
+                "Confira se o campo de busca está aberto " +
+                "nela e tente de novo."
+        )
+        if (noResponse) failure.put("_retentavel", true)
+        return failure
+    }
+
+    private data class TvStep(
+        val description: String,
+        val tool: String,
+        val args: JSONObject,
+        val waitSeconds: Int = 0
+    )
+
+    /**
+     * tv_sequencia (item 9): sequência pronta numa
+     * chamada só. Passos em texto separados por ";" ou
+     * lista; valida tudo antes de executar, executa em
+     * ordem com as esperas do item 6, confere o estado
+     * entre passos críticos, para no primeiro erro
+     * dizendo em qual passo parou e o estado final.
+     * Máximo de 12 passos e 30 s de espera somada.
+     */
+    private fun sequenceAction(
+        context: Context, host: String, args: JSONObject
+    ): JSONObject {
+        notReady(context, host)?.let { return it }
+        val rawSteps = mutableListOf<String>()
+        when (val passos = args.opt("passos")) {
+            is JSONArray -> {
+                for (i in 0 until passos.length()) {
+                    val item = passos.opt(i)
+                    when (item) {
+                        is JSONObject -> {
+                            val ferramenta =
+                                item.optString("ferramenta")
+                            val acao = when (ferramenta) {
+                                "tv_tecla" -> "tecla"
+                                "tv_abrir_aplicativo" -> "abrir"
+                                "tv_entrada" -> "entrada"
+                                "tv_texto" -> "texto"
+                                "tv_volume" -> "volume"
+                                "tv_ligar_desligar" ->
+                                    item.optString("acao")
+                                else -> item.optString("acao")
+                                    .ifBlank { ferramenta }
+                            }
+                            val rest = listOf(
+                                "texto", "aplicativo", "entrada",
+                                "tecla", "valor", "nivel",
+                                "segundos", "passos"
+                            ).firstNotNullOfOrNull { field ->
+                                item.opt(field)?.toString()
+                                    ?.takeIf { it.isNotBlank() }
+                            }.orEmpty()
+                            rawSteps += "$acao $rest".trim()
+                        }
+                        else -> rawSteps += item?.toString().orEmpty()
+                    }
+                }
+            }
+            is String -> rawSteps += passos.split(";", "\n")
+            else -> rawSteps += args.optString("sequencia")
+                .ifBlank { args.optString("texto") }
+                .split(";", "\n")
+        }
+        val texts = rawSteps.map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (texts.isEmpty()) {
+            return err(
+                "Faltaram os passos da sequência. Exemplo: " +
+                    "\"ligar; abrir YouTube; esperar 2; " +
+                    "texto desenho; tecla ok\"."
+            )
+        }
+        if (texts.size > 12) {
+            return err(
+                "Sequência longa demais (${texts.size} " +
+                    "passos; máximo de 12). Nada foi " +
+                    "executado; divida em duas."
+            )
+        }
+        val steps = mutableListOf<TvStep>()
+        for ((index, text) in texts.withIndex()) {
+            val step = parseStep(text)
+                ?: return err(
+                    // Não ecoa o passo bruto: pode conter
+                    // texto/código que não vai na resposta.
+                    "Não entendi o passo ${index + 1}. " +
+                        "Use: ligar, desligar, " +
+                        "abrir <aplicativo>, esperar " +
+                        "<segundos>, tecla <nome>, volume " +
+                        "<valor ou +/->, entrada <nome>, " +
+                        "texto <texto>, play, pause, ok, " +
+                        "voltar, home. Nada foi executado."
+                )
+            steps += step
+        }
+        val totalWait = steps.sumOf { it.waitSeconds }
+        if (totalWait > 30) {
+            return err(
+                "Espera somada longa demais (${totalWait}s; " +
+                    "máximo de 30s). Nada foi executado."
+            )
+        }
+        var before = snapshotOrNull(context, host)
+        var woke = false
+        val firstIsPowerOff = steps.firstOrNull()?.let {
+            it.tool == "tv_ligar_desligar" &&
+                it.args.optString("acao").lowercase() ==
+                "desligar"
+        } == true
+        if (before != null && !before.reachable &&
+            !firstIsPowerOff
+        ) {
+            wakeAndReconnect(context, host)
+            woke = true
+            before = snapshotOrNull(context, host)
+        }
+        var lastApp = before?.app.orEmpty()
+        val done = mutableListOf<String>()
+        val deadline = System.currentTimeMillis() + 120_000
+        for ((index, step) in steps.withIndex()) {
+            if (System.currentTimeMillis() > deadline) {
+                return sequenceFailure(
+                    context, host, index, steps.size, step,
+                    "passou do tempo máximo da sequência"
+                )
+            }
+            if (step.tool.isBlank()) {
+                Thread.sleep(step.waitSeconds * 1000L)
+                done += step.description
+                continue
+            }
+            val stepIsPowerOff =
+                step.tool == "tv_ligar_desligar" &&
+                    step.args.optString("acao")
+                        .lowercase() == "desligar"
+            val (result, retried) = runMutating(
+                context, host, step.tool, step.args,
+                wakeOnRetry = !woke && !stepIsPowerOff
+            )
+            if (retried) woke = true
+            settleAfterCommand(
+                context, host, step.tool, step.args, result,
+                lastApp
+            )
+            if (!result.optBoolean("ok", false)) {
+                return sequenceFailure(
+                    context, host, index, steps.size, step,
+                    result.optString("erro")
+                        .ifBlank { "a TV não aceitou" }
+                )
+            }
+            done += step.description
+            if (step.tool in setOf(
+                    "tv_abrir_aplicativo", "tv_ligar_desligar",
+                    "tv_entrada"
+                )
+            ) {
+                // Conferência entre passos críticos.
+                val snap = snapshotOrNull(context, host, 60)
+                if (snap != null && snap.reachable) {
+                    lastApp = snap.app
+                }
+            }
+            if (index < steps.lastIndex) Thread.sleep(300)
+        }
+        val finalSnap = snapshotOrNull(context, host, 60)
+        val finalState = if (
+            finalSnap != null && finalSnap.reachable
+        ) {
+            " Estado final: " +
+                formatState(finalSnap, before) + "."
+        } else {
+            " Não consegui confirmar o estado final " +
+                "(a TV não respondeu)."
+        }
+        return ok(
+            "Sequência feita (${steps.size} passos): " +
+                done.joinToString("; ") + "." + finalState
+        )
+    }
+
+    private fun sequenceFailure(
+        context: Context, host: String, index: Int,
+        total: Int, step: TvStep, reason: String
+    ): JSONObject {
+        val snap = snapshotOrNull(context, host, 60)
+        val state = if (snap != null && snap.reachable) {
+            " Estado final: " + formatState(snap) + "."
+        } else {
+            " A TV não respondeu para confirmar o " +
+                "estado final."
+        }
+        return err(
+            "Parei no passo ${index + 1} de $total " +
+                "(${step.description}): $reason$state"
+        ).put("passo", index + 1)
+    }
+
+    /** Um passo da sequência; null se não entender. */
+    private fun parseStep(raw: String): TvStep? {
+        val original = raw.trim()
+        val norm = normalizeText(original)
+        if (norm.isBlank()) return null
+        val words = norm.split(" ")
+        val first = words.first()
+        val restNorm = words.drop(1).joinToString(" ")
+        val restOriginal = original
+            .substringAfter(" ", "").trim()
+            .trim('"', '\'')
+        fun power(acao: String, label: String) = TvStep(
+            label, "tv_ligar_desligar",
+            JSONObject().put("acao", acao)
+        )
+        fun keyStep(key: String, repeat: Int = 1) = TvStep(
+            "tecla ${key.replace("_", " ")}" +
+                if (repeat > 1) " ($repeat vezes)" else "",
+            "tv_tecla",
+            JSONObject().put("tecla", key).put("vezes", repeat)
+        )
+        when {
+            norm in setOf(
+                "ligar", "ligar tv", "ligar a tv"
+            ) -> return power("ligar", "ligar a TV")
+            norm in setOf(
+                "desligar", "desligar tv", "desligar a tv"
+            ) -> return power("desligar", "desligar a TV")
+            norm in setOf(
+                "alternar", "ligar desligar", "power"
+            ) -> return power("alternar", "ligar/desligar a TV")
+            first in setOf("esperar", "aguardar", "espera") -> {
+                val seconds = words.drop(1)
+                    .firstNotNullOfOrNull { it.toIntOrNull() }
+                    ?: return null
+                if (seconds !in 0..10) return null
+                return TvStep(
+                    "esperar ${seconds}s", "", JSONObject(),
+                    waitSeconds = seconds
+                )
+            }
+            first == "abrir" -> {
+                var app = restOriginal
+                for (prefix in listOf(
+                        "aplicativo ", "app ", "o ", "a "
+                    )
+                ) {
+                    if (normalizeText(app).startsWith(prefix)) {
+                        app = app.substring(prefix.length).trim()
+                        break
+                    }
+                }
+                if (app.isBlank()) return null
+                return TvStep(
+                    "abrir $app", "tv_abrir_aplicativo",
+                    JSONObject().put("aplicativo", app)
+                )
+            }
+            first == "tecla" -> {
+                val joined = listOfNotNull(
+                    words.getOrNull(1), words.getOrNull(2)
+                ).joinToString("_")
+                val key = keyAlias(joined)
+                    ?: keyAlias(words.getOrNull(1) ?: "")
+                    ?: return null
+                val repeat = Regex("(\\d+)\\s*(vezes|x)")
+                    .find(norm)?.groupValues?.get(1)?.toIntOrNull()
+                    ?: Regex("x\\s*(\\d+)").find(norm)
+                        ?.groupValues?.get(1)?.toIntOrNull()
+                    ?: 1
+                if (repeat !in 1..20) return null
+                return keyStep(key, repeat)
+            }
+            first == "volume" || norm == "mudo" -> {
+                return parseVolumeStep(
+                    if (norm == "mudo") {
+                        "mudo"
+                    } else {
+                        original.substringAfter(" ", "")
+                            .trim().lowercase()
+                    }
+                )
+            }
+            first == "entrada" || first.startsWith("hdmi") -> {
+                val input = if (first.startsWith("hdmi")) {
+                    first
+                } else {
+                    restNorm.replace(" ", "")
+                }
+                if (input.isBlank()) return null
+                return TvStep(
+                    "entrada $input", "tv_entrada",
+                    JSONObject().put("entrada", input)
+                )
+            }
+            first in setOf(
+                "texto", "digitar", "escrever", "buscar",
+                "pesquisar"
+            ) && restOriginal.isNotBlank() -> {
+                if (looksLikeSecret(restOriginal)) return null
+                return TvStep(
+                    if (first == "buscar" ||
+                        first == "pesquisar"
+                    ) {
+                        "digitar na busca"
+                    } else {
+                        "digitar o texto na TV"
+                    },
+                    "tv_texto",
+                    JSONObject().put("texto", restOriginal)
+                )
+            }
+            else -> {
+                val key = keyAlias(norm.replace(" ", "_"))
+                    ?: keyAlias(first)
+                    ?: return null
+                // Tecla direta só se o passo inteiro é a
+                // tecla (ex.: "play", "canal mais").
+                if (norm.replace(" ", "_") != key &&
+                    norm !in setOf(
+                        "play pause", "canal mais",
+                        "canal menos"
+                    )
+                ) {
+                    return null
+                }
+                return keyStep(key)
+            }
+        }
+    }
+
+    private fun keyAlias(word: String): String? {
+        val key = when (word) {
+            "inicio", "home" -> "home"
+            "confirmar", "ok", "enter" -> "ok"
+            "playpause", "play_pause" -> "play_pause"
+            "canal_mais", "canal_menos" -> word
+            else -> word
+        }
+        return key.takeIf {
+            it in keyCodes || it in jointSpaceKeys ||
+                it.startsWith("hdmi")
+        }
+    }
+
+    private fun parseVolumeStep(rest: String): TvStep? {
+        val clean = rest.trim().lowercase()
+            .replace(" ", "").replace("%", "")
+        fun step(
+            description: String, args: JSONObject
+        ) = TvStep(description, "tv_volume", args)
+        return when {
+            clean == "mudo" -> step(
+                "volume mudo",
+                JSONObject().put("acao", "mudo")
+            )
+            clean in setOf("subir", "aumentar", "mais", "+") ->
+                step(
+                    "volume +1",
+                    JSONObject().put("acao", "subir")
+                        .put("passos", 1)
+                )
+            clean in setOf(
+                "descer", "diminuir", "menos", "abaixar", "-"
+            ) -> step(
+                "volume -1",
+                JSONObject().put("acao", "descer")
+                    .put("passos", -1)
+            )
+            clean.startsWith("subir") ||
+                clean.startsWith("aumentar") ||
+                clean.startsWith("+") -> {
+                val amount = clean.filter { it.isDigit() }
+                    .toIntOrNull() ?: return null
+                val capped = amount.coerceIn(1, 20)
+                step(
+                    "volume +$capped",
+                    JSONObject().put("acao", "subir")
+                        .put("passos", capped)
+                )
+            }
+            clean.startsWith("descer") ||
+                clean.startsWith("diminuir") ||
+                clean.startsWith("-") -> {
+                val amount = clean.filter { it.isDigit() }
+                    .toIntOrNull() ?: return null
+                val capped = amount.coerceIn(1, 20)
+                step(
+                    "volume -$capped",
+                    JSONObject().put("acao", "descer")
+                        .put("passos", -capped)
+                )
+            }
+            clean.toIntOrNull() != null -> {
+                val nivel = clean.toInt()
+                if (nivel !in 0..100) return null
+                step(
+                    "volume $nivel",
+                    JSONObject().put("acao", "definir")
+                        .put("nivel", nivel)
+                )
+            }
+            else -> null
+        }
+    }
+
 }

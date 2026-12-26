@@ -1609,6 +1609,47 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "tv_texto",
+                    "Digita texto direto no campo de busca " +
+                        "da TV dele (ex.: nome do filme no " +
+                        "YouTube/Netflix). Abra a busca na " +
+                        "TV antes se precisar. Nunca senha, " +
+                        "código ou PIN: isso ele digita.",
+                    JSONObject().put(
+                        "texto",
+                        strProp("Texto da busca a digitar")
+                    ),
+                    listOf("texto")
+                )
+            )
+            .put(
+                tool(
+                    "tv_sequencia",
+                    "Faz uma sequência pronta na TV numa " +
+                        "chamada só, com esperas e " +
+                        "conferência de estado entre os " +
+                        "passos. passos separados por ponto " +
+                        "e vírgula, no máximo 12: ligar; " +
+                        "desligar; abrir YouTube; esperar 2; " +
+                        "texto desenho animado; tecla ok; " +
+                        "volume +3 ou volume 30; entrada " +
+                        "hdmi1; play; pause; voltar; home. " +
+                        "Para no primeiro erro e diz em " +
+                        "qual passo parou. Nunca senha, " +
+                        "código ou PIN nos passos.",
+                    JSONObject().put(
+                        "passos",
+                        strProp(
+                            "Passos separados por ; " +
+                                "ex.: ligar; abrir YouTube; " +
+                                "esperar 2; tecla ok"
+                        )
+                    ),
+                    listOf("passos")
+                )
+            )
+            .put(
+                tool(
                     "encerrar_chamada",
                     "Encerra esta chamada. Use quando ele " +
                         "pedir para desligar/encerrar, ou " +
@@ -2054,7 +2095,7 @@ object PhoneControl {
             "notebook_mouse|notebook_teclas|notebook_tela|" +
             "tv_status|tv_tecla|tv_volume|" +
             "tv_ligar_desligar|tv_abrir_aplicativo|" +
-            "tv_entrada|" +
+            "tv_entrada|tv_texto|tv_sequencia|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -2164,7 +2205,13 @@ object PhoneControl {
             "tv_ligar_desligar {acao: ligar/desligar/" +
             "alternar}; tv_abrir_aplicativo {aplicativo}; " +
             "tv_entrada {entrada: hdmi1/hdmi2/hdmi3/hdmi4/" +
-            "entradas}. Pedido explícito de TV é comando: " +
+            "entradas}; tv_texto {texto} digita na busca " +
+            "da TV (nunca senha/código/PIN); " +
+            "tv_sequencia {passos} faz sequência pronta " +
+            "numa chamada só, passos separados por ; " +
+            "(ex.: ligar; abrir YouTube; esperar 2; " +
+            "texto desenho; tecla ok; volume +3), no " +
+            "máximo 12 passos. Pedido explícito de TV é comando: " +
             "use a ferramenta tv_* certa na hora, sem " +
             "recusar nem dizer que não controla a TV. " +
             "encerrar_chamada (só se ele pedir), voltar (uma " +
@@ -3123,6 +3170,8 @@ object PhoneControl {
                 "Abrindo " + args.optString("aplicativo") +
                     " na TV..."
             "tv_entrada" -> "Trocando a entrada da TV..."
+            "tv_texto" -> "Digitando na TV..."
+            "tv_sequencia" -> "Fazendo a sequência na TV..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."

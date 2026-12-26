@@ -224,6 +224,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -1502,7 +1503,13 @@ fun ChatApp() {
                     "desligar/alternar}, " +
                     "tv_abrir_aplicativo {aplicativo}, " +
                     "tv_entrada {entrada: hdmi1/hdmi2/" +
-                    "hdmi3/hdmi4/entradas}. O aplicativo " +
+                    "hdmi3/hdmi4/entradas}, " +
+                    "tv_texto {texto} (digita direto na " +
+                    "busca da TV; nunca senhas, códigos " +
+                    "ou PIN), tv_sequencia {passos: " +
+                    "\"ligar; abrir YouTube; esperar 2; " +
+                    "texto desenho; tecla ok\"} (atalho " +
+                    "em sequência só). O aplicativo " +
                     "executa e te devolve o resultado; aí " +
                     "responda normal ou peça a próxima ação. " +
                     "Se não precisar agir, responda normal, " +
@@ -5420,6 +5427,9 @@ fun ChatApp() {
                         personalizacaoTab = "menu"
                     sidebarTab == "ideias" ->
                         sidebarTab = "projetos"
+                    sidebarTab in setOf(
+                        "controle", "notebook", "tv"
+                    ) -> sidebarTab = "dispositivos"
                     sidebarTab != "configuracoes" ->
                         sidebarTab = "configuracoes"
                     else -> settingsOpen = false
@@ -5671,6 +5681,9 @@ fun ChatApp() {
                 "atualizacao" ->
                     openSettings("atualizacao", "a Atualização")
                 "avisos" -> openSettings("avisos", "os Avisos")
+                "dispositivos" -> openSettings(
+                    "dispositivos", "os Dispositivos"
+                )
                 "notebook" -> openSettings(
                     "notebook", "o Notebook"
                 )
@@ -6783,6 +6796,21 @@ fun ChatApp() {
             var lastNoteSendAt by remember { mutableStateOf(0L) }
             var expandedStepId by remember {
                 mutableStateOf<Long?>(null)
+            }
+            // TV (v3.17): a TV não entrega imagem; o
+            // painel mostra o estado dela, atualizado
+            // fora da thread principal enquanto a tela
+            // estiver aberta.
+            var tvStateText by remember {
+                mutableStateOf("Buscando o estado da TV...")
+            }
+            LaunchedEffect(Unit) {
+                while (true) {
+                    tvStateText = withContext(Dispatchers.IO) {
+                        TvControl.stateSummary(context)
+                    }
+                    kotlinx.coroutines.delay(4000)
+                }
             }
 
             fun sendNotebookMouse(action: String) {
@@ -8058,7 +8086,7 @@ fun ChatApp() {
                                     "Notebook não conectado. " +
                                         "Conecte em " +
                                         "Configurações, em " +
-                                        "Notebook.",
+                                        "Dispositivos, Notebook.",
                                     style = MaterialTheme
                                         .typography.bodyMedium,
                                     color = MaterialTheme
@@ -8071,6 +8099,49 @@ fun ChatApp() {
                                 notebookSteps,
                                 "Nada no notebook ainda " +
                                     "nesta chamada."
+                            )
+                            Spacer(Modifier.height(14.dp))
+                            HorizontalDivider(
+                                color = MaterialTheme
+                                    .colorScheme.outline
+                                    .copy(alpha = 0.5f)
+                            )
+                            // ---- TV (estado, sem imagem) ----
+                            Spacer(Modifier.height(12.dp))
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.Movie,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    "TV",
+                                    style = MaterialTheme
+                                        .typography.titleMedium
+                                        .copy(
+                                            fontWeight =
+                                                FontWeight.Bold
+                                        )
+                                )
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                tvStateText,
+                                style = MaterialTheme
+                                    .typography.bodyMedium
+                            )
+                            Text(
+                                "A TV não entrega imagem; " +
+                                    "aqui é o estado dela.",
+                                style = MaterialTheme
+                                    .typography.bodyMedium,
+                                color = MaterialTheme
+                                    .colorScheme
+                                    .onSurfaceVariant
                             )
                             Spacer(Modifier.height(10.dp))
                         }
@@ -10742,7 +10813,10 @@ private fun SidebarContent(
     onConversationThemeChange: (String, String) -> Unit = { _, _ -> }
 ) {
     Column(Modifier.fillMaxHeight()) {
-        Row(
+        // TV (v3.17): controle em tela cheia, só ele;
+        // voltar pelo botão do aparelho ou pelo menu
+        // do controle (opções, Voltar).
+        if (tab != "tv") Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
@@ -10757,7 +10831,7 @@ private fun SidebarContent(
             }
         }
 
-        if (tab != "conversas") {
+        if (tab != "conversas" && tab != "tv") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -10770,6 +10844,9 @@ private fun SidebarContent(
                         tab == "personalizacao" && personalizacaoTab != "menu" ->
                             onPersonalizacaoTabChange("menu")
                         tab == "ideias" -> onTabChange("projetos")
+                        tab in setOf(
+                            "controle", "notebook", "tv"
+                        ) -> onTabChange("dispositivos")
                         else -> onTabChange("configuracoes")
                     }
                 }) {
@@ -10802,6 +10879,7 @@ private fun SidebarContent(
                         "backup" -> "Backup e restauração"
                         "respostas" -> "Respostas"
                         "voz" -> "Voz"
+                        "dispositivos" -> "Dispositivos"
                         "controle" -> "Controlar o celular"
                         "notebook" -> "Notebook"
                         "tv" -> "TV"
@@ -10819,11 +10897,18 @@ private fun SidebarContent(
         }
 
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 6.dp)
-                .navigationBarsPadding()
+            modifier = if (tab == "tv") {
+                // Altura limitada pro controle caber
+                // inteiro, sem rolar (v3.17).
+                Modifier.weight(1f).fillMaxWidth()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+            } else {
+                Modifier.weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .navigationBarsPadding()
+            }
         ) {
             when (tab) {
                 "conversas" -> {
@@ -11129,32 +11214,10 @@ private fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("voz") }
                     SidebarTab(
-                        label = "Controlar o celular",
-                        icon = Icons.Filled.TouchApp,
-                        selected = false, modifier = Modifier.fillMaxWidth(),
-                        trailing = if (PhoneControlService.isEnabled(
-                                LocalContext.current
-                            )
-                        ) "Ligado" else "Desligado"
-                    ) { onTabChange("controle") }
-                    SidebarTab(
-                        label = "Notebook",
-                        icon = Icons.Filled.Laptop,
-                        selected = false, modifier = Modifier.fillMaxWidth(),
-                        trailing = if (Notebook.isPaired(
-                                LocalContext.current
-                            )
-                        ) "Conectado" else "Não conectado"
-                    ) { onTabChange("notebook") }
-                    SidebarTab(
-                        label = "TV",
-                        icon = Icons.Filled.Movie,
-                        selected = false, modifier = Modifier.fillMaxWidth(),
-                        trailing = if (TvControl.isPaired(
-                                LocalContext.current
-                            )
-                        ) "Conectada" else "Não conectada"
-                    ) { onTabChange("tv") }
+                        label = "Dispositivos",
+                        icon = Icons.Filled.Smartphone,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("dispositivos") }
                     SidebarTab(
                         label = "Comandos", icon = Icons.Filled.Terminal,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -11218,6 +11281,36 @@ private fun SidebarContent(
                     )
                 }
 
+                "dispositivos" -> {
+                    SidebarTab(
+                        label = "Controlar o celular",
+                        icon = Icons.Filled.TouchApp,
+                        selected = false, modifier = Modifier.fillMaxWidth(),
+                        trailing = if (PhoneControlService.isEnabled(
+                                LocalContext.current
+                            )
+                        ) "Ligado" else "Desligado"
+                    ) { onTabChange("controle") }
+                    SidebarTab(
+                        label = "Notebook",
+                        icon = Icons.Filled.Laptop,
+                        selected = false, modifier = Modifier.fillMaxWidth(),
+                        trailing = if (Notebook.isPaired(
+                                LocalContext.current
+                            )
+                        ) "Conectado" else "Não conectado"
+                    ) { onTabChange("notebook") }
+                    SidebarTab(
+                        label = "TV",
+                        icon = Icons.Filled.Movie,
+                        selected = false, modifier = Modifier.fillMaxWidth(),
+                        trailing = if (TvControl.isPaired(
+                                LocalContext.current
+                            )
+                        ) "Conectada" else "Não conectada"
+                    ) { onTabChange("tv") }
+                }
+
                 "controle" -> {
                     PhoneControlSettingsSection()
                 }
@@ -11227,7 +11320,9 @@ private fun SidebarContent(
                 }
 
                 "tv" -> {
-                    TvSection()
+                    TvSection(
+                        onBack = { onTabChange("dispositivos") }
+                    )
                 }
 
                 "comandos" -> {
@@ -14379,7 +14474,7 @@ private fun FutureIdeasSection() {
  * padrão compacto das Configurações, sem bloco.
  */
 @Composable
-private fun TvSection() {
+private fun TvSection(onBack: () -> Unit = {}) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var host by remember { mutableStateOf(TvControl.host(context)) }
@@ -14409,25 +14504,10 @@ private fun TvSection() {
     var busy by remember { mutableStateOf(false) }
     var pairing by remember { mutableStateOf(false) }
 
-    Text(
-        statusText,
-        style = MaterialTheme.typography.bodyLarge.copy(
-            fontWeight = FontWeight.SemiBold
-        )
-    )
-
     // Controle remoto visual igual ao do repositório
-    // teclado (pedido do Cysarn: só a parte visual).
-    // Mesmas ferramentas tv_* de antes; nada removido.
-    Spacer(Modifier.height(10.dp))
-    if (!paired) {
-        Text(
-            "Pareie a TV abaixo para usar o controle.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(6.dp))
-    }
+    // teclado, em tela cheia e compacto (v3.17):
+    // só o controle na tela, cabendo inteiro sem
+    // rolar. Mesmas ferramentas tv_*; nada removido.
     val remoteEnabled = paired && !busy
     fun tvSend(
         name: String,
@@ -14527,8 +14607,30 @@ private fun TvSection() {
         Spacer(Modifier.height(6.dp))
     }
 
+    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(
+        Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center
+    ) {
+        // Escala proporcional à altura (e largura)
+        // disponível: o desenho tem ~830dp de altura
+        // (~934dp com o painel extra aberto) e 340dp
+        // de largura; encolhe pra caber inteiro.
+        val designHeight = if (showExtra) 934f else 830f
+        val scale = minOf(
+            1f,
+            maxHeight.value / designHeight,
+            maxWidth.value / 352f
+        ).coerceAtLeast(0.5f)
+        val baseDensity = LocalDensity.current
+        CompositionLocalProvider(
+            LocalDensity provides Density(
+                baseDensity.density * scale,
+                baseDensity.fontScale
+            )
+        ) {
     Column(
-        Modifier.fillMaxWidth()
+        Modifier.width(340.dp)
             .background(tvPanelBg, RoundedCornerShape(20.dp))
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
@@ -14886,9 +14988,64 @@ private fun TvSection() {
                 } + "  ●",
                 color = tvAccent, fontSize = 11.sp
             )
+            Text(
+                statusText,
+                color = tvMuted, fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
         }
     }
     if (showOptions || !paired) {
+    // Opções por cima da parte de baixo do controle,
+    // roláveis; o controle continua inteiro atrás.
+    Surface(
+        modifier = Modifier.align(Alignment.BottomCenter)
+            .fillMaxWidth().fillMaxHeight(0.58f),
+        color = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(
+            topStart = 18.dp, topEnd = 18.dp
+        )
+    ) {
+    Column(
+        Modifier.fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        TextButton(onClick = onBack) {
+            Icon(
+                Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(4.dp))
+            Text("Voltar")
+        }
+        Spacer(Modifier.weight(1f))
+        if (paired) {
+            TextButton(onClick = { showOptions = false }) {
+                Text("Fechar opções")
+            }
+        }
+    }
+    Text(
+        statusText,
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontWeight = FontWeight.SemiBold
+        )
+    )
+    if (!paired) {
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Pareie a TV abaixo para usar o controle.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
     Spacer(Modifier.height(10.dp))
     Button(
         onClick = {
@@ -15122,6 +15279,9 @@ private fun TvSection() {
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
+    }
+    }
+    }
     }
 
 }
@@ -15366,6 +15526,38 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Controle de TV em tela cheia e Dispositivos (v3.17.0)",
+        "O controle da TV agora abre em tela cheia, " +
+            "mais estreito e compacto, cabendo inteiro " +
+            "numa tela só, sem rolar: ao abrir, você vê " +
+            "só o controle. O botão de menu dele abre " +
+            "as opções de sempre (procurar, parear, " +
+            "testar, desconectar, revogar, diagnóstico " +
+            "e ajuda) por cima da parte de baixo, e lá " +
+            "também fica o Voltar. Nas Configurações, " +
+            "Controlar o celular, Notebook e TV agora " +
+            "ficam juntos na aba Dispositivos. O " +
+            "direcional flutuante da chamada ficou " +
+            "fluido: segurar empurrado anda contínuo, " +
+            "sem precisar empurrar várias vezes, e tem " +
+            "opção clara de esconder e de fazer ele " +
+            "voltar a aparecer na mesma chamada. Na " +
+            "tela do que ela está fazendo entrou o " +
+            "painel da TV com o estado dela (ligada, " +
+            "aplicativo, volume, entrada), atualizado " +
+            "enquanto a tela estiver aberta; a TV não " +
+            "entrega imagem, então ali é estado, não " +
+            "prévia. Controlando a TV, ela confere o " +
+            "estado antes e depois de cada comando, " +
+            "espera a TV responder entre os passos, " +
+            "reconecta e tenta acordar a TV sozinha " +
+            "sem parear de novo, digita o texto direto " +
+            "na busca da TV (nunca senhas, códigos ou " +
+            "PIN) e faz atalhos em sequência só, como " +
+            "ligar, abrir o aplicativo, esperar, buscar " +
+            "e dar play numa chamada só."
+    )
     Aviso(
         "Ela controla a TV na chamada + controle remoto (v3.16.4)",
         "Corrigido o motivo de ela reconhecer a TV " +

@@ -494,6 +494,84 @@ object ChatApi {
         }
     }
 
+
+    /** Erro HTTP de uma chamada bloqueante, com o código para o 429. */
+    class ChatHttpException(val code: Int, message: String) :
+        Exception(message)
+
+    /**
+     * Chamada bloqueante sem streaming (Lista 3, item 5: subchamada ao
+     * agente da equipe). Mesma montagem de mensagens/instrução do
+     * [streamChat], sem busca na internet. Lança [ChatHttpException]
+     * com erro em português; quem chama decide a troca automática.
+     */
+    fun completeChat(
+        provider: Provider,
+        apiKey: String,
+        accountId: String?,
+        model: String,
+        agent: AgentType?,
+        history: List<ChatMessage>,
+        temperature: Float = 0.7f,
+        memoryText: String = "",
+        brainText: String = ""
+    ): String {
+        val body = JSONObject()
+            .put("model", model)
+            .put(
+                "messages",
+                buildMessagesJson(
+                    provider, model, agent, history,
+                    "", "", memoryText, brainText
+                )
+            )
+            .put("temperature", temperature.toDouble().coerceIn(0.0, 2.0))
+            .put("stream", false)
+            .toString()
+        val request = Request.Builder()
+            .url(provider.chatCompletionsUrl(accountId))
+            .apply {
+                if (apiKey.isNotBlank()) {
+                    header("Authorization", "Bearer $apiKey")
+                }
+            }
+            .header("Content-Type", "application/json")
+            .apply {
+                if (provider.id == "openrouter") header("X-Title", "Chat")
+            }
+            .post(body.toRequestBody("application/json".toMediaType()))
+            .build()
+        client.newCall(request).execute().use { resp ->
+            val raw = resp.body?.string().orEmpty()
+            if (!resp.isSuccessful) {
+                throw ChatHttpException(
+                    resp.code, friendlyError(provider, resp.code, raw)
+                )
+            }
+            val message = JSONObject(raw)
+                .optJSONArray("choices")?.optJSONObject(0)
+                ?.optJSONObject("message")
+            val content = message?.opt("content")
+            val text = when (content) {
+                is String -> content
+                is JSONArray -> buildString {
+                    for (i in 0 until content.length()) {
+                        val part = content.optJSONObject(i) ?: continue
+                        append(part.optString("text"))
+                    }
+                }
+                else -> ""
+            }
+            if (text.isBlank()) {
+                throw ChatHttpException(
+                    0,
+                    "O ${provider.name} não devolveu texto para o agente."
+                )
+            }
+            return text
+        }
+    }
+
     private fun friendlyError(provider: Provider, code: Int, body: String): String {
         val detail = extractErrorMessage(body)
         val base = when (code) {

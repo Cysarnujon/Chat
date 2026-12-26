@@ -282,6 +282,7 @@ import com.cysarnujon.chat.ui.extractYouTubeVideos
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.control.ActionSteps
+import com.cysarnujon.chat.control.AgentTeam
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
 import com.cysarnujon.chat.control.FailureLog
@@ -609,6 +610,11 @@ fun ChatApp() {
     // Agentes criados pelo usuário como notas .md na subpasta "Agentes"
     // da pasta escolhida (convivem com os agentes embutidos).
     var noteAgents by remember { mutableStateOf<List<AgentType>>(emptyList()) }
+    // Agentes criados por ele falando/escrevendo (Lista 3, item 6),
+    // guardados no aplicativo; aparecem junto dos outros no seletor.
+    var userAgents by remember {
+        mutableStateOf<List<AgentType>>(emptyList())
+    }
     var liveModel by remember { mutableStateOf("gemini-4-live") }
     var liveCall by remember { mutableStateOf<GeminiLiveCall?>(null) }
     var callUsesLive by remember { mutableStateOf(false) }
@@ -755,6 +761,11 @@ fun ChatApp() {
     var pendingNotebookText by remember {
         mutableStateOf<Pair<String, String>?>(null)
     }
+    // Proposta de agente novo por texto (Lista 3, item 6),
+    // aguardando Sim/Não: argumentos em JSON.
+    var pendingAgentCreate by remember {
+        mutableStateOf<String?>(null)
+    }
     // E-mail para o Trevor aguardando o sim dele (v2.8).
     var pendingTrevorEmail by remember {
         mutableStateOf<Pair<String, String>?>(null)
@@ -877,6 +888,11 @@ fun ChatApp() {
         }
     }
 
+    /** Relê os agentes criados por ele (Lista 3, item 6). */
+    fun refreshUserAgents() {
+        userAgents = AgentTeam.userAgents(context)
+    }
+
     /** Habilidades do app + das notas (nome repetido: a do app ganha "(app)"). */
     fun allSkills(): List<Skill> {
         val noteNames = noteSkills.map { it.name.lowercase() }.toSet()
@@ -959,7 +975,10 @@ fun ChatApp() {
         } else cleaned
     }
 
-    /** Embutidos + agentes de nota (nome repetido ganha "(nota)" para distinguir). */
+    /**
+     * Embutidos + criados por ele + agentes de nota (nome repetido
+     * ganha "(nota)"/"(meu)" para distinguir). Lista 3, itens 5/6.
+     */
     fun allAgents(): List<AgentType> {
         val builtinNames = AGENTS.map { it.name.lowercase() }.toSet()
         val fromNotes = noteAgents.map { agent ->
@@ -967,7 +986,14 @@ fun ChatApp() {
                 agent.copy(name = agent.name + " (nota)")
             } else agent
         }
-        return AGENTS + fromNotes
+        val takenNames = (AGENTS + fromNotes)
+            .map { it.name.lowercase() }.toSet()
+        val fromUser = userAgents.map { agent ->
+            if (agent.name.lowercase() in takenNames) {
+                agent.copy(name = agent.name + " (meu)")
+            } else agent
+        }
+        return AGENTS + fromUser + fromNotes
     }
 
     /** Agente selecionado com o texto atual da nota (v3.6). */
@@ -987,6 +1013,52 @@ fun ChatApp() {
             customModelByProvider[p.id].orEmpty().trim()
         } else selected
     }
+
+    // Equipe de agentes (Lista 3, item 5): a ferramenta
+    // chamar_agente roda a subchamada com o provedor/modelo
+    // atuais, os agentes disponíveis e o Cérebro; a troca
+    // automática 429 usa os próximos provedores prontos, com
+    // o modelo que ele já escolheu para cada um.
+    SideEffect {
+        AgentTeam.selectionProvider = {
+            val current = currentProvider()
+            AgentTeam.Selection(
+                provider = current,
+                model = currentModel(),
+                agents = allAgents(),
+                brainText = brainText(),
+                memoryText = memoryText,
+                temperature = temperature,
+                autoFallback = autoFallback,
+                fallbackCandidates = PROVIDERS
+                    .filter { candidate ->
+                        candidate.id != current.id &&
+                            candidate.isReady(
+                                store.getKey(candidate.id),
+                                store.getExtra(candidate.id)
+                            )
+                    }
+                    .mapNotNull { candidate ->
+                        val chosen = modelByProvider[candidate.id]
+                            .orEmpty()
+                        val model = if (chosen == CUSTOM_MODEL) {
+                            customModelByProvider[candidate.id]
+                                .orEmpty().trim()
+                        } else {
+                            chosen
+                        }.ifBlank {
+                            candidate.models.firstOrNull().orEmpty()
+                        }
+                        if (model.isBlank()) null
+                        else candidate to model
+                    }
+            )
+        }
+        AgentTeam.onAgentsChanged = {
+            scope.launch { refreshUserAgents() }
+        }
+    }
+    LaunchedEffect(Unit) { refreshUserAgents() }
 
     /**
      * Retrato da seleção atual (Modelos/Agentes/Cérebro)
@@ -1627,8 +1699,31 @@ fun ChatApp() {
                     "jeito. Se não precisar agir, responda " +
                     "normal, sem JSON."
             } else ""
+            // Equipe de agentes no texto (Lista 3, itens 5/6):
+            // ela mesma chama o agente certo ou propõe agente
+            // novo respondendo só com o JSON; o aplicativo
+            // executa, devolve o resultado e ela continua,
+            // com a passagem expansível na conversa.
+            val agentContext = AgentTeam.instruction(context) +
+                "\nNesta conversa por texto, para chamar um " +
+                "agente ou criar um agente novo, responda " +
+                "SOMENTE com este JSON, sem texto fora dele: " +
+                "{\"agente_acao\":{\"nome\":" +
+                "\"chamar_agente\",\"argumentos\":" +
+                "{\"agente\":\"Código\",\"tarefa\":" +
+                "\"...\"}}}. Nomes: chamar_agente " +
+                "{agente, tarefa}, criar_agente {nome, " +
+                "descricao, instrucoes}. O aplicativo executa " +
+                "e te devolve o resultado; aí responda normal " +
+                "juntando o que voltou, ou peça a próxima " +
+                "ação. Criar agente: o aplicativo mostra a " +
+                "proposta e pede o Sim dele na tela; não " +
+                "diga que salvou antes da confirmação. Se " +
+                "não precisar de agente, responda normal, " +
+                "sem JSON."
             val attemptContext = listOf(
-                extraWebContext, notebookContext, tvContext
+                extraWebContext, notebookContext, tvContext,
+                agentContext
             ).filter { it.isNotBlank() }.joinToString("\n\n")
             // Visão do notebook no texto (v3.10): a imagem
             // atual da tela dele entra na requisição quando
@@ -1669,10 +1764,47 @@ fun ChatApp() {
             var (finalText, errorText, errorCode) =
                 runAttempt(provider, effectiveModel, textHistory, folderContext, attemptContext)
             var via: String? = null
+            var activeProvider = provider
+            var activeModel = effectiveModel
             val notebookActions = mutableListOf<String>()
-            if ((notebookIntent || tvIntent) &&
-                errorText == null
-            ) {
+            // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
+            if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
+                val candidates = PROVIDERS.filter { candidate ->
+                    candidate.id != provider.id &&
+                        candidate.isReady(
+                            store.getKey(candidate.id), store.getExtra(candidate.id)
+                        )
+                }
+                for (candidate in candidates) {
+                    val candidateModel = modelByProvider[candidate.id].orEmpty().let {
+                        if (it == CUSTOM_MODEL) {
+                            customModelByProvider[candidate.id].orEmpty().trim()
+                        } else it
+                    }.ifBlank { candidate.models.firstOrNull().orEmpty() }
+                    if (candidateModel.isBlank()) continue
+                    streamingText = ""
+                    val attempt = runAttempt(
+                        candidate, candidateModel, textHistory,
+                        folderContext, attemptContext
+                    )
+                    if (attempt.first.isNotEmpty()) {
+                        finalText = attempt.first
+                        errorText = null
+                        activeProvider = candidate
+                        activeModel = candidateModel
+                        via = "${candidate.name} · $candidateModel (troca automática: " +
+                            "cota do ${provider.name} estourada)"
+                        break
+                    }
+                    if (attempt.third != 429) {
+                        // Erro que não é cota: para de tentar e mostra esse erro.
+                        errorText = attempt.second
+                        break
+                    }
+                }
+            }
+
+            if (errorText == null) {
                 var loopHistory = textHistory
                 var steps = 0
                 while (steps < 12) {
@@ -1687,14 +1819,20 @@ fun ChatApp() {
                             .let {
                                 it.optJSONObject("notebook_acao")
                                     ?: it.optJSONObject("tv_acao")
+                                    ?: it.optJSONObject("agente_acao")
                             }
                     } catch (_: Exception) {
                         null
                     } ?: break
                     val name = action.optString("nome")
-                    if (name !in Notebook.toolNames &&
-                        name !in TvControl.toolNames
-                    ) {
+                    val allowedHere =
+                        (notebookIntent &&
+                            name in Notebook.toolNames) ||
+                            (tvIntent &&
+                                name in TvControl.toolNames) ||
+                            name == "chamar_agente" ||
+                            name == "criar_agente"
+                    if (!allowedHere) {
                         break
                     }
                     steps++
@@ -1713,18 +1851,37 @@ fun ChatApp() {
                             "precisa_confirmacao", false
                         )
                     ) {
-                        pendingNotebookText =
-                            name to args.toString()
-                        pendingChoiceLabel =
-                            "Confirmar no notebook?"
-                        finalText = "Isso é uma ação " +
-                            "sensível no notebook. Você " +
-                            "confirma? Toque em Sim ou Não " +
-                            "aqui embaixo."
+                        if (name == "criar_agente") {
+                            // Proposta conferida + Sim dele
+                            // na tela (Lista 3, item 6).
+                            pendingAgentCreate = args.toString()
+                            pendingChoiceLabel =
+                                "Salvar o agente " +
+                                    args.optString("nome") + "?"
+                            finalText = "Montei o agente " +
+                                "novo para você conferir:\n\n" +
+                                result.optString("proposta") +
+                                "\n\nSalvar esse agente? " +
+                                "Toque em Sim ou Não aqui " +
+                                "embaixo. Se quiser mudar " +
+                                "algo, toque Não e me diga " +
+                                "o que ajustar."
+                        } else {
+                            pendingNotebookText =
+                                name to args.toString()
+                            pendingChoiceLabel =
+                                "Confirmar no notebook?"
+                            finalText = "Isso é uma ação " +
+                                "sensível no notebook. Você " +
+                                "confirma? Toque em Sim ou Não " +
+                                "aqui embaixo."
+                        }
                         break
                     }
                     val resultFrame =
-                        if (textModelSeesImage) {
+                        if (textModelSeesImage &&
+                            name in Notebook.toolNames
+                        ) {
                             withContext(Dispatchers.IO) {
                                 Notebook
                                     .captureVisionJpegBase64(
@@ -1744,9 +1901,9 @@ fun ChatApp() {
                         ),
                         ChatMessage(
                             role = "user",
-                            text = "[Resultado da ação no " +
-                                "notebook executada pelo " +
-                                "aplicativo] " + result.toString() +
+                            text = "[Resultado da ação " +
+                                "executada pelo aplicativo] " +
+                                result.toString() +
                                 "\nContinue: responda normal " +
                                 "com o que foi confirmado, ou " +
                                 "peça a próxima ação em JSON." +
@@ -1754,7 +1911,9 @@ fun ChatApp() {
                                     " A imagem anexada é a tela " +
                                         "atual do notebook: " +
                                         "enxergue e confira."
-                                } else if (!textModelSeesImage) {
+                                } else if (!textModelSeesImage &&
+                                    name in Notebook.toolNames
+                                ) {
                                     " Este modelo não aceita " +
                                         "imagem: você está sem " +
                                         "enxergar a tela do " +
@@ -1779,7 +1938,7 @@ fun ChatApp() {
                         )
                     )
                     val next = runAttempt(
-                        provider, effectiveModel, loopHistory,
+                        activeProvider, activeModel, loopHistory,
                         folderContext, attemptContext
                     )
                     if (next.first.isBlank()) {
@@ -1787,38 +1946,6 @@ fun ChatApp() {
                         break
                     }
                     finalText = next.first
-                }
-            }
-
-            // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
-            if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
-                val candidates = PROVIDERS.filter { candidate ->
-                    candidate.id != provider.id &&
-                        candidate.isReady(
-                            store.getKey(candidate.id), store.getExtra(candidate.id)
-                        )
-                }
-                for (candidate in candidates) {
-                    val candidateModel = modelByProvider[candidate.id].orEmpty().let {
-                        if (it == CUSTOM_MODEL) {
-                            customModelByProvider[candidate.id].orEmpty().trim()
-                        } else it
-                    }.ifBlank { candidate.models.firstOrNull().orEmpty() }
-                    if (candidateModel.isBlank()) continue
-                    streamingText = ""
-                    val attempt = runAttempt(candidate, candidateModel, history, folderContext, extraWebContext)
-                    if (attempt.first.isNotEmpty()) {
-                        finalText = attempt.first
-                        errorText = null
-                        via = "${candidate.name} · $candidateModel (troca automática: " +
-                            "cota do ${provider.name} estourada)"
-                        break
-                    }
-                    if (attempt.third != 429) {
-                        // Erro que não é cota: para de tentar e mostra esse erro.
-                        errorText = attempt.second
-                        break
-                    }
                 }
             }
 
@@ -2851,9 +2978,12 @@ fun ChatApp() {
                 if (result.optBoolean("precisa_confirmacao", false)) {
                     pendingCommonControl = history.toList()
                     pendingCommonControlAt = System.currentTimeMillis()
-                    finalSpeech = speech.ifBlank {
-                        "Isso é uma ação sensível. Você confirma?"
-                    }
+                    finalSpeech = result.optString("falar")
+                        .ifBlank { speech }
+                        .ifBlank {
+                            "Isso é uma ação sensível. " +
+                                "Você confirma?"
+                        }
                     break
                 }
                 if (result.optBoolean("precisa_permissao", false)) {
@@ -4499,6 +4629,71 @@ fun ChatApp() {
             }
             return
         }
+        // Agente novo por texto (Lista 3, item 6): Sim salva
+        // exatamente a proposta conferida; Não não salva nada.
+        val pendingAgent = pendingAgentCreate
+        if (pendingAgent != null && !callActive) {
+            pendingAgentCreate = null
+            if (!yes) {
+                PhoneControl.cancelAgentProposal()
+                val conv = ensureConversation()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = "Não salvei o agente. Me diga " +
+                            "o que ajustar que eu monto de novo."
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+                return
+            }
+            PhoneControl.noteUserSpeech("sim")
+            val conv = ensureConversation()
+            scope.launch {
+                val args = try {
+                    org.json.JSONObject(pendingAgent)
+                        .put("confirmado", true)
+                } catch (_: Exception) {
+                    org.json.JSONObject()
+                        .put("confirmado", true)
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context, "criar_agente", args
+                    )
+                }
+                val actions = pendingCallActions.toList()
+                pendingCallActions.clear()
+                refreshUserAgents()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = if (result.optBoolean(
+                                "ok", false
+                            )
+                        ) {
+                            "Agente \"" +
+                                args.optString("nome") +
+                                "\" salvo. Ele aparece junto " +
+                                "dos outros agentes e eu posso " +
+                                "chamá-lo na equipe. Para " +
+                                "editar ou apagar: Cérebro, " +
+                                "aba Agentes."
+                        } else {
+                            "Não consegui salvar o agente: " +
+                                result.optString("mensagem")
+                        },
+                        actions = actions
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+            }
+            return
+        }
         if (pendingTrevorEmail != null) {
             handleModeCommand(
                 if (yes) "sim" else "não", live = callUsesLive
@@ -5483,7 +5678,8 @@ fun ChatApp() {
                 }
             },
             folderLinked = saveFolderEnabled && saveFolderUri.isNotBlank(),
-            onRefreshSkills = { refreshNoteSkills() }
+            onRefreshSkills = { refreshNoteSkills() },
+            onAgentsChanged = { refreshUserAgents() }
         )
     }
 
@@ -15617,6 +15813,44 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Equipe de agentes e criar agente falando (v3.19.0)",
+        "Ela agora trabalha com uma equipe de agentes: " +
+            "quando uma parte da tarefa pede outra " +
+            "especialidade (revisar um código, escrever " +
+            "um texto, analisar, estudar), ela mesma " +
+            "chama o agente certo, sem você trocar de " +
+            "agente na mão, junta o que voltou e conta " +
+            "qual agente chamou. A passagem entre eles " +
+            "fica registrada nos passos da conversa e " +
+            "na tela do que ela está fazendo, com o " +
+            "pedido e o que voltou, para você conferir. " +
+            "Vale na conversa por texto e na chamada, " +
+            "ao vivo e comum. O agente chamado só pensa " +
+            "e responde: não controla celular, notebook " +
+            "nem TV, não pesquisa na internet e não " +
+            "chama outro agente; quem executa continua " +
+            "sendo ela, e ação sensível continua " +
+            "precisando da sua confirmação. No máximo " +
+            "4 chamadas de agente por tarefa, para não " +
+            "estourar a cota dos provedores gratuitos. " +
+            "E dá para criar agente falando: descreva " +
+            "numa frase o que ele faz (na chamada ou " +
+            "por texto), ela monta nome, descrição e " +
+            "instruções, você confere e só salva com o " +
+            "seu Sim. O agente novo aparece junto dos " +
+            "outros, pode ser escolhido no seletor e " +
+            "chamado pela equipe, fica guardado entre " +
+            "aberturas do aplicativo e pode ser editado " +
+            "ou apagado em Cérebro, aba Agentes, onde " +
+            "também dá para criar na mão. Nome igual ao " +
+            "de agente existente nunca sobrescreve sem " +
+            "avisar e confirmar, e senha, código ou PIN " +
+            "nunca entram nas instruções. Nada do que " +
+            "já existia foi removido: agentes atuais, " +
+            "seletor manual, Habilidades e Cérebro " +
+            "continuam como estavam."
+    )
     Aviso(
         "Ela desliga a chamada e sua fala aparece (v3.18.1)",
         "Correções: ela volta a encerrar a própria " +

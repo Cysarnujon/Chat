@@ -111,6 +111,23 @@ object PhoneControl {
     /** Ela desligar a própria chamada (v3.16). */
     var onEndCallRequested: (() -> Unit)? = null
 
+    /**
+     * Proposta de agente novo aguardando o "Sim" dele (Lista 3,
+     * item 6): só salva exatamente o que foi proposto/conferido.
+     */
+    @Volatile
+    private var pendingAgentProposal: JSONObject? = null
+
+    /** Ele recusou a proposta: nada é salvo. */
+    fun cancelAgentProposal() {
+        pendingAgentProposal = null
+        if (pendingSensitiveKey?.startsWith("criar_agente") == true) {
+            pendingSensitiveKey = null
+            pendingSensitiveAt = 0L
+            userConfirmed.set(false)
+        }
+    }
+
     @Volatile
     var understandingLine: String = ""
         private set
@@ -1703,6 +1720,67 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "chamar_agente",
+                    "Chama um agente especialista da equipe " +
+                        "para uma parte da tarefa, sem o " +
+                        "usuário trocar de agente na mão. " +
+                        "A tarefa deve ser completa e se " +
+                        "bastar: o agente não vê a conversa, " +
+                        "não tem ferramentas nem internet e " +
+                        "não chama outro agente. O resultado " +
+                        "volta para você conferir, juntar e " +
+                        "entregar, contando qual agente " +
+                        "chamou. Máximo de " +
+                        "${AgentTeam.MAX_CALLS} chamadas por " +
+                        "tarefa. Ação sensível continua com " +
+                        "você e com a confirmação dele.",
+                    JSONObject()
+                        .put(
+                            "agente",
+                            strProp("Nome do agente da equipe")
+                        )
+                        .put(
+                            "tarefa",
+                            strProp(
+                                "Tarefa completa para o agente"
+                            )
+                        ),
+                    listOf("agente", "tarefa")
+                )
+            )
+            .put(
+                tool(
+                    "criar_agente",
+                    "Propõe um agente novo criado falando: " +
+                        "você monta nome curto, descrição de " +
+                        "uma linha e instruções claras a " +
+                        "partir do que ele descreveu. O " +
+                        "aplicativo mostra a proposta e só " +
+                        "salva depois que ele confirmar; " +
+                        "conte a proposta para ele conferir " +
+                        "e só repita com confirmado=true " +
+                        "depois do sim dele. Nunca coloque " +
+                        "senha, código, PIN ou chave nas " +
+                        "instruções.",
+                    JSONObject()
+                        .put("nome", strProp("Nome curto do agente"))
+                        .put(
+                            "descricao",
+                            strProp("O que ele faz, em uma linha")
+                        )
+                        .put(
+                            "instrucoes",
+                            strProp(
+                                "Instruções do agente: papel, " +
+                                    "jeito de responder, limites"
+                            )
+                        )
+                        .put("confirmado", confirmed),
+                    listOf("nome", "descricao", "instrucoes")
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -2110,6 +2188,7 @@ object PhoneControl {
             "numa tela, diga de forma breve e ofereça alternativa." +
             interpretationInstruction() +
             finishAndSharedInstruction() +
+            "\n" + AgentTeam.instruction(context) +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -2136,7 +2215,7 @@ object PhoneControl {
             "tv_status|tv_tecla|tv_volume|" +
             "tv_ligar_desligar|tv_abrir_aplicativo|" +
             "tv_entrada|tv_texto|tv_sequencia|anotar_aprendizado|" +
-            "encerrar_chamada|" +
+            "encerrar_chamada|chamar_agente|criar_agente|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -2255,6 +2334,15 @@ object PhoneControl {
             "máximo 12 passos. Pedido explícito de TV é comando: " +
             "use a ferramenta tv_* certa na hora, sem " +
             "recusar nem dizer que não controla a TV. " +
+            "chamar_agente {agente, tarefa} chama um " +
+            "agente da equipe para uma parte da tarefa " +
+            "(tarefa completa; ele não tem ferramentas) " +
+            "e o resultado volta para você juntar; " +
+            "criar_agente {nome, descricao, instrucoes, " +
+            "confirmado} propõe agente novo: em " +
+            "\"falar\" conte a proposta inteira para " +
+            "ele conferir e só repita com " +
+            "confirmado=true depois do sim dele. " +
             "encerrar_chamada (só se ele pedir), voltar (uma " +
             "etapa dentro do app, sem sair dele). PRIORIDADE: " +
             "pedido de ação atual vence tudo e é executado; " +
@@ -2277,6 +2365,9 @@ object PhoneControl {
             vaultInstruction(context) +
             Notebook.instruction(context) +
             TvControl.instruction(context) +
+            "\n" + AgentTeam.instruction(
+                context ?: appContext
+            ) +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -2926,7 +3017,7 @@ object PhoneControl {
                 "atualizar_aplicativo",
                 "notebook_status", "notebook_listar", "tv_status",
                 "notebook_ler", "notebook_tela", "anotar_aprendizado",
-                "encerrar_chamada"
+                "encerrar_chamada", "chamar_agente", "criar_agente"
             )
         ) {
             setUnderstanding("Ensinando: esperando você fazer o passo")
@@ -3013,6 +3104,57 @@ object PhoneControl {
                         }
                     )
                 }
+                "chamar_agente" -> {
+                    // Equipe de agentes (Lista 3, item 5): a
+                    // principal passa a tarefa, o agente
+                    // responde sem ferramentas e o resultado
+                    // volta para ela juntar. A passagem fica
+                    // no passo (origem/detalhe) e na conversa.
+                    val tarefa = args.optString("tarefa").trim()
+                    val outcome = AgentTeam.callAgent(
+                        context,
+                        args.optString("agente"),
+                        tarefa
+                    )
+                    val quem = outcome.agentName.ifBlank {
+                        args.optString("agente")
+                    }
+                    result(
+                        outcome.ok,
+                        if (outcome.ok) {
+                            "Resultado do agente $quem:\n" +
+                                outcome.message +
+                                "\nConfira, junte com o resto " +
+                                "e entregue contando em uma " +
+                                "frase que chamou o agente " +
+                                "$quem."
+                        } else {
+                            outcome.message
+                        },
+                        extra = JSONObject()
+                            .put("agente", quem)
+                            .put("verificado", outcome.ok)
+                            .put(
+                                "origem",
+                                "Passagem da equipe: a " +
+                                    "assistente chamou o agente " +
+                                    quem +
+                                    if (outcome.via.isNotBlank()) {
+                                        " (" + outcome.via + ")"
+                                    } else {
+                                        ""
+                                    } + "."
+                            )
+                            .put(
+                                "detalhe",
+                                "Pedido para o agente " + quem +
+                                    ":\n" + tarefa.take(1200) +
+                                    "\n\nO que voltou:\n" +
+                                    outcome.message.take(3000)
+                            )
+                    )
+                }
+                "criar_agente" -> createAgent(context, args)
                 "atualizar_aplicativo" -> updateApp(
                     context, stepId
                 )
@@ -3257,6 +3399,11 @@ object PhoneControl {
             "tv_texto" -> "Digitando na TV..."
             "tv_sequencia" -> "Fazendo a sequência na TV..."
             "anotar_aprendizado" -> "Anotando o aprendizado..."
+            "chamar_agente" -> "Chamando o agente " +
+                args.optString("agente") + ": " +
+                args.optString("tarefa").take(70) + "..."
+            "criar_agente" -> "Criando o agente " +
+                args.optString("nome") + "..."
             "encerrar_chamada" -> "Encerrando a chamada..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
@@ -3520,6 +3667,150 @@ object PhoneControl {
             "responder notificacao|dispensar todas|" +
             "limpar todas as notificacoes)\\b"
     )
+
+
+    /**
+     * Criar agente falando (Lista 3, item 6): a proposta (nome,
+     * descrição, instruções) é mostrada e só salva depois do "Sim"
+     * dele observado pelo aplicativo — igual à ação sensível. Nome
+     * igual ao de agente embutido/nota não sobrescreve; nome igual
+     * ao de agente criado por ele só substitui com o Sim, avisando.
+     */
+    private fun createAgent(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        val nome = args.optString("nome").trim()
+        val descricao = args.optString("descricao").trim()
+        val instrucoes = args.optString("instrucoes").trim()
+        val confirmado = args.optBoolean("confirmado", false)
+        if (nome.isBlank() || instrucoes.isBlank()) {
+            return result(
+                false,
+                "Faltou nome ou instruções do agente novo. " +
+                    "Monte a proposta completa e chame de novo.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        val existentes = AgentTeam.availableAgents(context)
+        val mesmoNome = existentes.firstOrNull {
+            it.name.equals(nome, ignoreCase = true)
+        }
+        val ehMeu = mesmoNome != null &&
+            AgentTeam.userAgents(context).any { it.id == mesmoNome.id }
+        if (mesmoNome != null && !ehMeu) {
+            return result(
+                false,
+                "Já existe um agente chamado \"$nome\" " +
+                    "(${mesmoNome.description}). Não sobrescrevo " +
+                    "agente embutido ou de nota: proponha outro " +
+                    "nome para ele conferir.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        val proposta = "Agente: $nome\n" +
+            "O que faz: " +
+            descricao.ifBlank { "Agente criado por você" } +
+            "\nInstruções: $instrucoes" +
+            if (ehMeu) {
+                "\nAtenção: já existe um agente seu com esse " +
+                    "nome; salvar substitui o atual."
+            } else {
+                ""
+            }
+        val key = "criar_agente:" + nome.lowercase()
+        if (!confirmado) {
+            pendingAgentProposal = JSONObject()
+                .put("nome", nome)
+                .put("descricao", descricao)
+                .put("instrucoes", instrucoes)
+                .put("substituir", ehMeu)
+            pendingSensitiveKey = key
+            pendingSensitiveAt = System.currentTimeMillis()
+            userConfirmed.set(false)
+            return result(
+                false,
+                "PROPOSTA DE AGENTE NOVO (ainda não salvo):\n" +
+                    proposta +
+                    "\nConte a proposta para ele conferir e " +
+                    "pergunte se pode salvar. Só repita " +
+                    "criar_agente com confirmado=true depois " +
+                    "que ele disser sim/pode.",
+                extra = JSONObject()
+                    .put("precisa_confirmacao", true)
+                    .put("proposta", proposta)
+                    .put("verificado", true)
+                    .put(
+                        "falar",
+                        "Montei o agente $nome. " +
+                            descricao.ifBlank {
+                                "Agente criado por você."
+                            } +
+                            " Instruções: $instrucoes " +
+                            if (ehMeu) {
+                                "Já existe um agente seu com " +
+                                    "esse nome; salvar " +
+                                    "substitui o atual. "
+                            } else {
+                                ""
+                            } +
+                            "Posso salvar?"
+                    )
+                    .put(
+                        "origem",
+                        "Proposta de agente novo aguardando " +
+                            "o Sim dele; nada foi salvo ainda."
+                    )
+                    .put("detalhe", proposta)
+            )
+        }
+        val pendente = pendingAgentProposal
+        expirePendingSensitive()
+        if (pendente == null ||
+            !pendente.optString("nome").equals(nome, true) ||
+            pendingSensitiveKey != key ||
+            !userConfirmed.get()
+        ) {
+            // Sem proposta conferida + Sim observado, não salva:
+            // volta para a proposta, como ação sensível.
+            return createAgent(
+                context,
+                JSONObject(args.toString())
+                    .put("confirmado", false)
+            )
+        }
+        pendingAgentProposal = null
+        pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
+        userConfirmed.set(false)
+        val saved = AgentTeam.saveUserAgent(
+            context,
+            pendente.optString("nome"),
+            pendente.optString("descricao"),
+            pendente.optString("instrucoes"),
+            substituir = pendente.optBoolean("substituir", false)
+        )
+        return result(
+            saved.agent != null,
+            if (saved.agent != null) {
+                "Agente \"${saved.agent.name}\" salvo. Ele " +
+                    "aparece junto dos outros agentes e você " +
+                    "pode chamá-lo na equipe; ele pode editar " +
+                    "ou apagar em Cérebro, aba Agentes. " +
+                    "Confirme curto para ele."
+            } else {
+                saved.error ?: "Não consegui salvar o agente."
+            },
+            extra = JSONObject()
+                .put("verificado", saved.agent != null)
+                .put(
+                    "origem",
+                    "Agente novo salvo no aplicativo, " +
+                        "depois do Sim dele."
+                )
+                .put("detalhe", proposta)
+        )
+    }
 
     /**
      * Devolve o resultado de "precisa confirmar" se a ação for

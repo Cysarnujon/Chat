@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cysarnujon.chat.control.AgentTeam
 import com.cysarnujon.chat.data.Skill
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -72,7 +73,8 @@ import org.json.JSONObject
  */
 val BRAIN_TABS = listOf(
     "Memória", "Instruções", "Habilidades", "Tom", "Personalidade",
-    "Sobre você", "Regras", "Formato", "Idioma", "Aprendizados"
+    "Sobre você", "Regras", "Formato", "Idioma", "Aprendizados",
+    "Agentes"
 )
 
 /**
@@ -328,7 +330,7 @@ object LearningDiary {
      * token longo misturando letras e números. É uma rede de segurança,
      * não uma garantia — quem chama também não deve mandar segredo.
      */
-    private fun looksLikeSecret(text: String): Boolean {
+    internal fun looksLikeSecret(text: String): Boolean {
         val lower = text.lowercase(Locale.ROOT)
         if (lower.contains("-----begin") || lower.contains("bearer ")) return true
         val keywordValue = Regex(
@@ -469,6 +471,7 @@ fun BrainSection(
     onDeleteSkill: (Skill) -> Unit,
     folderLinked: Boolean,
     onRefreshSkills: () -> Unit,
+    onAgentsChanged: () -> Unit = {},
     initialTab: String = "Memória"
 ) {
     var tab by remember(initialTab) { mutableStateOf(initialTab) }
@@ -599,6 +602,7 @@ fun BrainSection(
                 customPlaceholder = "Ou escreva outro formato..."
             )
             "Aprendizados" -> AprendizadosTab()
+            "Agentes" -> AgentesTab(onAgentsChanged)
             else -> BrainOptionsTab(
                 description = "Idioma das respostas. Toque numa opção ou escreva outro.",
                 options = IDIOMA_OPTIONS,
@@ -1057,6 +1061,218 @@ private fun AprendizadosTab() {
             },
             dismissButton = {
                 TextButton(onClick = { editing = null }) { Text("Cancelar") }
+            }
+        )
+    }
+}
+
+/**
+ * Aba "Agentes" (Lista 3, item 6): agentes criados pelo usuário —
+ * falando na chamada, escrevendo na conversa ou aqui na mão. Dá para
+ * criar, editar e apagar; os embutidos e os das notas continuam como
+ * estavam, no seletor de agente. [onAgentsChanged] avisa a tela para
+ * reler a lista do seletor.
+ */
+@Composable
+private fun AgentesTab(onAgentsChanged: () -> Unit) {
+    val context = LocalContext.current
+    var agents by remember { mutableStateOf(AgentTeam.userAgents(context)) }
+    var newName by remember { mutableStateOf("") }
+    var newDesc by remember { mutableStateOf("") }
+    var newPrompt by remember { mutableStateOf("") }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var editName by remember { mutableStateOf("") }
+    var editDesc by remember { mutableStateOf("") }
+    var editPrompt by remember { mutableStateOf("") }
+
+    fun refresh() {
+        agents = AgentTeam.userAgents(context)
+        onAgentsChanged()
+    }
+
+    Text(
+        "Agentes criados por você. Peça na conversa ou na chamada: " +
+            "\"cria um agente que...\" — ela propõe nome e instruções " +
+            "e só salva com o seu Sim. Aqui você cria na mão, edita e " +
+            "apaga. Ela também chama esses agentes sozinha quando a " +
+            "tarefa pede (equipe de agentes).",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(14.dp))
+    OutlinedTextField(
+        value = newName,
+        onValueChange = { newName = it },
+        label = { Text("Nome do agente novo") },
+        placeholder = { Text("Ex.: Revisor de textos") },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        singleLine = true
+    )
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(
+        value = newDesc,
+        onValueChange = { newDesc = it },
+        label = { Text("O que ele faz (uma linha)") },
+        placeholder = { Text("Ex.: Revisa e corrige textos") },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        singleLine = true
+    )
+    Spacer(Modifier.height(10.dp))
+    OutlinedTextField(
+        value = newPrompt,
+        onValueChange = { newPrompt = it },
+        label = { Text("Instruções do agente") },
+        placeholder = {
+            Text("Ex.: Você revisa textos em português, corrige " +
+                "ortografia e devolve a versão corrigida com o que mudou.")
+        },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
+        shape = RoundedCornerShape(14.dp)
+    )
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = {
+            val result = AgentTeam.saveUserAgent(
+                context, newName, newDesc, newPrompt,
+                substituir = false
+            )
+            if (result.agent == null) {
+                Toast.makeText(
+                    context,
+                    result.error ?: "Não salvou o agente.",
+                    Toast.LENGTH_LONG
+                ).show()
+            } else {
+                newName = ""
+                newDesc = ""
+                newPrompt = ""
+                refresh()
+            }
+        },
+        enabled = newName.isNotBlank() && newPrompt.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Criar agente")
+    }
+    Spacer(Modifier.height(16.dp))
+    if (agents.isEmpty()) {
+        Text(
+            "Nenhum agente criado ainda.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+        )
+    }
+    agents.forEach { agent ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 9.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    agent.name,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    agent.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = {
+                    editingId = agent.id
+                    editName = agent.name
+                    editDesc = agent.description
+                    editPrompt = agent.systemPrompt
+                }
+            ) {
+                Icon(
+                    Icons.Filled.Edit,
+                    contentDescription = "Editar agente",
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(
+                onClick = {
+                    if (AgentTeam.deleteUserAgent(context, agent.id)) {
+                        refresh()
+                    }
+                }
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Apagar agente",
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+
+    val currentId = editingId
+    if (currentId != null) {
+        AlertDialog(
+            onDismissRequest = { editingId = null },
+            title = { Text("Editar agente") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = editName,
+                        onValueChange = { editName = it },
+                        label = { Text("Nome") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(13.dp),
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editDesc,
+                        onValueChange = { editDesc = it },
+                        label = { Text("O que ele faz") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(13.dp),
+                        singleLine = true
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = editPrompt,
+                        onValueChange = { editPrompt = it },
+                        label = { Text("Instruções") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp),
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val result = AgentTeam.updateUserAgent(
+                            context, currentId, editName, editDesc,
+                            editPrompt
+                        )
+                        if (result.agent != null) {
+                            editingId = null
+                            refresh()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                result.error ?: "Não salvou o agente.",
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    },
+                    enabled = editName.isNotBlank() &&
+                        editPrompt.isNotBlank()
+                ) { Text("Salvar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingId = null }) {
+                    Text("Cancelar")
+                }
             }
         )
     }

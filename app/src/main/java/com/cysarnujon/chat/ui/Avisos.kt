@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.28" to "Sim que destrava: botão, sim digitado e sim falado executam a ação guardada 1 vez; texto interno de permissão nunca aparece na conversa, vira pergunta com Sim e Não. Ação em texto solto é resgatada. Modelo escolhido no seletor é respeitado, sem rebaixar para modelo leve. Pedir gerar outra versão vai para correção pelo GitHub, não para o atalho de atualizar.",
         "v3.23.27" to "Execuções claras e sem limite: ela continua até terminar, sem teto de 12 ações; bloco com cerca de 5 itens, rolagem dentro dele e opção de expandir; detalhe de cada execução ao tocar, em tempo real e depois; sinal de Terminou, Parou por erro ou Esperando sua confirmação. GitHub: leitura por partes, busca com trecho e recusa que ensina o trecho certo.",
         "v3.23.26" to "Resgate do JSON de ação: aspa ou chave a mais ou a menos no fim não quebra mais a ação nem aparece cru na conversa; ela conserta a pontuação, tenta de novo sozinha 1 vez e só então avisa. Aba nas Configurações é código da tela, não arquivo .md.",
         "v3.23.25" to "Ela cria arquivo novo pelo GitHub: na mesma proposta, marcado como novo, conteúdo inteiro para você conferir antes do Sim; no máximo 4 por proposta, nunca sobrescreve arquivo que já existe.",
@@ -289,6 +290,35 @@ fun AvisosSection(
         }
         return
     }
+
+    Aviso(
+        "Sim que destrava e modelo respeitado (v3.23.28)",
+        "Quando uma ferramenta está em " +
+            "perguntar, aparece a pergunta com " +
+            "botões Sim e Não, e o texto " +
+            "interno da permissão nunca entra " +
+            "na conversa. Botão Sim, sim " +
+            "digitado e sim falado executam a " +
+            "ação guardada 1 vez; Não cancela. " +
+            "Se ela responder a ação em texto " +
+            "solto, o aplicativo resgata e " +
+            "executa ou avisa claro, sem gravar " +
+            "o texto cru. O modelo que você " +
+            "escolheu no seletor fica: mensagem " +
+            "curta como sim não troca mais para " +
+            "modelo leve; imagem com modelo que " +
+            "não enxerga continua indo para " +
+            "modelo que enxerga, e cota " +
+            "estourada continua trocando de " +
+            "provedor. Pedir para gerar ou " +
+            "fazer outra versão vai para " +
+            "correção pelo GitHub; o atalho de " +
+            "atualizar só baixa a versão já " +
+            "publicada e, se já estiver " +
+            "atualizado, diz a versão instalada " +
+            "e a última publicada, sem pedir " +
+            "sim à toa."
+    )
 
     Aviso(
         "Execuções claras e sem limite (v3.23.27)",

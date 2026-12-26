@@ -638,12 +638,136 @@ private fun actionTitleOf(entry: String): String =
 private fun actionDetailOf(entry: String): String =
     entry.substringAfter(ACTION_DETAIL_SEP, "")
 
-/** O texto tenta ser uma ação em JSON (mesmo que inválida)? */
+/** Ferramentas conhecidas no formato solto nome {args} (v3.23.28). */
+private val LOOSE_TOOL_NAMES = setOf(
+    "atualizar_aplicativo", "chamar_agente", "criar_agente",
+    "gerar_avatar_agente", "tarefa_segundo_plano",
+    "registrar_iniciativa", "resumo_do_dia",
+    "propor_habilidade", "propor_correcao_habilidade",
+    "plano_tarefa", "pesquisa_profunda", "buscar_conversas",
+    "foco_pesquisa", "organizar_topicos", "github_ler",
+    "github_propor_correcao", "github_enviar_correcao",
+    "abrir_aplicativo", "tocar", "tocar_longo", "escrever",
+    "deslizar", "voltar", "captura_tela", "ver_tela",
+    "listar_pasta", "ler_nota", "pesquisar_internet",
+    "encerrar_chamada", "notebook_status",
+    "notebook_executar", "notebook_listar", "notebook_ler",
+    "notebook_escrever", "notebook_mouse", "notebook_teclas",
+    "notebook_tela", "tv_status", "tv_tecla", "tv_volume",
+    "tv_ligar_desligar", "tv_abrir_aplicativo", "tv_entrada",
+    "tv_texto", "tv_sequencia"
+)
+
+private val LOOSE_ACTION_REGEX = Regex(
+    "^([a-z][a-z0-9_]*)\\s*\\{([\\s\\S]*)\\}\\.?$"
+)
+
+/** O texto tenta ser uma ação, em JSON ou solta (v3.23.28)? */
 private fun attemptedActionJson(text: String): Boolean {
     val t = stripJsonFence(text)
-    return t.contains("\"agente_acao\"") ||
+    if (t.contains("\"agente_acao\"") ||
         t.contains("\"notebook_acao\"") ||
         t.contains("\"tv_acao\"")
+    ) return true
+    val m = LOOSE_ACTION_REGEX.matchEntire(t.trim())
+        ?: return false
+    return m.groupValues[1] in LOOSE_TOOL_NAMES
+}
+
+/**
+ * Resgate do formato solto (v3.23.28): o modelo respondeu
+ * "atualizar_aplicativo {confirmado=true}" em texto, sem a
+ * chave agente_acao. Vira ação de verdade, com os argumentos
+ * lidos sem inventar conteúdo; null se não der para ler.
+ */
+private fun extractLooseAction(
+    text: String
+): org.json.JSONObject? {
+    val t = stripJsonFence(text).trim()
+    val m = LOOSE_ACTION_REGEX.matchEntire(t) ?: return null
+    val name = m.groupValues[1]
+    if (name !in LOOSE_TOOL_NAMES) return null
+    val inside = m.groupValues[2].trim()
+    val args = org.json.JSONObject()
+    if (inside.isNotBlank()) {
+        val asJson = try {
+            org.json.JSONObject("{$inside}")
+        } catch (_: Exception) {
+            null
+        }
+        if (asJson != null) {
+            val keys = asJson.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                args.put(k, asJson.opt(k))
+            }
+        } else {
+            // chave=valor separados por vírgula, sem vírgula
+            // dentro de aspas nem de colchetes/chaves.
+            val parts = mutableListOf<String>()
+            var depth = 0
+            var inString = false
+            var start = 0
+            for (i in inside.indices) {
+                val c = inside[i]
+                when {
+                    c == '"' -> inString = !inString
+                    !inString && (c == '{' || c == '[') ->
+                        depth++
+                    !inString && (c == '}' || c == ']') ->
+                        depth--
+                    !inString && depth == 0 && c == ',' -> {
+                        parts.add(inside.substring(start, i))
+                        start = i + 1
+                    }
+                }
+            }
+            parts.add(inside.substring(start))
+            for (part in parts) {
+                val eq = part.indexOf('=')
+                val colon = part.indexOf(':')
+                val sep = when {
+                    eq > 0 && (colon < 0 || eq < colon) -> eq
+                    colon > 0 -> colon
+                    else -> return null
+                }
+                val key = part.substring(0, sep).trim()
+                    .trim('"', '\'')
+                if (!Regex("[a-zA-Z_][a-zA-Z0-9_]*")
+                        .matches(key)
+                ) return null
+                val raw = part.substring(sep + 1).trim()
+                val value: Any = when {
+                    raw == "true" -> true
+                    raw == "false" -> false
+                    raw.toLongOrNull() != null ->
+                        raw.toLong()
+                    raw.toDoubleOrNull() != null ->
+                        raw.toDouble()
+                    raw.length >= 2 &&
+                        raw.first() == '"' &&
+                        raw.last() == '"' ->
+                        raw.substring(1, raw.length - 1)
+                    raw.length >= 2 &&
+                        raw.first() == '\'' &&
+                        raw.last() == '\'' ->
+                        raw.substring(1, raw.length - 1)
+                    raw.startsWith("{") ||
+                        raw.startsWith("[") -> try {
+                        org.json.JSONTokener(raw).nextValue()
+                    } catch (_: Exception) {
+                        return null
+                    }
+                    raw.isNotBlank() -> raw
+                    else -> return null
+                }
+                args.put(key, value)
+            }
+        }
+    }
+    return org.json.JSONObject()
+        .put("nome", name)
+        .put("argumentos", args)
 }
 
 /**
@@ -653,6 +777,12 @@ private fun attemptedActionJson(text: String): Boolean {
  */
 private fun looksLikeActionJson(text: String): Boolean {
     val t = stripJsonFence(text).trimStart()
+    // Formato solto chegando: nome_da_ferramenta {...
+    val looseHead = Regex("^([a-z][a-z0-9_]*)\\s*\\{")
+        .find(t)
+    if (looseHead != null &&
+        looseHead.groupValues[1] in LOOSE_TOOL_NAMES
+    ) return true
     if (!t.startsWith("{")) return false
     if (attemptedActionJson(t)) return true
     // Começo parcial, ainda chegando: {"agente... ou {"tv...
@@ -1044,6 +1174,19 @@ fun ChatApp() {
     // pesquisa profunda) aguardando Sim/Não: nome + args.
     var pendingLista4Text by remember {
         mutableStateOf<Pair<String, String>?>(null)
+    }
+    // Permissão por ferramenta e ação genérica aguardando
+    // Sim/Não (v3.23.28): nome + argumentos guardados, para
+    // botão, sim digitado e sim falado executarem a mesma
+    // ação 1 vez. Sem isto, o texto interno da trava vazava
+    // para a conversa e o sim digitado não destravava.
+    var pendingToolText by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    // Ponte para answerChoice, declarada mais abaixo:
+    // o sim digitado em sendMessage chama por aqui.
+    var answerChoiceRef by remember {
+        mutableStateOf<((Boolean) -> Unit)?>(null)
     }
     // Lista 4, item 13: câmera ao vivo na chamada.
     var liveCameraOn by remember { mutableStateOf(false) }
@@ -2742,7 +2885,11 @@ fun ChatApp() {
                 "trecho que não viu), " +
                 "github_propor_correcao {resumo, " +
                 "mensagem_commit, alteracoes}, " +
-                "github_enviar_correcao {confirmado}. " +
+                "github_enviar_correcao {confirmado}, " +
+                "atualizar_aplicativo {} (só baixa a " +
+                "versão já publicada; gerar outra " +
+                "versão é correção pelo GitHub com " +
+                "subida de número). " +
                 "GitHub do próprio Chat: você TEM acesso " +
                 "pelo aplicativo ao repositório " +
                 "Cysarnujon/Chat quando o token está salvo " +
@@ -2845,44 +2992,37 @@ fun ChatApp() {
             // só dentro dos modelos do provedor que ele já
             // escolheu; o padrão dele não muda.
             val routedModel = run {
-                if (!Lista4.modelRouting(context) &&
-                    !Lista4.thinkMore(context)
-                ) {
-                    effectiveModel
-                } else {
-                    val lastText = textHistory
-                        .lastOrNull { it.role == "user" }
-                        ?.text.orEmpty().lowercase()
-                    val hasImage = textHistory.any { msg ->
-                        msg.attachments.any { it.isImage }
-                    }
-                    val hard = Lista4.thinkMore(context) ||
-                        lastText.length > 280 ||
-                        Regex(
-                            "explica|analisa|compara|planeja|" +
-                                "codigo|código|por que|porque"
-                        ).containsMatchIn(lastText)
-                    val models = provider.models
-                    when {
-                        hasImage -> models.firstOrNull {
+                // Modelo do seletor é escolha dele e fica
+                // (v3.23.28): mensagem curta como "sim" não
+                // rebaixa mais para modelo leve, que trocava
+                // o modelo de código escolhido por ele bem
+                // na hora de confirmar e continuar. Trocas
+                // que continuam: imagem anexada com modelo
+                // escolhido que não enxerga vai para modelo
+                // que enxerga; "pensar mais", que ele ligou
+                // de propósito, sobe para modelo forte.
+                // Cota estourada troca de provedor abaixo,
+                // como sempre.
+                val hasImage = textHistory.any { msg ->
+                    msg.attachments.any { it.isImage }
+                }
+                val models = provider.models
+                when {
+                    hasImage && !textModelSeesImage ->
+                        models.firstOrNull {
                             Regex(
                                 "vision|-vl|vl-|gemini|gpt-4o|" +
                                     "pixtral|llava"
                             ).containsMatchIn(it.lowercase())
                         } ?: effectiveModel
-                        hard -> models.firstOrNull {
+                    Lista4.thinkMore(context) ->
+                        models.firstOrNull {
                             Regex(
                                 "ultra|pro|reason|think|kimi|" +
                                     "deepseek|qwen.*max|550b|120b"
                             ).containsMatchIn(it.lowercase())
                         } ?: effectiveModel
-                        else -> models.firstOrNull {
-                            Regex(
-                                "flash|mini|light|fast|turbo|" +
-                                    "8b|7b|small"
-                            ).containsMatchIn(it.lowercase())
-                        } ?: effectiveModel
-                    }
+                    else -> effectiveModel
                 }
             }
             var (finalText, errorText, errorCode) =
@@ -2952,6 +3092,7 @@ fun ChatApp() {
                 var lastRefusedProposal = ""
                 while (true) {
                     val action = extractActionJson(finalText)
+                        ?: extractLooseAction(finalText)
                     if (action == null) {
                         if (!attemptedActionJson(finalText)) {
                             break
@@ -3021,7 +3162,8 @@ fun ChatApp() {
                                 "organizar_topicos",
                                 "github_ler",
                                 "github_propor_correcao",
-                                "github_enviar_correcao"
+                                "github_enviar_correcao",
+                                "atualizar_aplicativo"
                             )
                     if (!allowedHere) {
                         // Nome fora da lista também é ação
@@ -3118,7 +3260,16 @@ fun ChatApp() {
                     }
                     if (result.optBoolean(
                             "precisa_confirmacao", false
-                        )
+                        ) &&
+                        // Atualizar já executado (instalação
+                        // aberta no Android ou tela de
+                        // permissão aberta) não pede Sim
+                        // aqui: a confirmação é o toque em
+                        // Instalar, na tela do sistema.
+                        !(name == "atualizar_aplicativo" &&
+                            !result.optBoolean(
+                                "permissao_pergunta", false
+                            ))
                     ) {
                         if (name == "criar_agente") {
                             // Proposta conferida + Sim dele
@@ -3157,7 +3308,9 @@ fun ChatApp() {
                                 } +
                                 "\n\nToque em Sim ou Não " +
                                 "aqui embaixo."
-                        } else {
+                        } else if (
+                            name in Notebook.toolNames
+                        ) {
                             pendingNotebookText =
                                 name to args.toString()
                             pendingChoiceLabel =
@@ -3166,6 +3319,31 @@ fun ChatApp() {
                                 "sensível no notebook. Você " +
                                 "confirma? Toque em Sim ou Não " +
                                 "aqui embaixo."
+                        } else {
+                            // Permissão por ferramenta e
+                            // ação genérica (v3.23.28):
+                            // pergunta própria para
+                            // mostrar, botões Sim/Não e
+                            // ação guardada. O texto
+                            // interno da trava nunca
+                            // entra na conversa.
+                            pendingToolText =
+                                name to args.toString()
+                            val question = result
+                                .optString("falar")
+                                .ifBlank {
+                                    result.optString(
+                                        "proposta"
+                                    )
+                                }
+                                .ifBlank {
+                                    "Posso fazer isso?"
+                                }
+                            pendingChoiceLabel = question
+                            finalText = question +
+                                "\n\nToque em Sim ou Não " +
+                                "aqui embaixo, ou responda " +
+                                "sim ou não."
                         }
                         break
                     }
@@ -3254,6 +3432,7 @@ fun ChatApp() {
                 pendingChoiceLabel.isNotBlank() ||
                     pendingLista4Text != null ||
                     pendingAgentCreate != null ||
+                    pendingToolText != null ||
                     pendingNotebookText != null ->
                     "Esperando sua confirmação"
                 loopStoppedReason.isNotBlank() ->
@@ -3315,6 +3494,37 @@ fun ChatApp() {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
 
+        // Sim/Não digitado destrava a pendência (v3.23.28):
+        // vale igual ao botão e à fala. A mensagem dele
+        // entra na conversa e a ação guardada executa
+        // 1 vez, conferida pelo aplicativo; Não cancela.
+        if (attachments.isEmpty() &&
+            (pendingToolText != null ||
+                pendingLista4Text != null ||
+                pendingNotebookText != null ||
+                pendingAgentCreate != null ||
+                pendingSearchAction != null ||
+                pendingChoiceLabel.isNotBlank())
+        ) {
+            val yes = PhoneControl.isShortConfirm(trimmed)
+            val no = PhoneControl.isShortRefusal(trimmed)
+            if (yes || no) {
+                val conv = ensureConversation()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "user", text = trimmed,
+                        quotedText = quote?.second,
+                        quotedAuthor = quote?.first
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+                answerChoiceRef?.invoke(yes)
+                return
+            }
+        }
+
         // Atualizar o aplicativo por texto (v3.14): ele pediu
         // e ela não fez. O aplicativo executa a própria
         // atualização até o fim, sem depender do modelo —
@@ -3347,16 +3557,47 @@ fun ChatApp() {
                     )
                 }
                 PhoneControl.finishTask()
+                // Permissão "perguntar" (v3.23.28): vira
+                // pergunta com Sim/Não e ação guardada;
+                // o texto interno da trava nunca é
+                // gravado na conversa.
+                val asking = result.optBoolean(
+                    "permissao_pergunta", false
+                )
+                if (asking) {
+                    pendingToolText =
+                        "atualizar_aplicativo" to "{}"
+                }
                 val reply = result.optString("falar")
                     .ifBlank {
-                        result.optString("mensagem")
+                        if (asking) {
+                            "Posso atualizar o " +
+                                "aplicativo Chat?"
+                        } else {
+                            result.optString("mensagem")
+                        }
+                    } + if (asking) {
+                        "\n\nToque em Sim ou Não " +
+                            "aqui embaixo, ou responda " +
+                            "sim ou não."
+                    } else {
+                        ""
                     }
+                if (asking) {
+                    pendingChoiceLabel =
+                        "Posso atualizar o aplicativo Chat?"
+                }
                 val actions = pendingCallActions.toList()
                 pendingCallActions.clear()
                 conv.messages.add(
                     ChatMessage(
                         role = "assistant", text = reply,
-                        actions = actions
+                        actions = actions,
+                        execStatus = if (asking) {
+                            "Esperando sua confirmação"
+                        } else {
+                            ""
+                        }
                     )
                 )
                 conv.updatedAt = System.currentTimeMillis()
@@ -5340,6 +5581,20 @@ fun ChatApp() {
                 }
             }
         }
+        // Sim/Não falado destrava a ação guardada
+        // (v3.23.28), igual ao botão e ao sim digitado.
+        if (pendingToolText != null) {
+            when {
+                PhoneControl.isShortConfirm(spoken) -> {
+                    answerChoiceRef?.invoke(true)
+                    return
+                }
+                PhoneControl.isShortRefusal(spoken) -> {
+                    answerChoiceRef?.invoke(false)
+                    return
+                }
+            }
+        }
         // Modos/e-mail/comandos ativos (v2.8): o aplicativo trata
         // na hora; comando atual vence o anterior.
         if (handleModeCommand(spoken, live = false) { rest ->
@@ -5603,6 +5858,102 @@ fun ChatApp() {
             pendingSearchQuery = ""
             return
         }
+        // Ação genérica guardada (v3.23.28): permissão por
+        // ferramenta e afins. Sim executa 1 vez com o sim
+        // dele registrado; se a própria ação pedir outra
+        // confirmação, a pergunta volta com Sim/Não. Não
+        // cancela e limpa a pendência.
+        val pendingTool = pendingToolText
+        if (pendingTool != null) {
+            pendingToolText = null
+            if (!yes) {
+                PhoneControl.cancelPendingConfirmation()
+                postAssistantNote(
+                    "Não fiz. A ação foi cancelada."
+                )
+                return
+            }
+            PhoneControl.noteUserSpeech("sim")
+            scope.launch {
+                val args = try {
+                    org.json.JSONObject(pendingTool.second)
+                        .put("confirmado", true)
+                } catch (_: Exception) {
+                    org.json.JSONObject()
+                        .put("confirmado", true)
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context, pendingTool.first, args
+                    )
+                }
+                PhoneControl.finishTask()
+                val actions = pendingCallActions.toList()
+                pendingCallActions.clear()
+                val askingAgain = result.optBoolean(
+                    "precisa_confirmacao", false
+                ) && !(pendingTool.first ==
+                    "atualizar_aplicativo" &&
+                    !result.optBoolean(
+                        "permissao_pergunta", false
+                    ))
+                if (askingAgain) {
+                    pendingToolText =
+                        pendingTool.first to args.toString()
+                    val question = result
+                        .optString("falar")
+                        .ifBlank {
+                            result.optString("proposta")
+                        }
+                        .ifBlank { "Posso fazer isso?" }
+                    pendingChoiceLabel = question
+                    val conv = ensureConversation()
+                    conv.messages.add(
+                        ChatMessage(
+                            role = "assistant",
+                            text = question +
+                                "\n\nToque em Sim ou Não " +
+                                "aqui embaixo, ou " +
+                                "responda sim ou não.",
+                            actions = actions,
+                            execStatus =
+                                "Esperando sua confirmação"
+                        )
+                    )
+                    conv.updatedAt =
+                        System.currentTimeMillis()
+                    messagesVersion++
+                    persistConversations()
+                    return@launch
+                }
+                val conv = ensureConversation()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = result.optString("falar")
+                            .ifBlank {
+                                result.optString("mensagem")
+                            }
+                            .ifBlank {
+                                if (result.optBoolean(
+                                        "ok", false
+                                    )
+                                ) {
+                                    "Feito, com a sua " +
+                                        "confirmação."
+                                } else {
+                                    "Não consegui fazer."
+                                }
+                            },
+                        actions = actions
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+            }
+            return
+        }
         // Lista 4 por texto: proposta aguardando Sim/Não.
         val pendingL4 = pendingLista4Text
         if (pendingL4 != null && !callActive) {
@@ -5819,6 +6170,8 @@ fun ChatApp() {
         }
         handleCommonCallSpeech(if (yes) "sim" else "não")
     }
+
+    answerChoiceRef = { answerChoice(it) }
 
     fun startCallInner() {
         // v2.6: chamada nova só nasce depois de matar qualquer
@@ -8264,6 +8617,7 @@ fun ChatApp() {
                         pendingNotebookText != null ||
                         pendingAgentCreate != null ||
                         pendingLista4Text != null ||
+                        pendingToolText != null ||
                         pendingSearchAction != null
                     ) {
                         Row(

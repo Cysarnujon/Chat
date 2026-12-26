@@ -842,6 +842,13 @@ object PhoneControl {
         return pendingSensitiveKey == key && userConfirmed.get()
     }
 
+    /** Não dele: pendência sensível cancelada (v3.23.28). */
+    fun cancelPendingConfirmation() {
+        pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
+        userConfirmed.set(false)
+    }
+
     fun consumeConfirmation(key: String) {
         if (pendingSensitiveKey == key) {
             pendingSensitiveKey = null
@@ -2960,8 +2967,11 @@ object PhoneControl {
                     .put("verificado", true)
                     .put(
                         "falar",
-                        "Já está atualizado, na versão " +
-                            installed + ", a mais nova."
+                        "Já está atualizado. Versão " +
+                            "instalada: " + installed +
+                            ". Última publicada: " +
+                            check.latestVersion
+                                .ifBlank { installed } + "."
                     )
             )
             is Updater.CheckResult.UpdateAvailable -> {
@@ -3164,6 +3174,18 @@ object PhoneControl {
     fun isUpdateAppRequest(spoken: String): Boolean {
         if (isNegated(spoken)) return false
         val text = cleanWords(spoken)
+        // Gerar/fazer outra versão não é atualizar
+        // (v3.23.28): é correção pelo GitHub com subida de
+        // número, e vai para o modelo. O atalho só dispara
+        // para pedido claro de baixar/instalar a publicada.
+        if (Regex(
+                "\\b(gera|gerar|gere|gerado|gerada|cria|" +
+                    "criar|crie|faz|fazer|faca|monta|montar|" +
+                    "publica|publicar|nova versao para|" +
+                    "outra versao)\\b"
+            ).containsMatchIn(text) &&
+            Regex("\\bversao\\b").containsMatchIn(text)
+        ) return false
         if (Regex(
                 "\\b(atualiza|atualizar|atualize|baixa|baixar)\\b" +
                     ".{0,30}\\b(notebook|windows|whatsapp|" +
@@ -3271,7 +3293,8 @@ object PhoneControl {
                 },
                 origin = "Permissão por ferramenta " +
                     "configurada por ele (Lista 4).",
-                detail = gateMsg
+                detail = gate.optString("falar")
+                    .ifBlank { gateMsg }
             )
             return gate
         }
@@ -4508,6 +4531,20 @@ object PhoneControl {
                 "sim/pode.",
             extra = JSONObject()
                 .put("precisa_confirmacao", true)
+                .put("permissao_pergunta", true)
+                .put(
+                    "falar",
+                    if (name == "atualizar_aplicativo") {
+                        "Posso atualizar o aplicativo Chat?"
+                    } else {
+                        "Posso fazer isso: " +
+                            describeAction(name, args)
+                                .trimEnd('.', '…')
+                                .replaceFirstChar {
+                                    it.lowercase()
+                                } + "?"
+                    }
+                )
                 .put("verificado", true)
         )
     }

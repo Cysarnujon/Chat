@@ -909,261 +909,6 @@ fun ChatApp() {
         userAgents = AgentTeam.userAgents(context)
     }
 
-    // ---------- Lista 4 (v3.20) ----------
-    fun dailySummaryText(): String {
-        val today = java.text.SimpleDateFormat(
-            "dd/MM/yyyy", java.util.Locale("pt", "BR")
-        ).format(java.util.Date())
-        val recent = conversations
-            .sortedByDescending { it.updatedAt }.take(5)
-        val tasks = Lista4.bgTasks(context)
-        val sb = StringBuilder()
-        sb.append("Resumo do dia ").append(today).append(":")
-        val diary = LearningDiary.list(context).take(5)
-        if (diary.isNotEmpty()) {
-            sb.append("\nCombinado/aprendido: ")
-            sb.append(diary.joinToString("; ") { it.text })
-        }
-        val pending = tasks.filter {
-            it.status == "pendente" || it.status == "fazendo"
-        }
-        sb.append("\nPendente: ")
-        sb.append(
-            if (pending.isEmpty()) "nada em segundo plano."
-            else pending.joinToString("; ") { it.title }
-        )
-        val done = tasks.filter { it.status == "pronta" }
-            .take(5)
-        if (done.isNotEmpty()) {
-            sb.append("\nJá adiantei: ")
-            sb.append(done.joinToString("; ") { it.title })
-        }
-        if (recent.isNotEmpty()) {
-            sb.append("\nConversas recentes: ")
-            sb.append(recent.joinToString("; ") { it.title })
-        }
-        val plan = Lista4.plan(context)
-        if (plan.isNotEmpty()) {
-            sb.append("\nPlano: ")
-            sb.append(plan.mapIndexed { i, step ->
-                (i + 1).toString() + ". " + step.text +
-                    if (step.done) " (feito)" else ""
-            }.joinToString("; "))
-        }
-        return sb.toString()
-    }
-
-    fun postAssistantNote(text: String) {
-        val conv = ensureConversation()
-        conv.messages.add(
-            ChatMessage(role = "assistant", text = text)
-        )
-        conv.updatedAt = System.currentTimeMillis()
-        messagesVersion++
-        persistConversations()
-        if (appInBackground) {
-            notifyReplyDone(context, conv.title)
-        }
-    }
-
-    fun runBackgroundTask(title: String, detail: String) {
-        val task = Lista4.addBgTask(context, title, detail)
-            ?: return
-        scope.launch {
-            Lista4.updateBgTask(context, task.id, "fazendo")
-            val outcome = withContext(Dispatchers.IO) {
-                AgentTeam.callAgent(
-                    context,
-                    allAgents().firstOrNull()?.name ?: "Conversa",
-                    "Tarefa em segundo plano pedida por ele: " +
-                        title + "\nDetalhe: " + detail +
-                        "\nFaça o que der só pensando/" +
-                        "escrevendo (você não tem ferramentas) " +
-                        "e devolva o resultado pronto, curto " +
-                        "e honesto sobre o que não deu."
-                )
-            }
-            if (outcome.ok) {
-                Lista4.updateBgTask(
-                    context, task.id, "pronta", outcome.message
-                )
-                postAssistantNote(
-                    "Terminei em segundo plano: " + title +
-                        "\n\n" + outcome.message
-                )
-            } else {
-                Lista4.updateBgTask(
-                    context, task.id, "erro", outcome.message
-                )
-                postAssistantNote(
-                    "Não consegui terminar em segundo " +
-                        "plano: " + title + "\n" +
-                        outcome.message
-                )
-            }
-        }
-    }
-
-    fun organizeTopicsNow(): String {
-        val pending = Lista4.pendingTopicMessages(context)
-        if (pending.isEmpty()) {
-            return "Nada novo pra organizar nos tópicos."
-        }
-        scope.launch {
-            val batch = pending.take(40)
-            val outcome = withContext(Dispatchers.IO) {
-                AgentTeam.callAgent(
-                    context,
-                    allAgents().firstOrNull()?.name ?: "Conversa",
-                    "Você é o agente organizador de tópicos. " +
-                        "Organize as mensagens abaixo por " +
-                        "hierarquia Assunto/Subassunto. " +
-                        "Responda SÓ com linhas no formato " +
-                        "Assunto/Subassunto | resumo curto | " +
-                        "trecho da mensagem. Uma linha por " +
-                        "mensagem, sem texto fora disso.\n\n" +
-                        batch.joinToString("\n")
-                )
-            }
-            if (outcome.ok) {
-                var count = 0
-                outcome.message.lines().forEach { line ->
-                    val parts = line.split("|")
-                        .map { it.trim() }
-                    if (parts.size >= 2 &&
-                        parts[0].contains("/")
-                    ) {
-                        val existing = Lista4.topics(context)
-                            .firstOrNull { it.path == parts[0] }
-                        Lista4.saveTopic(
-                            context, parts[0], parts[1],
-                            (existing?.messageRefs ?: emptyList()) +
-                                listOfNotNull(
-                                    parts.getOrNull(2)
-                                )
-                        )
-                        count++
-                    }
-                }
-                if (count > 0) {
-                    Lista4.clearPendingTopicMessages(context)
-                    Lista4.addTopicsOrganized(context, count)
-                }
-            }
-        }
-        return "Organizando " + pending.size +
-            " mensagens nos tópicos em segundo plano."
-    }
-
-    LaunchedEffect(Unit) {
-        PhoneControl.onBackgroundTask = { title, detail ->
-            scope.launch { runBackgroundTask(title, detail) }
-        }
-        PhoneControl.onDailySummary = { dailySummaryText() }
-        PhoneControl.onSaveSkill = { name, content ->
-            if (allSkills().any {
-                    it.name.equals(name, ignoreCase = true)
-                }
-            ) {
-                "Erro: já existe habilidade com esse nome."
-            } else {
-                val skill = Skill(
-                    id = "app:" + name.lowercase() + ":" +
-                        System.currentTimeMillis(),
-                    name = name, content = content
-                )
-                appSkills = appSkills + skill
-                activeSkillIds = activeSkillIds + skill.id
-                scope.launch {
-                    store.setSkills(skillsToJson(appSkills))
-                    store.setActiveSkills(
-                        stringSetToJson(activeSkillIds)
-                    )
-                }
-                "Habilidade \"" + name +
-                    "\" guardada e ligada."
-            }
-        }
-        PhoneControl.onCorrectSkill = { name, content ->
-            val old = appSkills.firstOrNull {
-                it.name.equals(name, ignoreCase = true)
-            }
-            if (old == null) {
-                "Erro: não achei habilidade com esse nome " +
-                    "no aplicativo."
-            } else {
-                appSkills = appSkills.map {
-                    if (it.id == old.id) {
-                        it.copy(content = content)
-                    } else it
-                }
-                scope.launch {
-                    store.setSkills(skillsToJson(appSkills))
-                }
-                "Habilidade \"" + name + "\" corrigida."
-            }
-        }
-        PhoneControl.onSearchConversations = { query ->
-            val q = normalizeForSearch(query)
-            val hits = mutableListOf<String>()
-            conversations.forEach { conv ->
-                conv.messages.forEach { msg ->
-                    if (hits.size < 8 &&
-                        normalizeForSearch(msg.text)
-                            .contains(q)
-                    ) {
-                        val date = java.text.SimpleDateFormat(
-                            "dd/MM/yyyy",
-                            java.util.Locale("pt", "BR")
-                        ).format(java.util.Date(msg.createdAt))
-                        hits.add(
-                            date + " (" + conv.title + "): " +
-                                msg.text.take(220)
-                        )
-                    }
-                }
-            }
-            if (hits.isEmpty()) {
-                "Não achei nada nas conversas antigas " +
-                    "sobre \"" + query + "\"."
-            } else hits.joinToString("\n")
-        }
-        PhoneControl.onOrganizeTopics = { organizeTopicsNow() }
-        // Resumo do dia + iniciativa ao abrir (itens 1 e 3).
-        if (Lista4.dailySummaryEnabled(context) &&
-            CommandToggles.isOn(context, "resumo_dia")
-        ) {
-            val now = java.util.Calendar.getInstance()
-            val day = java.text.SimpleDateFormat(
-                "yyyy-MM-dd", java.util.Locale.US
-            ).format(now.time)
-            if (now.get(java.util.Calendar.HOUR_OF_DAY) >=
-                Lista4.dailySummaryHour(context) &&
-                Lista4.lastDailySummaryDay(context) != day
-            ) {
-                Lista4.setLastDailySummaryDay(context, day)
-                postAssistantNote(dailySummaryText())
-            }
-        }
-        if (Lista4.initiativeEnabled(context) &&
-            CommandToggles.isOn(context, "iniciativa")
-        ) {
-            val stuck = Lista4.bgTasks(context).filter {
-                it.status == "pendente"
-            }
-            stuck.take(2).forEach { task ->
-                Lista4.deleteBgTask(context, task.id)
-                runBackgroundTask(task.title, task.detail)
-            }
-            if (Lista4.pendingTopicMessages(context)
-                    .size >= 10 &&
-                CommandToggles.isOn(context, "topicos_auto")
-            ) {
-                organizeTopicsNow()
-            }
-        }
-    }
-
     /** Habilidades do app + das notas (nome repetido: a do app ganha "(app)"). */
     fun allSkills(): List<Skill> {
         val noteNames = noteSkills.map { it.name.lowercase() }.toSet()
@@ -1524,6 +1269,261 @@ fun ChatApp() {
         val json = conversationsToJson(conversations.filter { !it.temporary })
         scope.launch { store.setConversations(json) }
         if (syncNotes) syncConversationNotes()
+    }
+
+    // ---------- Lista 4 (v3.20) ----------
+    fun dailySummaryText(): String {
+        val today = java.text.SimpleDateFormat(
+            "dd/MM/yyyy", java.util.Locale("pt", "BR")
+        ).format(java.util.Date())
+        val recent = conversations
+            .sortedByDescending { it.updatedAt }.take(5)
+        val tasks = Lista4.bgTasks(context)
+        val sb = StringBuilder()
+        sb.append("Resumo do dia ").append(today).append(":")
+        val diary = LearningDiary.list(context).take(5)
+        if (diary.isNotEmpty()) {
+            sb.append("\nCombinado/aprendido: ")
+            sb.append(diary.joinToString("; ") { it.text })
+        }
+        val pending = tasks.filter {
+            it.status == "pendente" || it.status == "fazendo"
+        }
+        sb.append("\nPendente: ")
+        sb.append(
+            if (pending.isEmpty()) "nada em segundo plano."
+            else pending.joinToString("; ") { it.title }
+        )
+        val done = tasks.filter { it.status == "pronta" }
+            .take(5)
+        if (done.isNotEmpty()) {
+            sb.append("\nJá adiantei: ")
+            sb.append(done.joinToString("; ") { it.title })
+        }
+        if (recent.isNotEmpty()) {
+            sb.append("\nConversas recentes: ")
+            sb.append(recent.joinToString("; ") { it.title })
+        }
+        val plan = Lista4.plan(context)
+        if (plan.isNotEmpty()) {
+            sb.append("\nPlano: ")
+            sb.append(plan.mapIndexed { i, step ->
+                (i + 1).toString() + ". " + step.text +
+                    if (step.done) " (feito)" else ""
+            }.joinToString("; "))
+        }
+        return sb.toString()
+    }
+
+    fun postAssistantNote(text: String) {
+        val conv = ensureConversation()
+        conv.messages.add(
+            ChatMessage(role = "assistant", text = text)
+        )
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+        if (appInBackground) {
+            notifyReplyDone(context, conv.title)
+        }
+    }
+
+    fun runBackgroundTask(title: String, detail: String) {
+        val task = Lista4.addBgTask(context, title, detail)
+            ?: return
+        scope.launch {
+            Lista4.updateBgTask(context, task.id, "fazendo")
+            val outcome = withContext(Dispatchers.IO) {
+                AgentTeam.callAgent(
+                    context,
+                    allAgents().firstOrNull()?.name ?: "Conversa",
+                    "Tarefa em segundo plano pedida por ele: " +
+                        title + "\nDetalhe: " + detail +
+                        "\nFaça o que der só pensando/" +
+                        "escrevendo (você não tem ferramentas) " +
+                        "e devolva o resultado pronto, curto " +
+                        "e honesto sobre o que não deu."
+                )
+            }
+            if (outcome.ok) {
+                Lista4.updateBgTask(
+                    context, task.id, "pronta", outcome.message
+                )
+                postAssistantNote(
+                    "Terminei em segundo plano: " + title +
+                        "\n\n" + outcome.message
+                )
+            } else {
+                Lista4.updateBgTask(
+                    context, task.id, "erro", outcome.message
+                )
+                postAssistantNote(
+                    "Não consegui terminar em segundo " +
+                        "plano: " + title + "\n" +
+                        outcome.message
+                )
+            }
+        }
+    }
+
+    fun organizeTopicsNow(): String {
+        val pending = Lista4.pendingTopicMessages(context)
+        if (pending.isEmpty()) {
+            return "Nada novo pra organizar nos tópicos."
+        }
+        scope.launch {
+            val batch = pending.take(40)
+            val outcome = withContext(Dispatchers.IO) {
+                AgentTeam.callAgent(
+                    context,
+                    allAgents().firstOrNull()?.name ?: "Conversa",
+                    "Você é o agente organizador de tópicos. " +
+                        "Organize as mensagens abaixo por " +
+                        "hierarquia Assunto/Subassunto. " +
+                        "Responda SÓ com linhas no formato " +
+                        "Assunto/Subassunto | resumo curto | " +
+                        "trecho da mensagem. Uma linha por " +
+                        "mensagem, sem texto fora disso.\n\n" +
+                        batch.joinToString("\n")
+                )
+            }
+            if (outcome.ok) {
+                var count = 0
+                outcome.message.lines().forEach { line ->
+                    val parts = line.split("|")
+                        .map { it.trim() }
+                    if (parts.size >= 2 &&
+                        parts[0].contains("/")
+                    ) {
+                        val existing = Lista4.topics(context)
+                            .firstOrNull { it.path == parts[0] }
+                        Lista4.saveTopic(
+                            context, parts[0], parts[1],
+                            (existing?.messageRefs ?: emptyList()) +
+                                listOfNotNull(
+                                    parts.getOrNull(2)
+                                )
+                        )
+                        count++
+                    }
+                }
+                if (count > 0) {
+                    Lista4.clearPendingTopicMessages(context)
+                    Lista4.addTopicsOrganized(context, count)
+                }
+            }
+        }
+        return "Organizando " + pending.size +
+            " mensagens nos tópicos em segundo plano."
+    }
+
+    LaunchedEffect(Unit) {
+        PhoneControl.onBackgroundTask = { title, detail ->
+            scope.launch { runBackgroundTask(title, detail) }
+        }
+        PhoneControl.onDailySummary = { dailySummaryText() }
+        PhoneControl.onSaveSkill = { name, content ->
+            if (allSkills().any {
+                    it.name.equals(name, ignoreCase = true)
+                }
+            ) {
+                "Erro: já existe habilidade com esse nome."
+            } else {
+                val skill = Skill(
+                    id = "app:" + name.lowercase() + ":" +
+                        System.currentTimeMillis(),
+                    name = name, content = content
+                )
+                appSkills = appSkills + skill
+                activeSkillIds = activeSkillIds + skill.id
+                scope.launch {
+                    store.setSkills(skillsToJson(appSkills))
+                    store.setActiveSkills(
+                        stringSetToJson(activeSkillIds)
+                    )
+                }
+                "Habilidade \"" + name +
+                    "\" guardada e ligada."
+            }
+        }
+        PhoneControl.onCorrectSkill = { name, content ->
+            val old = appSkills.firstOrNull {
+                it.name.equals(name, ignoreCase = true)
+            }
+            if (old == null) {
+                "Erro: não achei habilidade com esse nome " +
+                    "no aplicativo."
+            } else {
+                appSkills = appSkills.map {
+                    if (it.id == old.id) {
+                        it.copy(content = content)
+                    } else it
+                }
+                scope.launch {
+                    store.setSkills(skillsToJson(appSkills))
+                }
+                "Habilidade \"" + name + "\" corrigida."
+            }
+        }
+        PhoneControl.onSearchConversations = { query ->
+            val q = normalizeForSearch(query)
+            val hits = mutableListOf<String>()
+            conversations.forEach { conv ->
+                conv.messages.forEach { msg ->
+                    if (hits.size < 8 &&
+                        normalizeForSearch(msg.text)
+                            .contains(q)
+                    ) {
+                        val date = java.text.SimpleDateFormat(
+                            "dd/MM/yyyy",
+                            java.util.Locale("pt", "BR")
+                        ).format(java.util.Date(msg.createdAt))
+                        hits.add(
+                            date + " (" + conv.title + "): " +
+                                msg.text.take(220)
+                        )
+                    }
+                }
+            }
+            if (hits.isEmpty()) {
+                "Não achei nada nas conversas antigas " +
+                    "sobre \"" + query + "\"."
+            } else hits.joinToString("\n")
+        }
+        PhoneControl.onOrganizeTopics = { organizeTopicsNow() }
+        // Resumo do dia + iniciativa ao abrir (itens 1 e 3).
+        if (Lista4.dailySummaryEnabled(context) &&
+            CommandToggles.isOn(context, "resumo_dia")
+        ) {
+            val now = java.util.Calendar.getInstance()
+            val day = java.text.SimpleDateFormat(
+                "yyyy-MM-dd", java.util.Locale.US
+            ).format(now.time)
+            if (now.get(java.util.Calendar.HOUR_OF_DAY) >=
+                Lista4.dailySummaryHour(context) &&
+                Lista4.lastDailySummaryDay(context) != day
+            ) {
+                Lista4.setLastDailySummaryDay(context, day)
+                postAssistantNote(dailySummaryText())
+            }
+        }
+        if (Lista4.initiativeEnabled(context) &&
+            CommandToggles.isOn(context, "iniciativa")
+        ) {
+            val stuck = Lista4.bgTasks(context).filter {
+                it.status == "pendente"
+            }
+            stuck.take(2).forEach { task ->
+                Lista4.deleteBgTask(context, task.id)
+                runBackgroundTask(task.title, task.detail)
+            }
+            if (Lista4.pendingTopicMessages(context)
+                    .size >= 10 &&
+                CommandToggles.isOn(context, "topicos_auto")
+            ) {
+                organizeTopicsNow()
+            }
+        }
     }
 
     val provider: Provider = PROVIDERS.firstOrNull { it.id == providerId } ?: PROVIDERS.first()
@@ -2688,13 +2688,9 @@ fun ChatApp() {
 
     // Câmera ao vivo na chamada (item 13): ele liga, aponta
     // pro ambiente e ela enxerga; sem gravar nada.
-    val cameraPermissionLauncher =
-        rememberLauncherForActivityResult(
-            ActivityResultContracts.RequestPermission()
-        ) { granted ->
-            if (granted) toggleLiveCamera()
-            else toast("Permissão de câmera negada.")
-        }
+    var launchCameraPermission by remember {
+        mutableStateOf<(() -> Unit)?>(null)
+    }
     fun toggleLiveCamera() {
         if (liveCameraOn) {
             LiveCamera.stop()
@@ -2709,9 +2705,7 @@ fun ChatApp() {
             return
         }
         if (!LiveCamera.hasPermission(context)) {
-            cameraPermissionLauncher.launch(
-                Manifest.permission.CAMERA
-            )
+            launchCameraPermission?.invoke()
             return
         }
         liveCameraOn = true
@@ -2734,6 +2728,21 @@ fun ChatApp() {
                 "o que está vendo quando ele perguntar.]",
             turnComplete = false
         )
+    }
+
+    val cameraPermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) toggleLiveCamera()
+            else toast("Permissão de câmera negada.")
+        }
+    SideEffect {
+        launchCameraPermission = {
+            cameraPermissionLauncher.launch(
+                Manifest.permission.CAMERA
+            )
+        }
     }
 
     // Resposta falada: TTS do Gemini na voz escolhida (Configurações ->

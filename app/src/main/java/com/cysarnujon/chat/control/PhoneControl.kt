@@ -150,7 +150,7 @@ object PhoneControl {
         "resumo_do_dia", "propor_habilidade",
         "propor_correcao_habilidade", "plano_tarefa",
         "pesquisa_profunda", "buscar_conversas",
-        "arquivo_editavel", "projeto", "foco_pesquisa",
+        "foco_pesquisa",
         "organizar_topicos"
     )
 
@@ -2161,56 +2161,6 @@ object PhoneControl {
             )
             .put(
                 tool(
-                    "arquivo_editavel",
-                    "Guarda um texto em arquivo editável " +
-                        "com versões: sem id cria um novo; " +
-                        "com o id de um existente, salva " +
-                        "versão nova sem apagar a anterior. " +
-                        "Use para texto longo que ele vai " +
-                        "querer editar depois. Nunca senha, " +
-                        "código, PIN ou chave.",
-                    JSONObject()
-                        .put("titulo", strProp("Título do arquivo"))
-                        .put("conteudo", strProp("Texto completo"))
-                        .put(
-                            "id",
-                            strProp(
-                                "Id do arquivo existente, " +
-                                    "só para nova versão"
-                            )
-                        ),
-                    listOf("titulo", "conteudo")
-                )
-            )
-            .put(
-                tool(
-                    "projeto",
-                    "Projetos por assunto, cada um com " +
-                        "instruções e memória próprias. " +
-                        "acao: listar (mostra os projetos), " +
-                        "ativar (usa o projeto do nome) ou " +
-                        "criar (nome, instrucoes e memoria; " +
-                        "já fica ativo). Nunca senha, código, " +
-                        "PIN ou chave nas instruções/memória.",
-                    JSONObject()
-                        .put(
-                            "acao",
-                            strProp("listar, ativar ou criar")
-                        )
-                        .put("nome", strProp("Nome do projeto"))
-                        .put(
-                            "instrucoes",
-                            strProp("Instruções do projeto")
-                        )
-                        .put(
-                            "memoria",
-                            strProp("Memória do projeto")
-                        ),
-                    listOf("acao")
-                )
-            )
-            .put(
-                tool(
                     "foco_pesquisa",
                     "Ajusta o foco das pesquisas dele: " +
                         "videos, precos, noticias, simples ou " +
@@ -2430,8 +2380,7 @@ object PhoneControl {
             "e esperar aprovação; jeito que deu certo = " +
             "propor_habilidade/correção, só com Sim; conversa " +
             "antiga = buscar_conversas; comparar fontes = " +
-            "pesquisa_profunda; guardar texto = arquivo_editavel; " +
-            "assunto próprio = projeto; foco = foco_pesquisa; " +
+            "pesquisa_profunda; foco = foco_pesquisa; " +
             "organizar = organizar_topicos {acao=organizar}; " +
             "\"já organizou?\" = organizar_topicos " +
             "{acao=consultar} (só consulta, não relança); " +
@@ -2589,7 +2538,6 @@ object PhoneControl {
             "propor_habilidade {nome,conteudo,confirmado}; " +
             "propor_correcao_habilidade {nome,conteudo,confirmado}; plano_tarefa {passos}; " +
             "pesquisa_profunda {consulta,confirmado}; buscar_conversas {consulta}; " +
-            "arquivo_editavel {titulo,conteudo,id}; projeto {acao,nome,instrucoes,memoria}; " +
             "foco_pesquisa {foco}; organizar_topicos {acao}; pedir_permissao {}. " +
             "navegar_app destinos: conversa, barra_lateral, fechar_barra, nova_conversa, " +
             "configuracoes, provedores, personalizacao, pasta, cerebro, voz, controle, " +
@@ -3319,7 +3267,6 @@ object PhoneControl {
                 "plano_tarefa", "pesquisa_profunda",
                 "propor_habilidade",
                 "propor_correcao_habilidade",
-                "arquivo_editavel", "projeto",
                 "foco_pesquisa", "organizar_topicos"
             )
         ) {
@@ -3535,10 +3482,6 @@ object PhoneControl {
                     context, args
                 )
                 "buscar_conversas" -> searchConversationsTool(args)
-                "arquivo_editavel" -> editableDocTool(
-                    context, args
-                )
-                "projeto" -> projectTool(context, args)
                 "foco_pesquisa" -> researchFocusTool(
                     context, args
                 )
@@ -3829,17 +3772,6 @@ object PhoneControl {
             "buscar_conversas" ->
                 "Procurando nas conversas antigas: " +
                     args.optString("consulta").take(60) + "..."
-            "arquivo_editavel" -> "Salvando o arquivo \"" +
-                args.optString("titulo").take(60) + "\"..."
-            "projeto" -> when (
-                normalize(args.optString("acao")).trim()
-            ) {
-                "criar", "novo" -> "Criando o projeto " +
-                    args.optString("nome") + "..."
-                "ativar", "usar", "abrir" -> "Ativando o projeto " +
-                    args.optString("nome") + "..."
-                else -> "Listando os projetos..."
-            }
             "foco_pesquisa" -> "Ajustando o foco da pesquisa..."
             "organizar_topicos" -> if (
                 args.optString("acao") == "consultar"
@@ -4847,239 +4779,6 @@ object PhoneControl {
                 )
                 .put("detalhe", text.take(3000))
         )
-    }
-
-    /** Arquivo editável com versões (item 12). */
-    private fun editableDocTool(
-        context: Context,
-        args: JSONObject
-    ): JSONObject {
-        val titulo = args.optString("titulo").trim()
-        val conteudo = args.optString("conteudo").trim()
-        val id = args.optString("id").trim()
-        if (titulo.isBlank() || conteudo.isBlank()) {
-            return result(
-                false,
-                "Faltou título ou conteúdo do arquivo. " +
-                    "Monte os dois e chame de novo.",
-                extra = JSONObject().put("verificado", true)
-            )
-        }
-        if (LearningDiary.looksLikeSecret("$titulo $conteudo")) {
-            return secretRefusal("o arquivo")
-        }
-        val saved = Lista4.saveDoc(context, titulo, conteudo, id)
-            ?: return result(
-                false,
-                "Não consegui salvar o arquivo \"$titulo\": " +
-                    "id não encontrado, limite de arquivos " +
-                    "ou texto parecendo segredo. Nada foi " +
-                    "salvo; conte com honestidade.",
-                extra = JSONObject().put("verificado", true)
-            )
-        return result(
-            true,
-            "Arquivo editável \"$titulo\" salvo (id " +
-                "${saved.id}, ${saved.versions.size} " +
-                "versão/versões). Diga curto que guardou; " +
-                "para editar depois, use o mesmo id, que " +
-                "vira versão nova sem apagar a anterior.",
-            extra = JSONObject()
-                .put("verificado", true)
-                .put("id", saved.id)
-                .put("versoes", saved.versions.size)
-                .put(
-                    "origem",
-                    "Arquivo editável guardado no " +
-                        "aplicativo Chat, com versões."
-                )
-                .put("detalhe", conteudo.take(2000))
-        )
-    }
-
-    /**
-     * Projetos por assunto (item 8): listar, ativar ou criar
-     * direto (não é ação sensível), sem segredo e sem
-     * sobrescrever projeto existente sem ele saber.
-     */
-    private fun projectTool(
-        context: Context,
-        args: JSONObject
-    ): JSONObject {
-        val acao = normalize(args.optString("acao")).trim()
-            .ifBlank { "listar" }
-        val nome = args.optString("nome").trim()
-        val instrucoes = args.optString("instrucoes").trim()
-        val memoria = args.optString("memoria").trim()
-        val projects = Lista4.projects(context)
-        return when (acao) {
-            "listar", "lista" -> {
-                if (projects.isEmpty()) {
-                    result(
-                        true,
-                        "Nenhum projeto ainda. Se ele " +
-                            "quiser, crie um com projeto " +
-                            "acao=criar, nome, instrucoes " +
-                            "e memoria.",
-                        extra = JSONObject()
-                            .put("verificado", true)
-                    )
-                } else {
-                    val activeId =
-                        Lista4.activeProjectId(context)
-                    val lines = projects.joinToString("\n") {
-                        "- " + it.name +
-                            (if (it.id == activeId) {
-                                " (ativo)"
-                            } else {
-                                ""
-                            }) +
-                            if (it.instructions.isNotBlank()) {
-                                ": " +
-                                    it.instructions.take(80)
-                            } else {
-                                ""
-                            }
-                    }
-                    result(
-                        true,
-                        "Projetos dele:\n$lines\nConte os " +
-                            "nomes e qual está ativo.",
-                        extra = JSONObject()
-                            .put("verificado", true)
-                            .put(
-                                "origem",
-                                "Projetos guardados no " +
-                                    "aplicativo Chat."
-                            )
-                            .put("detalhe", lines)
-                    )
-                }
-            }
-            "criar", "novo" -> {
-                if (nome.isBlank()) {
-                    return result(
-                        false,
-                        "Faltou o nome do projeto novo.",
-                        extra = JSONObject()
-                            .put("verificado", true)
-                    )
-                }
-                if (LearningDiary.looksLikeSecret(
-                        "$nome $instrucoes $memoria"
-                    )
-                ) {
-                    return secretRefusal("o projeto")
-                }
-                val existing = projects.firstOrNull {
-                    it.name.equals(nome, ignoreCase = true)
-                }
-                if (existing != null) {
-                    return result(
-                        false,
-                        "Já existe um projeto chamado " +
-                            "\"${existing.name}\"; não " +
-                            "sobrescrevi nada. Para usar " +
-                            "ele, projeto acao=ativar; para " +
-                            "outro, escolha outro nome.",
-                        extra = JSONObject()
-                            .put("verificado", true)
-                    )
-                }
-                val created = Lista4.saveProject(
-                    context, nome, instrucoes, memoria
-                ) ?: return result(
-                    false,
-                    "Não consegui criar o projeto " +
-                        "\"$nome\": limite de projetos ou " +
-                        "texto parecendo segredo. Nada foi " +
-                        "criado; conte com honestidade.",
-                    extra = JSONObject().put("verificado", true)
-                )
-                Lista4.setActiveProjectId(context, created.id)
-                result(
-                    true,
-                    "Projeto \"$nome\" criado e já ativo. " +
-                        "Diga curto que criou e que as " +
-                        "instruções/memória dele valem " +
-                        "neste projeto.",
-                    extra = JSONObject()
-                        .put("verificado", true)
-                        .put(
-                            "origem",
-                            "Projeto criado no aplicativo Chat."
-                        )
-                        .put(
-                            "detalhe",
-                            "$nome\n$instrucoes\n$memoria"
-                        )
-                )
-            }
-            "ativar", "usar", "abrir" -> {
-                if (nome.isBlank()) {
-                    return result(
-                        false,
-                        "Faltou o nome do projeto para ativar.",
-                        extra = JSONObject()
-                            .put("verificado", true)
-                    )
-                }
-                val found = projects.firstOrNull {
-                    it.name.equals(nome, ignoreCase = true)
-                } ?: return result(
-                    false,
-                    "Não achei projeto chamado \"$nome\"." +
-                        if (projects.isEmpty()) {
-                            " Ainda não há projeto nenhum."
-                        } else {
-                            " Os que existem: " +
-                                projects.joinToString(", ") {
-                                    it.name
-                                } + "."
-                        } +
-                        " Pergunte qual ele quer, sem " +
-                        "inventar projeto.",
-                    extra = JSONObject().put("verificado", true)
-                )
-                Lista4.setActiveProjectId(context, found.id)
-                result(
-                    true,
-                    "Projeto \"${found.name}\" ativado." +
-                        if (found.instructions.isNotBlank()) {
-                            " Instruções dele: " +
-                                found.instructions.take(600)
-                        } else {
-                            ""
-                        } +
-                        if (found.memory.isNotBlank()) {
-                            " Memória dele: " +
-                                found.memory.take(600)
-                        } else {
-                            ""
-                        } +
-                        " Diga curto que ativou e siga " +
-                        "essas instruções neste projeto.",
-                    extra = JSONObject()
-                        .put("verificado", true)
-                        .put(
-                            "origem",
-                            "Projeto ativado no aplicativo Chat."
-                        )
-                        .put(
-                            "detalhe",
-                            found.name + "\n" +
-                                found.instructions + "\n" +
-                                found.memory
-                        )
-                )
-            }
-            else -> result(
-                false,
-                "Ação de projeto desconhecida: \"$acao\". " +
-                    "Use listar, ativar ou criar.",
-                extra = JSONObject().put("verificado", true)
-            )
-        }
     }
 
     /** Foco da pesquisa por tipo (item 15). */

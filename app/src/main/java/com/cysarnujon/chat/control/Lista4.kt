@@ -11,9 +11,9 @@ import org.json.JSONObject
 /**
  * Lista 4 (iniciativa e organização): armazenamento local dos itens
  * novos — tarefas em segundo plano, conversa da equipe, repasses entre
- * agentes, projetos, arquivos editáveis com versões, permissões por
- * ferramenta, tópicos, plano numerado, resumo de conversa longa e
- * preferências de modelo/pesquisa.
+ * agentes, permissões por ferramenta, tópicos, plano numerado, resumo
+ * de conversa longa e preferências de modelo/pesquisa. (Projetos e
+ * Documentos foram apagados na v3.23.22, a pedido do usuário.)
  *
  * Tudo fica num SharedPreferences próprio ("lista4"), em JSON, sem
  * nenhuma chave/segredo. Quem usa (MainActivity, PhoneControl,
@@ -23,8 +23,8 @@ import org.json.JSONObject
  * Regras de segurança:
  * - texto que pareça senha/código/PIN/chave (mesma heurística do
  *   [LearningDiary.looksLikeSecret]) NÃO é guardado em tarefa,
- *   mensagem da equipe, repasse, projeto, arquivo, tópico, plano nem
- *   resumo compactado — a função retorna null/false ou ignora;
+ *   mensagem da equipe, repasse, tópico, plano nem resumo
+ *   compactado — a função retorna null/false ou ignora;
  * - toda leitura de JSON é defensiva (runCatching + opt*): dado
  *   corrompido vira lista vazia/valor padrão, nunca quebra o app;
  * - tetos de quantidade e de tamanho em tudo, para o armazenamento
@@ -73,29 +73,6 @@ object Lista4 {
         val createdAt: Long,
         val working: Boolean
     )
-
-    /** Projeto por assunto: instruções + memória próprias. */
-    data class Project(
-        val id: String,
-        val name: String,
-        val instructions: String,
-        val memory: String,
-        val createdAt: Long
-    )
-
-    /**
-     * Arquivo editável com versões: [versions] são os conteúdos, do
-     * mais antigo ao mais novo; a última é a atual.
-     */
-    data class DocFile(
-        val id: String,
-        val title: String,
-        val versions: List<String>,
-        val updatedAt: Long
-    ) {
-        /** Conteúdo atual (última versão), ou "" se não houver. */
-        val currentContent: String get() = versions.lastOrNull().orEmpty()
-    }
 
     /**
      * Nó de tópico organizado em segundo plano. [path] é a hierarquia
@@ -150,9 +127,6 @@ object Lista4 {
     private const val MAX_BG_TASKS = 60
     private const val MAX_TEAM_MSGS_PER_THREAD = 200
     private const val MAX_HANDOFFS = 80
-    private const val MAX_PROJECTS = 30
-    private const val MAX_DOCS = 40
-    private const val MAX_DOC_VERSIONS = 20
     private const val MAX_TOPICS = 200
     private const val MAX_TOPIC_REFS = 30
     private const val MAX_PENDING_TOPIC_MSGS = 300
@@ -164,16 +138,12 @@ object Lista4 {
     private const val RESULT_CAP = 4_000
     private const val MSG_CAP = 4_000
     private const val NAME_CAP = 80
-    private const val PROJECT_TEXT_CAP = 4_000
-    private const val DOC_TITLE_CAP = 120
-    private const val DOC_CONTENT_CAP = 20_000
     private const val TOPIC_PATH_CAP = 120
     private const val TOPIC_SUMMARY_CAP = 600
     private const val TOPIC_REF_CAP = 160
     private const val PENDING_MSG_CAP = 500
     private const val PLAN_STEP_CAP = 240
     private const val COMPACT_CAP = 4_000
-    private const val PROJECT_CONTEXT_CAP = 6_000
 
     // ---------- base ----------
 
@@ -559,243 +529,6 @@ object Lista4 {
             prefs(context).edit()
                 .putStringSet("working_agents", current).apply()
         }
-    }
-
-    // ---------- projetos por assunto ----------
-
-    /** Projetos, mais recentes primeiro. */
-    @Synchronized
-    fun projects(context: Context): List<Project> {
-        val arr = loadArray(context, "projects")
-        val out = mutableListOf<Project>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val id = o.optString("id")
-            val name = o.optString("name")
-            if (id.isBlank() || name.isBlank()) continue
-            out.add(
-                Project(
-                    id = id,
-                    name = name,
-                    instructions = o.optString("instructions"),
-                    memory = o.optString("memory"),
-                    createdAt = o.optLong("createdAt", 0L)
-                )
-            )
-        }
-        return out.sortedByDescending { it.createdAt }
-    }
-
-    private fun saveProjects(context: Context, items: List<Project>) {
-        val arr = JSONArray()
-        items.take(MAX_PROJECTS).forEach { p ->
-            arr.put(
-                JSONObject()
-                    .put("id", p.id)
-                    .put("name", p.name)
-                    .put("instructions", p.instructions)
-                    .put("memory", p.memory)
-                    .put("createdAt", p.createdAt)
-            )
-        }
-        saveArray(context, "projects", arr)
-    }
-
-    /**
-     * Cria um projeto (sem [id]) ou edita o de [id] existente,
-     * mantendo a data de criação. Retorna null se o nome ficar vazio,
-     * se algum campo parecer segredo, se o [id] não existir ou se o
-     * teto de projetos já tiver sido atingido.
-     */
-    @Synchronized
-    fun saveProject(
-        context: Context,
-        name: String,
-        instructions: String,
-        memory: String,
-        id: String = ""
-    ): Project? {
-        val cleanName = cleanLine(name, NAME_CAP)
-        val cleanInstructions = instructions.trim().take(PROJECT_TEXT_CAP)
-        val cleanMemory = memory.trim().take(PROJECT_TEXT_CAP)
-        if (cleanName.isBlank() || secret(cleanName) ||
-            secret(cleanInstructions) || secret(cleanMemory)
-        ) {
-            return null
-        }
-        val items = projects(context).toMutableList()
-        val idx = if (id.isBlank()) -1
-        else items.indexOfFirst { it.id == id }
-        if (id.isNotBlank() && idx < 0) return null
-        val project = Project(
-            id = if (idx >= 0) items[idx].id else newId(),
-            name = cleanName,
-            instructions = cleanInstructions,
-            memory = cleanMemory,
-            createdAt = if (idx >= 0) items[idx].createdAt
-            else System.currentTimeMillis()
-        )
-        if (idx >= 0) {
-            items[idx] = project
-        } else {
-            if (items.size >= MAX_PROJECTS) return null
-            items.add(0, project)
-        }
-        saveProjects(context, items)
-        return project
-    }
-
-    @Synchronized
-    fun deleteProject(context: Context, id: String): Boolean {
-        val items = projects(context).toMutableList()
-        val removed = items.removeAll { it.id == id }
-        if (removed) {
-            saveProjects(context, items)
-            if (activeProjectId(context) == id) {
-                setActiveProjectId(context, "")
-            }
-        }
-        return removed
-    }
-
-    /** Id do projeto ativo, ou "" se nenhum. */
-    fun activeProjectId(context: Context): String =
-        prefs(context).getString("active_project_id", "") ?: ""
-
-    fun setActiveProjectId(context: Context, id: String) {
-        prefs(context).edit()
-            .putString("active_project_id", id.trim().take(80)).apply()
-    }
-
-    /**
-     * Texto do projeto ativo para a instrução de sistema (nome,
-     * instruções e memória). "" se nenhum projeto estiver ativo.
-     */
-    @Synchronized
-    fun projectContext(context: Context): String {
-        val activeId = activeProjectId(context)
-        if (activeId.isBlank()) return ""
-        val project = projects(context).firstOrNull { it.id == activeId }
-            ?: return ""
-        val sb = StringBuilder()
-        sb.append("PROJETO ATIVO: ").append(project.name).append(".")
-        if (project.instructions.isNotBlank()) {
-            sb.append("\nInstruções do projeto: ")
-                .append(project.instructions)
-        }
-        if (project.memory.isNotBlank()) {
-            sb.append("\nMemória do projeto: ").append(project.memory)
-        }
-        return sb.toString().take(PROJECT_CONTEXT_CAP)
-    }
-
-    // ---------- arquivos editáveis com versões ----------
-
-    /** Arquivos, atualizados mais recentemente primeiro. */
-    @Synchronized
-    fun docs(context: Context): List<DocFile> {
-        val arr = loadArray(context, "docs")
-        val out = mutableListOf<DocFile>()
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i) ?: continue
-            val id = o.optString("id")
-            val title = o.optString("title")
-            if (id.isBlank() || title.isBlank()) continue
-            val versionsArr = o.optJSONArray("versions")
-            val versions = mutableListOf<String>()
-            if (versionsArr != null) {
-                for (j in 0 until versionsArr.length()) {
-                    versions.add(versionsArr.optString(j))
-                }
-            }
-            out.add(
-                DocFile(
-                    id = id,
-                    title = title,
-                    versions = versions.takeLast(MAX_DOC_VERSIONS),
-                    updatedAt = o.optLong("updatedAt", 0L)
-                )
-            )
-        }
-        return out.sortedByDescending { it.updatedAt }
-    }
-
-    private fun saveDocs(context: Context, items: List<DocFile>) {
-        val arr = JSONArray()
-        items.take(MAX_DOCS).forEach { d ->
-            val versions = JSONArray()
-            d.versions.takeLast(MAX_DOC_VERSIONS)
-                .forEach { versions.put(it) }
-            arr.put(
-                JSONObject()
-                    .put("id", d.id)
-                    .put("title", d.title)
-                    .put("versions", versions)
-                    .put("updatedAt", d.updatedAt)
-            )
-        }
-        saveArray(context, "docs", arr)
-    }
-
-    /**
-     * Cria um arquivo (sem [id]) ou salva no de [id] existente. Se o
-     * conteúdo mudou em relação à última versão, entra como versão
-     * nova (teto de [MAX_DOC_VERSIONS], as mais antigas saem); se não
-     * mudou, só o título/data atualizam. Retorna null se o título
-     * ficar vazio, se título/conteúdo parecerem segredo, se o [id]
-     * não existir ou se o teto de arquivos já tiver sido atingido.
-     */
-    @Synchronized
-    fun saveDoc(
-        context: Context,
-        title: String,
-        content: String,
-        id: String = ""
-    ): DocFile? {
-        val cleanTitle = cleanLine(title, DOC_TITLE_CAP)
-        val cleanContent = content.take(DOC_CONTENT_CAP)
-        if (cleanTitle.isBlank() || secret(cleanTitle) ||
-            secret(cleanContent)
-        ) {
-            return null
-        }
-        val items = docs(context).toMutableList()
-        val idx = if (id.isBlank()) -1
-        else items.indexOfFirst { it.id == id }
-        if (id.isNotBlank() && idx < 0) return null
-        val now = System.currentTimeMillis()
-        val doc = if (idx >= 0) {
-            val old = items[idx]
-            val versions = if (old.currentContent == cleanContent) {
-                old.versions
-            } else {
-                (old.versions + cleanContent).takeLast(MAX_DOC_VERSIONS)
-            }
-            old.copy(
-                title = cleanTitle,
-                versions = versions,
-                updatedAt = now
-            )
-        } else {
-            if (items.size >= MAX_DOCS) return null
-            DocFile(
-                id = newId(),
-                title = cleanTitle,
-                versions = listOf(cleanContent),
-                updatedAt = now
-            )
-        }
-        if (idx >= 0) items[idx] = doc else items.add(0, doc)
-        saveDocs(context, items)
-        return doc
-    }
-
-    @Synchronized
-    fun deleteDoc(context: Context, id: String): Boolean {
-        val items = docs(context).toMutableList()
-        val removed = items.removeAll { it.id == id }
-        if (removed) saveDocs(context, items)
-        return removed
     }
 
     // ---------- permissões por ferramenta ----------

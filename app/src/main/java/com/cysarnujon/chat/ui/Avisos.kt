@@ -42,6 +42,7 @@ import com.cysarnujon.chat.data.GEMINI_EMBEDDING_MODELS
 import com.cysarnujon.chat.data.GEMINI_LIVE_MODELS
 import com.cysarnujon.chat.data.GEMINI_TRANSCRIBE_MODELS
 import com.cysarnujon.chat.data.GEMINI_TTS_MODELS
+import com.cysarnujon.chat.data.Conversation
 import com.cysarnujon.chat.data.Store
 import com.cysarnujon.chat.net.GeminiApi
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +60,13 @@ import kotlinx.coroutines.withContext
  * Gemini", que saiu da lista de Configurações e veio para cá.
  */
 @Composable
-fun AvisosSection(store: Store, keyVersion: Int, initialTab: String = "avisos") {
+fun AvisosSection(
+    store: Store,
+    keyVersion: Int,
+    initialTab: String = "avisos",
+    conversations: List<Conversation> = emptyList(),
+    onOpenConversation: (String) -> Unit = {}
+) {
     @Composable
     fun Aviso(titulo: String, texto: String) {
         Text(
@@ -84,6 +91,8 @@ fun AvisosSection(store: Store, keyVersion: Int, initialTab: String = "avisos") 
     // v3.23.21: Não consegui, Projetos futuros e Comandos entraram
     // aqui dentro de Avisos (pedido do usuário), saindo da tela
     // principal de Configurações. Avisos e Versões ficam iguais.
+    // v3.23.22: Busca no histórico entrou aqui também, do mesmo
+    // jeito, a pedido do usuário.
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -113,15 +122,29 @@ fun AvisosSection(store: Store, keyVersion: Int, initialTab: String = "avisos") 
             onClick = { abaAvisos = "comandos" },
             label = { Text("Comandos") }
         )
+        FilterChip(
+            selected = abaAvisos == "busca",
+            onClick = { abaAvisos = "busca" },
+            label = { Text("Busca no histórico") }
+        )
     }
     Spacer(Modifier.height(16.dp))
     when (abaAvisos) {
         "nao_consegui" -> { FailureLogSection(); return }
         "projetos" -> { FutureIdeasSection(); return }
         "comandos" -> { CommandsSection(); return }
+        "busca" -> {
+            SemanticSearchSection(
+                store = store,
+                conversations = conversations,
+                onOpenConversation = onOpenConversation
+            )
+            return
+        }
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.22" to "Projetos e Documentos apagados de vez, a seu pedido; Busca no histórico dentro de Avisos. Configurações com 14 seções.",
         "v3.23.21" to "Configurações mais curta: Iniciativa e Prompts prontos dentro do Cérebro; Não consegui, Projetos futuros e Comandos dentro de Avisos.",
         "v3.23.20" to "Ganho da chamada em 1,5 na voz ao vivo; voz do aparelho já estava no máximo do Android (1,0). Ouvir mensagem também em 1,5.",
         "v3.23.19" to "Chamada no fone de ouvido, volume só no botão: multiplicador e ganho em 1,0.",
@@ -262,6 +285,23 @@ fun AvisosSection(store: Store, keyVersion: Int, initialTab: String = "avisos") 
         return
     }
 
+    Aviso(
+        "Projetos e Documentos apagados (v3.23.22)",
+        "Do jeito que você pediu: Projetos e " +
+            "Documentos foram apagados de vez do " +
+            "aplicativo, não só escondidos das " +
+            "Configurações. As telas, as " +
+            "ferramentas dela e os atalhos que " +
+            "abriam essas telas saíram junto. A " +
+            "Busca no histórico entrou aqui " +
+            "dentro de Avisos, nas abas aí em " +
+            "cima, do mesmo jeito que Não " +
+            "consegui, Projetos futuros e " +
+            "Comandos. A tela principal de " +
+            "Configurações caiu de 17 para 14 " +
+            "seções. Conversas, chaves, Cérebro " +
+            "e o resto continuam iguais."
+    )
     Aviso(
         "Configurações mais curta (v3.23.21)",
         "Do jeito que você pediu: Iniciativa e " +

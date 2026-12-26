@@ -295,14 +295,12 @@ import com.cysarnujon.chat.control.PhoneControlService
 import com.cysarnujon.chat.control.ScreenMarkers
 import com.cysarnujon.chat.control.JoystickOverlay
 import com.cysarnujon.chat.control.Lista4
-import com.cysarnujon.chat.ui.DocumentosSection
 import com.cysarnujon.chat.ui.AvisosSection
 import com.cysarnujon.chat.ui.CommandsSection
 import com.cysarnujon.chat.ui.ActiveCommandsSection
 import com.cysarnujon.chat.ui.FailureLogSection
 import com.cysarnujon.chat.ui.SaveFolderSection
 import com.cysarnujon.chat.ui.UpdateSection
-import com.cysarnujon.chat.ui.SemanticSearchSection
 import com.cysarnujon.chat.ui.PromptsSection
 import com.cysarnujon.chat.ui.UsageSection
 import com.cysarnujon.chat.ui.AnswersSection
@@ -327,7 +325,6 @@ import com.cysarnujon.chat.ui.EquipeSection
 import com.cysarnujon.chat.ui.GruposSection
 import com.cysarnujon.chat.ui.IniciativaSection
 import com.cysarnujon.chat.ui.PermissoesSection
-import com.cysarnujon.chat.ui.ProjetosSection
 import com.cysarnujon.chat.ui.TopicosSection
 import com.cysarnujon.chat.ui.NotebookSection
 import com.cysarnujon.chat.ui.TvSection
@@ -1033,10 +1030,7 @@ fun ChatApp() {
             "executar: escrever/digitar na TV é digitar na " +
             "busca dela, não é ver a tela da TV; conferir " +
             "o resultado antes de dizer que fez."
-        return listOf(
-            base, diary, aprender,
-            Lista4.projectContext(context)
-        )
+        return listOf(base, diary, aprender)
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
     }
@@ -2518,9 +2512,7 @@ fun ChatApp() {
                 "conteudo}, plano_tarefa {passos}, " +
                 "pesquisa_profunda {consulta}, " +
                 "buscar_conversas {consulta}, " +
-                "arquivo_editavel {titulo, conteudo}, " +
-                "projeto {acao, nome, instrucoes, " +
-                "memoria}, foco_pesquisa {foco}, " +
+                "foco_pesquisa {foco}, " +
                 "organizar_topicos {acao} (acao=organizar " +
                 "para organizar; acao=consultar quando ele " +
                 "perguntar se já organizou/falta muito — " +
@@ -2721,7 +2713,6 @@ fun ChatApp() {
                                 "plano_tarefa",
                                 "pesquisa_profunda",
                                 "buscar_conversas",
-                                "arquivo_editavel", "projeto",
                                 "foco_pesquisa",
                                 "organizar_topicos"
                             )
@@ -6912,9 +6903,13 @@ fun ChatApp() {
                 }
                 "respostas" ->
                     openSettings("respostas", "as Respostas")
-                "busca" -> openSettings(
-                    "busca", "a Busca no histórico"
-                )
+                "busca" -> {
+                    avisosInitialTab = "busca"
+                    openSettings(
+                        "avisos",
+                        "a Busca no histórico, dentro de Avisos"
+                    )
+                }
                 "uso" -> openSettings("uso", "o Uso de hoje")
                 "backup" -> openSettings(
                     "backup", "o Backup e restauração"

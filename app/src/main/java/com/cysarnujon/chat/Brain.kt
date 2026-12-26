@@ -651,7 +651,7 @@ fun BrainSection(
         when (tab) {
             "Memória" -> BrainTextTab(
                 description = "O que a IA deve sempre lembrar de você (nome, " +
-                    "preferências, projetos...). Vai junto de toda conversa, " +
+                    "preferências, combinados...). Vai junto de toda conversa, " +
                     "em qualquer provedor. Salva sozinho enquanto você escreve.",
                 placeholder = "Ex.: Meu nome é... Eu gosto de respostas curtas...",
                 value = memoryText,

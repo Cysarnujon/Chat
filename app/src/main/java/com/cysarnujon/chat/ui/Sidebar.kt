@@ -114,7 +114,6 @@ import com.cysarnujon.chat.ui.BackupSection
 import com.cysarnujon.chat.ui.BubbleStyleSection
 import com.cysarnujon.chat.ui.CHAT_THEMES
 import com.cysarnujon.chat.ui.CommandsSection
-import com.cysarnujon.chat.ui.DocumentosSection
 import com.cysarnujon.chat.ui.EquipeSection
 import com.cysarnujon.chat.ui.FailureLogSection
 import com.cysarnujon.chat.ui.FutureIdeasSection
@@ -124,12 +123,10 @@ import com.cysarnujon.chat.ui.LocalChatThemeStyle
 import com.cysarnujon.chat.ui.NotebookSection
 import com.cysarnujon.chat.ui.PermissoesSection
 import com.cysarnujon.chat.ui.PhoneControlSettingsSection
-import com.cysarnujon.chat.ui.ProjetosSection
 import com.cysarnujon.chat.ui.PromptsSection
 import com.cysarnujon.chat.ui.ProviderCard
 import com.cysarnujon.chat.ui.SaveFolderSection
 import com.cysarnujon.chat.ui.SecuritySection
-import com.cysarnujon.chat.ui.SemanticSearchSection
 import com.cysarnujon.chat.ui.SpacingSection
 import com.cysarnujon.chat.ui.ThemeCard
 import com.cysarnujon.chat.ui.ThemeExtras
@@ -281,7 +278,6 @@ fun SidebarContent(
                             "espacamento" -> "Espaçamento das mensagens"
                             else -> "Personalização"
                         }
-                        "busca" -> "Busca no histórico"
                         "avisos" -> "Avisos"
                         "pasta" -> "Salvar conversas numa pasta"
                         "atualizacao" -> "Atualização"
@@ -302,8 +298,6 @@ fun SidebarContent(
                         "equipe" -> "Equipe"
                         "grupos" -> "Grupos"
                         "topicos" -> "Tópicos"
-                        "projetos_assunto" -> "Projetos"
-                        "documentos" -> "Documentos"
                         "iniciativa" -> "Iniciativa"
                         "permissoes" -> "Permissões"
                         "ideias" -> "Ideias"
@@ -646,15 +640,6 @@ fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("cerebro") }
                     SidebarTab(
-                        label = "Projetos", icon = Icons.Filled.Folder,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("projetos_assunto") }
-                    SidebarTab(
-                        label = "Documentos",
-                        icon = Icons.Filled.Description,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("documentos") }
-                    SidebarTab(
                         label = "Permissões",
                         icon = Icons.Filled.Security,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -676,10 +661,6 @@ fun SidebarContent(
                         label = "Respostas", icon = Icons.Filled.Thermostat,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("respostas") }
-                    SidebarTab(
-                        label = "Busca no histórico", icon = Icons.Filled.Search,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("busca") }
                     SidebarTab(
                         label = "Uso de hoje", icon = Icons.Filled.BarChart,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -716,14 +697,6 @@ fun SidebarContent(
 
                 "topicos" -> {
                     TopicosSection()
-                }
-
-                "projetos_assunto" -> {
-                    ProjetosSection()
-                }
-
-                "documentos" -> {
-                    DocumentosSection()
                 }
 
                 "permissoes" -> {
@@ -823,12 +796,9 @@ fun SidebarContent(
                 }
 
                 "avisos" -> {
-                    AvisosSection(store = store, keyVersion = keyVersion, initialTab = avisosInitialTab)
-                }
-
-                "busca" -> {
-                    SemanticSearchSection(
-                        store = store,
+                    AvisosSection(
+                        store = store, keyVersion = keyVersion,
+                        initialTab = avisosInitialTab,
                         conversations = conversations,
                         onOpenConversation = onOpenConversation
                     )

@@ -293,7 +293,7 @@ object CommandToggles {
         "mandar_email_trevor" -> "email_trevor"
         // Lista 4 (v3.20): grupo Iniciativa. As demais
         // ferramentas novas (propor habilidade, plano,
-        // buscar conversas, arquivo, projeto, foco) ficam
+        // buscar conversas, foco) ficam
         // sem chavinha: a permissão por ferramenta (item 11)
         // é quem governa cada uma.
         "registrar_iniciativa" -> "iniciativa"

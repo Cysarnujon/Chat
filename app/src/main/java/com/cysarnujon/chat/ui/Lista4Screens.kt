@@ -7,18 +7,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -47,9 +43,10 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-// Telas da Lista 4 (v3.20): Equipe, Tópicos, Projetos,
-// Documentos, Iniciativa e Permissões. Compactas, no
-// padrão da barra lateral; dados no Lista4 (aparelho).
+// Telas da Lista 4 (v3.20): Equipe, Tópicos, Iniciativa e
+// Permissões. Compactas, no padrão da barra lateral; dados
+// no Lista4 (aparelho). Projetos e Documentos foram
+// apagados na v3.23.22, a pedido do usuário.
 
 private fun fmtTime(millis: Long): String =
     SimpleDateFormat("dd/MM HH:mm", Locale("pt", "BR"))
@@ -216,290 +213,6 @@ fun TopicosSection() {
                 }
             }
         }
-    }
-}
-
-// ---------- Projetos (item 8) ----------
-
-@Composable
-fun ProjetosSection() {
-    val context = LocalContext.current
-    var refresh by remember { mutableStateOf(0) }
-    var editing by remember {
-        mutableStateOf<Lista4.Project?>(null)
-    }
-    var creating by remember { mutableStateOf(false) }
-    @Suppress("UNUSED_EXPRESSION") refresh
-    val projects = Lista4.projects(context)
-    val activeId = Lista4.activeProjectId(context)
-
-    Button(
-        onClick = { creating = true },
-        modifier = Modifier.fillMaxWidth().height(46.dp)
-    ) {
-        Icon(
-            Icons.Filled.Add, contentDescription = null,
-            modifier = Modifier.size(18.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text("Novo projeto")
-    }
-    Spacer(Modifier.height(8.dp))
-    if (projects.isEmpty()) {
-        Text(
-            "Nenhum projeto ainda.",
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-    }
-    projects.forEach { project ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                SectionRow(
-                    title = project.name,
-                    subtitle = project.instructions.take(100),
-                    trailing = if (project.id == activeId) {
-                        "ativo"
-                    } else ""
-                ) { editing = project }
-            }
-            if (project.id == activeId) {
-                IconButton(onClick = {
-                    Lista4.setActiveProjectId(context, "")
-                    refresh++
-                }) {
-                    Icon(
-                        Icons.Filled.Check,
-                        contentDescription = "Desativar"
-                    )
-                }
-            } else {
-                TextButton(onClick = {
-                    Lista4.setActiveProjectId(
-                        context, project.id
-                    )
-                    refresh++
-                }) { Text("Ativar") }
-            }
-        }
-    }
-    if (creating || editing != null) {
-        val base = editing
-        var name by remember(base?.id, creating) {
-            mutableStateOf(base?.name ?: "")
-        }
-        var instructions by remember(base?.id, creating) {
-            mutableStateOf(base?.instructions ?: "")
-        }
-        var memory by remember(base?.id, creating) {
-            mutableStateOf(base?.memory ?: "")
-        }
-        AlertDialog(
-            onDismissRequest = {
-                creating = false
-                editing = null
-            },
-            title = {
-                Text(
-                    if (base == null) "Novo projeto"
-                    else "Projeto"
-                )
-            },
-            text = {
-                Column(
-                    Modifier.verticalScroll(
-                        rememberScrollState()
-                    )
-                ) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Nome") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = instructions,
-                        onValueChange = { instructions = it },
-                        label = { Text("Instruções do projeto") },
-                        modifier = Modifier.fillMaxWidth()
-                            .heightIn(min = 90.dp)
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedTextField(
-                        value = memory,
-                        onValueChange = { memory = it },
-                        label = { Text("Memória do projeto") },
-                        modifier = Modifier.fillMaxWidth()
-                            .heightIn(min = 90.dp)
-                    )
-                    if (base != null) {
-                        TextButton(onClick = {
-                            Lista4.deleteProject(
-                                context, base.id
-                            )
-                            creating = false
-                            editing = null
-                            refresh++
-                        }) { Text("Apagar projeto") }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
-                    enabled = name.isNotBlank(),
-                    onClick = {
-                        Lista4.saveProject(
-                            context, name.trim(),
-                            instructions.trim(), memory.trim(),
-                            base?.id ?: ""
-                        )
-                        creating = false
-                        editing = null
-                        refresh++
-                    }
-                ) { Text("Salvar") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    creating = false
-                    editing = null
-                }) { Text("Cancelar") }
-            }
-        )
-    }
-}
-
-// ---------- Documentos (item 12) ----------
-
-@Composable
-fun DocumentosSection() {
-    val context = LocalContext.current
-    var refresh by remember { mutableStateOf(0) }
-    var openId by remember { mutableStateOf<String?>(null) }
-    var creating by remember { mutableStateOf(false) }
-    @Suppress("UNUSED_EXPRESSION") refresh
-    val docs = Lista4.docs(context)
-    val open = docs.firstOrNull { it.id == openId }
-
-    if (open == null && !creating) {
-        Button(
-            onClick = { creating = true },
-            modifier = Modifier.fillMaxWidth().height(46.dp)
-        ) {
-            Icon(
-                Icons.Filled.Add, contentDescription = null,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text("Novo documento")
-        }
-        Spacer(Modifier.height(8.dp))
-        if (docs.isEmpty()) {
-            Text(
-                "Nenhum documento ainda.",
-                color = MaterialTheme.colorScheme
-                    .onSurfaceVariant
-            )
-        }
-        docs.forEach { doc ->
-            SectionRow(
-                title = doc.title,
-                subtitle = doc.currentContent.take(100),
-                trailing = doc.versions.size.toString() +
-                    if (doc.versions.size == 1) {
-                        " versão"
-                    } else " versões"
-            ) { openId = doc.id }
-        }
-        return
-    }
-
-    var title by remember(open?.id, creating) {
-        mutableStateOf(open?.title ?: "")
-    }
-    var content by remember(open?.id, creating) {
-        mutableStateOf(open?.currentContent ?: "")
-    }
-    var showVersions by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = {
-            openId = null
-            creating = false
-        }) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Voltar"
-            )
-        }
-        Text(
-            if (creating) "Novo documento" else "Documento",
-            style = MaterialTheme.typography.titleMedium
-        )
-    }
-    OutlinedTextField(
-        value = title,
-        onValueChange = { title = it },
-        label = { Text("Título") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth()
-    )
-    Spacer(Modifier.height(8.dp))
-    OutlinedTextField(
-        value = content,
-        onValueChange = { content = it },
-        label = { Text("Conteúdo") },
-        modifier = Modifier.fillMaxWidth()
-            .heightIn(min = 220.dp)
-    )
-    Spacer(Modifier.height(10.dp))
-    Row {
-        Button(
-            enabled = title.isNotBlank(),
-            onClick = {
-                val saved = Lista4.saveDoc(
-                    context, title.trim(), content,
-                    open?.id ?: ""
-                )
-                openId = saved?.id
-                creating = false
-                refresh++
-            }
-        ) { Text("Salvar") }
-        Spacer(Modifier.width(8.dp))
-        if (open != null) {
-            OutlinedButton(
-                onClick = { showVersions = !showVersions }
-            ) {
-                Text(
-                    "Versões (" + open.versions.size + ")"
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            IconButton(onClick = {
-                Lista4.deleteDoc(context, open.id)
-                openId = null
-                refresh++
-            }) {
-                Icon(
-                    Icons.Filled.Delete,
-                    contentDescription = "Apagar documento"
-                )
-            }
-        }
-    }
-    if (showVersions && open != null) {
-        open.versions.asReversed()
-            .forEachIndexed { index, version ->
-                val number = open.versions.size - index
-                SectionRow(
-                    title = "Versão " + number,
-                    subtitle = version.take(160)
-                ) {
-                    content = version
-                    showVersions = false
-                }
-            }
     }
 }
 

@@ -2270,11 +2270,21 @@ object PhoneControl {
                         "o que foi mostrado, SEM enviar. " +
                         "Primeiro leia o arquivo com " +
                         "github_ler e copie o trecho atual " +
-                        "exato. alteracoes é lista JSON de " +
-                        "trechos: caminho, trecho_atual, " +
-                        "trecho_novo (1 a 8 alterações, " +
-                        "trecho novo nunca em branco: não " +
-                        "apague função). Correção que vira " +
+                        "exato. alteracoes é lista JSON " +
+                        "(1 a 8 alterações): correção em " +
+                        "arquivo existente é caminho, " +
+                        "trecho_atual, trecho_novo (trecho " +
+                        "novo nunca em branco: não apague " +
+                        "função); arquivo novo é caminho, " +
+                        "novo=true, conteudo com o " +
+                        "conteúdo inteiro (no máximo 4 " +
+                        "novos por proposta, até 20.000 " +
+                        "caracteres cada, mostrado inteiro " +
+                        "para ele conferir; se o arquivo " +
+                        "já existir, é recusado, nunca " +
+                        "sobrescreve). Pode misturar os 2 " +
+                        "tipos na mesma proposta. " +
+                        "Correção que vira " +
                         "versão nova inclui subir " +
                         "versionCode/versionName em " +
                         "app/build.gradle.kts e a novidade/" +
@@ -2301,10 +2311,14 @@ object PhoneControl {
                         .put(
                             "alteracoes",
                             strProp(
-                                "Lista JSON: [{\"caminho\":" +
-                                    "\"...\",\"trecho_atual\":" +
-                                    "\"...\",\"trecho_novo\":" +
-                                    "\"...\"}]"
+                                "Lista JSON: correção " +
+                                    "[{\"caminho\":\"...\"," +
+                                    "\"trecho_atual\":\"...\"," +
+                                    "\"trecho_novo\":\"...\"}]; " +
+                                    "arquivo novo " +
+                                    "[{\"caminho\":\"...\"," +
+                                    "\"novo\":true," +
+                                    "\"conteudo\":\"...\"}]"
                             )
                         ),
                     listOf(
@@ -2536,7 +2550,11 @@ object PhoneControl {
             "que não tem acesso sem antes usar github_ler " +
             "e ouvir a resposta dela. Corrigir o aplicativo: " +
             "github_ler para listar/buscar/ler o código, " +
-            "github_propor_correcao mostrando o que muda, " +
+            "github_propor_correcao mostrando o que muda " +
+            "(arquivo novo: item com novo=true e conteudo " +
+            "inteiro, no máximo 4 por proposta e 20.000 " +
+            "caracteres cada; nunca sobrescreve arquivo " +
+            "que já existe), " +
             "esperar o sim dele, github_enviar_correcao " +
             "confirmado=true, depois github_ler " +
             "acao=status até contar sucesso com a versão " +

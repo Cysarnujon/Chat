@@ -2533,8 +2533,13 @@ fun ChatApp() {
                 "diga que não tem acesso sem antes usar " +
                 "github_ler. Corrigir o aplicativo: leia o " +
                 "código, proponha mostrando o que muda " +
-                "(alteracoes é lista JSON de caminho, " +
-                "trecho_atual exato e trecho_novo; versão " +
+                "(alteracoes é lista JSON: correção é " +
+                "caminho, trecho_atual exato e " +
+                "trecho_novo; arquivo novo é caminho, " +
+                "novo=true e conteudo inteiro, no máximo " +
+                "4 por proposta e 20.000 caracteres cada, " +
+                "nunca sobrescrevendo arquivo que já " +
+                "existe; versão " +
                 "nova inclui subir versionCode/" +
                 "versionName e Avisos/Versões na mesma " +
                 "proposta), espere o sim dele na tela e o " +

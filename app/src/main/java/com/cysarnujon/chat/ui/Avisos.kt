@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.25" to "Ela cria arquivo novo pelo GitHub: na mesma proposta, marcado como novo, conteúdo inteiro para você conferir antes do Sim; no máximo 4 por proposta, nunca sobrescreve arquivo que já existe.",
         "v3.23.24" to "Execuções ao vivo na conversa: todos os processos dela um embaixo do outro, fazendo, feito, não consegui e esperando sua confirmação; rodinha também na chamada.",
         "v3.23.23" to "Lista 5: ela trabalha no próprio aplicativo pelo GitHub, com token criptografado no aparelho, proposta mostrada e envio só com o seu Sim; a Actions compila e publica.",
         "v3.23.22" to "Projetos e Documentos apagados de vez, a seu pedido; Busca no histórico dentro de Avisos. Configurações com 14 seções.",
@@ -287,6 +288,35 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Ela cria arquivo novo pelo GitHub (v3.23.25)",
+        "Antes ela só corrigia arquivo que já " +
+            "existia no repositório; criar um " +
+            "arquivo novo, como o oi.md que você " +
+            "testou, era bloqueado. Agora o " +
+            "arquivo novo entra na mesma proposta " +
+            "de correção, marcado como novo, e " +
+            "você confere antes do Sim: aparece " +
+            "Arquivo NOVO, o nome, quantos " +
+            "caracteres e quantas linhas, com o " +
+            "conteúdo inteiro embaixo, nada " +
+            "resumido nem cortado. Limites: até 8 " +
+            "alterações por proposta, no máximo 4 " +
+            "arquivos novos, cada um até 20.000 " +
+            "caracteres; acima disso ela quebra " +
+            "em propostas menores. Se já existir " +
+            "arquivo com o mesmo nome, a proposta " +
+            "é recusada na hora e ela nunca " +
+            "sobrescreve; se o arquivo aparecer " +
+            "no GitHub depois da proposta, o " +
+            "envio aborta sem enviar. Continua " +
+            "bloqueado: .github/workflows, " +
+            "segredo ou token no conteúdo, " +
+            "arquivo vazio e apagar função. O " +
+            "envio continua igual: só com o seu " +
+            "Sim, 1 commit, a Actions compila e " +
+            "publica."
+    )
     Aviso(
         "Execuções ao vivo na conversa (v3.23.24)",
         "Do jeito que você pediu: enquanto ela " +

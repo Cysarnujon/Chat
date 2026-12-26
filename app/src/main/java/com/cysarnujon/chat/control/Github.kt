@@ -27,6 +27,10 @@ import java.util.concurrent.TimeUnit
  *   PhoneControl só depois do Sim dele observado pelo app;
  * - caminho em .github/workflows é recusado sempre;
  * - trecho novo em branco é recusado (não apagar função);
+ * - arquivo novo (v3.23.25) entra na mesma proposta, marcado
+ *   como novo, com conteúdo inteiro mostrado antes do Sim:
+ *   no máximo 4 por proposta, até 20.000 caracteres cada,
+ *   nunca sobrescreve arquivo que já existe;
  * - texto com cara de segredo é recusado;
  * - envio é 1 commit só (blobs + árvore + commit + ref), para
  *   a Actions compilar a correção inteira de uma vez.
@@ -208,6 +212,42 @@ object GithubTools {
         }
         return null
     }
+
+    /**
+     * Arquivo novo só entra se o caminho ainda não existir.
+     * Devolve (existe, erro): 404 é não existe; outro erro
+     * aborta, sem chutar.
+     */
+    private fun pathExists(
+        token: String,
+        path: String
+    ): Pair<Boolean?, JSONObject?> {
+        val http = request(
+            token, "GET",
+            "/repos/$OWNER/$REPO/contents/" +
+                encodePath(path) + "?ref=$BRANCH"
+        )
+        return when {
+            http.code == 404 -> false to null
+            http.code in 200..299 -> true to null
+            else -> null to httpError(
+                "conferir se $path já existe", http
+            )
+        }
+    }
+
+    private fun looksSecret(
+        token: String,
+        text: String
+    ): Boolean =
+        // No código, só padrão de chave conhecida:
+        // identificador longo comum não é segredo.
+        text.contains(token) ||
+            Regex(
+                "\\b(ghp_[A-Za-z0-9]{8,}|" +
+                    "github_pat_[A-Za-z0-9_]{8,}|" +
+                    "sk-[A-Za-z0-9_-]{8,})\\b"
+            ).containsMatchIn(text)
 
     /** Leitura: listar, ler, buscar ou status das Actions. */
     fun read(context: Context, args: JSONObject): JSONObject {
@@ -613,11 +653,14 @@ object GithubTools {
         val edits = parseEdits(args) ?: return result(
             false,
             "Não entendi as alterações. Passe " +
-                "alteracoes como lista JSON: " +
+                "alteracoes como lista JSON: correção " +
                 "[{\"caminho\":\"...\",\"trecho_atual\":" +
-                "\"...\",\"trecho_novo\":\"...\"}], " +
+                "\"...\",\"trecho_novo\":\"...\"}] " +
                 "com o trecho atual copiado do arquivo " +
-                "lido. Nada foi enviado.",
+                "lido; arquivo novo " +
+                "[{\"caminho\":\"...\",\"novo\":true," +
+                "\"conteudo\":\"...\"}] com o conteúdo " +
+                "inteiro. Nada foi enviado.",
             JSONObject().put("verificado", true)
         )
         if (edits.isEmpty() || edits.size > 8) {
@@ -633,6 +676,7 @@ object GithubTools {
             val shownParts = mutableListOf<String>()
             val byPath = linkedMapOf<String, String>()
             val shaByPath = linkedMapOf<String, String>()
+            val newByPath = linkedMapOf<String, String>()
             for (edit in edits) {
                 val path = cleanPath(
                     edit.optString("caminho")
@@ -640,6 +684,112 @@ object GithubTools {
                 pathProblem(path)?.let {
                     return result(
                         false, it + " Nada foi enviado.",
+                        JSONObject().put("verificado", true)
+                    )
+                }
+                val isNew = edit.optBoolean("novo") ||
+                    edit.optBoolean("arquivo_novo") ||
+                    (edit.has("conteudo") &&
+                        edit.optString("trecho_atual")
+                            .isBlank())
+                if (isNew) {
+                    if (path in byPath || path in newByPath) {
+                        return result(
+                            false,
+                            "$path aparece 2 vezes na " +
+                                "proposta. Junte em 1 " +
+                                "alteração só. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    if (newByPath.size >= 4) {
+                        return result(
+                            false,
+                            "No máximo 4 arquivos novos " +
+                                "por proposta. Quebre em " +
+                                "propostas menores. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    val content = edit
+                        .optString("conteudo")
+                        .ifBlank {
+                            edit.optString("trecho_novo")
+                        }
+                    if (content.isBlank()) {
+                        return result(
+                            false,
+                            "Arquivo novo $path sem " +
+                                "conteúdo. Não crio " +
+                                "arquivo vazio: passe o " +
+                                "conteúdo inteiro. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    if (content.length > 20_000) {
+                        return result(
+                            false,
+                            "Arquivo novo $path tem " +
+                                "${content.length} " +
+                                "caracteres; o teto é " +
+                                "20.000 por arquivo novo, " +
+                                "para ele conferir o " +
+                                "conteúdo inteiro antes " +
+                                "do sim. Quebre em " +
+                                "propostas menores. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    if (looksSecret(token, content)) {
+                        return secretRefusal()
+                    }
+                    val (exists, existsError) =
+                        pathExists(token, path)
+                    if (existsError != null) {
+                        return existsError
+                    }
+                    if (exists == true) {
+                        return result(
+                            false,
+                            "$path já existe no " +
+                                "repositório; não " +
+                                "sobrescrevo. Para mudar " +
+                                "esse arquivo, proponha " +
+                                "correção nele, com " +
+                                "trecho_atual e " +
+                                "trecho_novo. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    newByPath[path] = content
+                    val lines = content.count { it == '\n' } +
+                        if (content.endsWith("\n")) 0 else 1
+                    shownParts.add(
+                        "Arquivo NOVO: $path, " +
+                            "${content.length} " +
+                            "caracteres, $lines linhas\n" +
+                            "Conteúdo inteiro:\n" + content
+                    )
+                    continue
+                }
+                if (path in newByPath) {
+                    return result(
+                        false,
+                        "$path aparece como novo e " +
+                            "como correção na mesma " +
+                            "proposta. Junte em 1 " +
+                            "alteração só. " +
+                            "Nada foi enviado.",
                         JSONObject().put("verificado", true)
                     )
                 }
@@ -664,15 +814,7 @@ object GithubTools {
                         JSONObject().put("verificado", true)
                     )
                 }
-                // No código, só padrão de chave conhecida:
-                // identificador longo comum não é segredo.
-                if (newPart.contains(token) ||
-                    Regex(
-                        "\\b(ghp_[A-Za-z0-9]{8,}|" +
-                            "github_pat_[A-Za-z0-9_]{8,}|" +
-                            "sk-[A-Za-z0-9_-]{8,})\\b"
-                    ).containsMatchIn(newPart)
-                ) {
+                if (looksSecret(token, newPart)) {
                     return secretRefusal()
                 }
                 val current = byPath[path] ?: run {
@@ -722,11 +864,21 @@ object GithubTools {
                         .put("sha", shaByPath[path].orEmpty())
                 )
             }
+            for ((path, content) in newByPath) {
+                files.put(
+                    JSONObject()
+                        .put("caminho", path)
+                        .put("conteudo", content)
+                        .put("sha", "")
+                        .put("novo", true)
+                )
+            }
+            val allPaths = byPath.keys + newByPath.keys
             val proposalText =
                 "Correção proposta: $summary\n" +
                     "Mensagem do commit: $commitMessage\n" +
-                    "Arquivos (${byPath.size}): " +
-                    byPath.keys.joinToString(", ") +
+                    "Arquivos (${allPaths.size}): " +
+                    allPaths.joinToString(", ") +
                     "\n\n" + shownParts.joinToString("\n\n")
             val key = "github_enviar_correcao:" +
                 sha256(proposalText).take(16)
@@ -754,7 +906,7 @@ object GithubTools {
                         "falar",
                         "Montei a correção: $summary. " +
                             "Ela mexe em " +
-                            byPath.keys.joinToString(", ") +
+                            allPaths.joinToString(", ") +
                             ". Posso enviar para o " +
                             "GitHub compilar?"
                     )
@@ -763,7 +915,7 @@ object GithubTools {
                         "Proposta de correção aguardando " +
                             "o Sim dele; nada foi enviado."
                     )
-                    .put("detalhe", proposalText.take(6000))
+                    .put("detalhe", proposalText)
             )
         } catch (e: Exception) {
             result(
@@ -843,6 +995,28 @@ object GithubTools {
                         false, it + " Nada foi enviado.",
                         JSONObject().put("verificado", true)
                     )
+                }
+                if (file.optBoolean("novo")) {
+                    val (exists, existsError) =
+                        pathExists(token, path)
+                    if (existsError != null) {
+                        return existsError
+                    }
+                    if (exists == true) {
+                        return result(
+                            false,
+                            "O arquivo $path apareceu " +
+                                "no GitHub depois da " +
+                                "proposta. Não enviei e " +
+                                "não sobrescrevo: leia o " +
+                                "arquivo e monte outra " +
+                                "proposta para ele " +
+                                "conferir.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    continue
                 }
                 val (current, error) = fetchFile(token, path)
                 if (error != null) return error

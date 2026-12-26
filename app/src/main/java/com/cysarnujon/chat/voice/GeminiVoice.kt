@@ -117,10 +117,16 @@ class PcmPlayer(
         // continua segurado pelo AEC + microfone mais
         // atenuado enquanto ela fala + EchoGuard.
         val gain = if (communication) COMMUNICATION_GAIN else GAIN
-        // Lista 7: sem ganho artificial. O tanh mesmo com
-        // ganho 1 comprime a voz, então o PCM vai como veio
-        // e quem manda no volume é o botão do celular.
-        val amplified = if (gain <= 1.0) pcm else amplifyPcm16(pcm, gain)
+        // v3.23.17: ganho 0,5 nos dois caminhos (pedido do
+        // usuário: diminuir o ganho pela metade, os dois).
+        // Ganho abaixo de 1 escala o PCM linearmente, sem
+        // tanh, para não comprimir nem distorcer a voz.
+        // Ganho acima de 1 continua com clip suave tanh.
+        val amplified = when {
+            gain < 1.0 -> scalePcm16(pcm, gain)
+            gain > 1.0 -> amplifyPcm16(pcm, gain)
+            else -> pcm
+        }
         val now = System.currentTimeMillis()
         val durationMs = amplified.size * 1000L /
             (sampleRate * 2L)
@@ -130,8 +136,12 @@ class PcmPlayer(
     }
 
     companion object {
-        /** Ganho da voz da IA: 1,0 = sem ganho artificial. */
-        private const val GAIN = 1.0
+        /**
+         * Ganho da voz da IA fora da chamada (mídia).
+         * v3.23.17: 0,5, metade do 1,0 anterior, a pedido
+         * do usuário. Vale também para ouvir mensagem.
+         */
+        private const val GAIN = 0.5
 
         /**
          * Ganho na chamada ao vivo (v3.18): a saída de
@@ -141,7 +151,25 @@ class PcmPlayer(
          * era 2,0 (v3.16) e 1,35 (v3.15). O clip suave
          * tanh de amplifyPcm16 segura o pico.
          */
-        private const val COMMUNICATION_GAIN = 1.0
+        // v3.23.17: 0,5, metade do 1,0 anterior, a pedido
+        // do usuário. O multiplicador da chamada (0,25)
+        // continua valendo por cima, e o botão dele manda.
+        private const val COMMUNICATION_GAIN = 0.5
+
+        /** Escala PCM 16-bit little-endian linearmente (ganho < 1). */
+        fun scalePcm16(pcm: ByteArray, gain: Double): ByteArray {
+            val out = ByteArray(pcm.size)
+            var i = 0
+            while (i + 1 < pcm.size) {
+                val sample = (pcm[i].toInt() and 0xFF) or (pcm[i + 1].toInt() shl 8)
+                val value = (sample * gain).toInt().coerceIn(-32768, 32767)
+                out[i] = (value and 0xFF).toByte()
+                out[i + 1] = ((value shr 8) and 0xFF).toByte()
+                i += 2
+            }
+            if (pcm.size % 2 == 1) out[pcm.size - 1] = pcm[pcm.size - 1]
+            return out
+        }
 
         /** Amplifica PCM 16-bit little-endian com clip suave (tanh). */
         fun amplifyPcm16(pcm: ByteArray, gain: Double): ByteArray {

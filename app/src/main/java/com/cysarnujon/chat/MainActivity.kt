@@ -609,6 +609,196 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+
+// Resgate do JSON de ação (v3.23.26): na conversa por texto a
+// chamada de ferramenta vem como JSON escrito pelo modelo.
+// Modelo fraco erra a pontuação do fim (aspa/chave a mais ou a
+// menos) e antes o aplicativo desistia em silêncio e mostrava o
+// texto cru na conversa. Agora: leitura tolerante, conserto só
+// de pontuação do fim, nunca inventando conteúdo.
+
+/** Tira cerca de markdown (```json ... ```) em volta do JSON. */
+private fun stripJsonFence(text: String): String {
+    var t = text.trim()
+    if (t.startsWith("```")) {
+        t = t.substringAfter("\n", "").trim()
+        if (t.endsWith("```")) t = t.dropLast(3).trim()
+    }
+    return t
+}
+
+/** O texto tenta ser uma ação em JSON (mesmo que inválida)? */
+private fun attemptedActionJson(text: String): Boolean {
+    val t = stripJsonFence(text)
+    return t.contains("\"agente_acao\"") ||
+        t.contains("\"notebook_acao\"") ||
+        t.contains("\"tv_acao\"")
+}
+
+/**
+ * Texto chegando no streaming já parece JSON de ação? Nesse
+ * caso ele fica escondido e aparece o cartão de execução, em
+ * vez do JSON cru ao vivo (v3.23.26).
+ */
+private fun looksLikeActionJson(text: String): Boolean {
+    val t = stripJsonFence(text).trimStart()
+    if (!t.startsWith("{")) return false
+    if (attemptedActionJson(t)) return true
+    // Começo parcial, ainda chegando: {"agente... ou {"tv...
+    val head = t.replace(" ", "").replace("\n", "")
+    return listOf(
+        "{\"agente_acao\"", "{\"notebook_acao\"", "{\"tv_acao\""
+    ).any { it.startsWith(head) && head.length >= 3 }
+}
+
+/**
+ * Objeto JSON balanceado a partir de [start], contando chaves
+ * e colchetes fora das aspas. Devolve null se não fechar.
+ * É isto que salva o caso da captura: JSON certo seguido de
+ * aspa e chave a mais — o objeto fecha antes do lixo do fim.
+ */
+private fun balancedJsonObject(
+    text: String, start: Int
+): String? {
+    val stack = mutableListOf<Char>()
+    var inString = false
+    var escaped = false
+    var i = start
+    while (i < text.length) {
+        val c = text[i]
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                c == '\\' -> escaped = true
+                c == '"' -> inString = false
+            }
+        } else when (c) {
+            '"' -> inString = true
+            '{', '[' -> stack.add(c)
+            '}', ']' -> {
+                val open = stack.lastOrNull() ?: return null
+                if ((c == '}' && open != '{') ||
+                    (c == ']' && open != '[')
+                ) return null
+                stack.removeAt(stack.lastIndex)
+                if (stack.isEmpty()) {
+                    return text.substring(start, i + 1)
+                }
+            }
+        }
+        i++
+    }
+    return null
+}
+
+/**
+ * Fechamentos que faltam no fim, ou null se o texto cortou no
+ * meio de uma string ou tem fechamento trocado. Cortou no
+ * meio do conteúdo: não executa, nunca inventa o resto.
+ */
+private fun jsonClosers(text: String): String? {
+    val stack = mutableListOf<Char>()
+    var inString = false
+    var escaped = false
+    for (c in text) {
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                c == '\\' -> escaped = true
+                c == '"' -> inString = false
+            }
+        } else when (c) {
+            '"' -> inString = true
+            '{', '[' -> stack.add(c)
+            '}', ']' -> {
+                val open = stack.lastOrNull() ?: return null
+                if ((c == '}' && open != '{') ||
+                    (c == ']' && open != '[')
+                ) return null
+                stack.removeAt(stack.lastIndex)
+            }
+        }
+    }
+    if (inString) return null
+    return stack.reversed().joinToString("") {
+        if (it == '{') "}" else "]"
+    }
+}
+
+/** Lê e valida: ação presente, nome preenchido, argumentos objeto. */
+private fun parseActionObject(candidate: String): org.json.JSONObject? {
+    val root = try {
+        org.json.JSONObject(candidate)
+    } catch (_: Exception) {
+        return null
+    }
+    val action = root.optJSONObject("notebook_acao")
+        ?: root.optJSONObject("tv_acao")
+        ?: root.optJSONObject("agente_acao")
+        ?: return null
+    if (action.optString("nome").isBlank()) return null
+    if (action.has("argumentos") &&
+        action.optJSONObject("argumentos") == null
+    ) return null
+    return action
+}
+
+/**
+ * Acha a ação no texto do modelo, com resgate (v3.23.26):
+ * cerca de markdown fora, objeto balanceado, vírgula sobrando
+ * antes de fechar fora, e conserto só da pontuação do fim
+ * (tirar aspa/chave/vírgula sobrando, fechar o que faltou).
+ * Null se não der sem inventar conteúdo.
+ */
+private fun extractActionJson(
+    text: String
+): org.json.JSONObject? {
+    val cleaned = stripJsonFence(text)
+    if (!attemptedActionJson(cleaned)) return null
+    val candidates = mutableListOf<String>()
+    var from = 0
+    var starts = 0
+    while (starts < 5) {
+        val idx = cleaned.indexOf('{', from)
+        if (idx < 0) break
+        starts++
+        from = idx + 1
+        // Só começo de objeto que traz a chave da ação perto.
+        val ahead = cleaned.substring(
+            idx, minOf(cleaned.length, idx + 60)
+        )
+        if (!attemptedActionJson(ahead)) continue
+        balancedJsonObject(cleaned, idx)?.let {
+            candidates.add(it)
+        }
+        candidates.add(cleaned.substring(idx))
+    }
+    candidates.add(cleaned)
+    for (base in candidates) {
+        // Vírgula sobrando antes de } ou ] é pontuação, não
+        // conteúdo: pode tirar.
+        val noTrailingComma = base.replace(
+            Regex(",\\s*([}\\]])"), "$1"
+        )
+        for (seed in listOf(base, noTrailingComma)) {
+            var cur = seed.trim()
+            repeat(17) {
+                parseActionObject(cur)?.let { return it }
+                jsonClosers(cur)?.let { closers ->
+                    if (closers.isNotEmpty()) {
+                        parseActionObject(cur + closers)
+                            ?.let { return it }
+                    }
+                }
+                val last = cur.lastOrNull() ?: return@repeat
+                if (last !in ",}]\"") return@repeat
+                cur = cur.dropLast(1).trimEnd()
+            }
+        }
+    }
+    return null
+}
+
 private const val CUSTOM_MODEL = "__custom__"
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2542,7 +2732,17 @@ fun ChatApp() {
                 "existe; versão " +
                 "nova inclui subir versionCode/" +
                 "versionName e Avisos/Versões na mesma " +
-                "proposta), espere o sim dele na tela e o " +
+                "proposta). Aba, seção, tela ou botão " +
+                "que ele pedir é mudança no código da " +
+                "tela: leia com github_ler onde as " +
+                "Configurações são montadas (ui/" +
+                "Sidebar.kt e as seções) e proponha o " +
+                "trecho que cria a aba de verdade, com " +
+                "subida de versão na mesma proposta. " +
+                "Arquivo novo .md só quando ele pedir " +
+                "arquivo ou documento; arquivo na raiz " +
+                "não cria aba nenhuma. Espere o sim " +
+                "dele na tela e o " +
                 "aplicativo envia; depois acompanhe com " +
                 "github_ler acao=status e conte sucesso " +
                 "com a versão ou a falha com o erro. " +
@@ -2709,23 +2909,62 @@ fun ChatApp() {
             if (errorText == null) {
                 var loopHistory = textHistory
                 var steps = 0
+                // Resgate do JSON de ação (v3.23.26): JSON
+                // inválido ou nome fora da lista não vai cru
+                // para a conversa. Ela tenta de novo sozinha
+                // 1 vez pedindo só o JSON válido; falhando de
+                // novo, aviso claro e registro no Não
+                // consegui.
+                var actionRetryUsed = false
                 while (steps < 12) {
-                    val jsonText = finalText
-                        .substringAfter("{", "")
-                        .let { if (it.isBlank()) "" else "{$it" }
-                        .substringBeforeLast("}", "")
-                        .let { if (it.isBlank()) "" else "$it}" }
-                    val action = try {
-                        if (jsonText.isBlank()) null
-                        else org.json.JSONObject(jsonText)
-                            .let {
-                                it.optJSONObject("notebook_acao")
-                                    ?: it.optJSONObject("tv_acao")
-                                    ?: it.optJSONObject("agente_acao")
+                    val action = extractActionJson(finalText)
+                    if (action == null) {
+                        if (!attemptedActionJson(finalText)) {
+                            break
+                        }
+                        if (!actionRetryUsed) {
+                            actionRetryUsed = true
+                            streamingText = ""
+                            val retry = runAttempt(
+                                activeProvider, activeModel,
+                                loopHistory + ChatMessage(
+                                    role = "user",
+                                    text = "[Aviso do " +
+                                        "aplicativo] Sua " +
+                                        "resposta anterior " +
+                                        "era uma ação em " +
+                                        "JSON, mas o JSON " +
+                                        "veio inválido ou " +
+                                        "com nome fora da " +
+                                        "lista e não foi " +
+                                        "executada. Responda " +
+                                        "de novo SOMENTE com " +
+                                        "o JSON válido da " +
+                                        "mesma ação, sem " +
+                                        "texto fora dele, " +
+                                        "conferindo as aspas " +
+                                        "e as chaves do fim."
+                                ),
+                                folderContext, attemptContext
+                            )
+                            if (retry.first.isNotBlank()) {
+                                finalText = retry.first
+                                continue
                             }
-                    } catch (_: Exception) {
-                        null
-                    } ?: break
+                        }
+                        FailureLog.record(
+                            context,
+                            history.lastOrNull {
+                                it.role == "user"
+                            }?.text.orEmpty(),
+                            "Não consegui montar a ação " +
+                                "em JSON válido, mesmo " +
+                                "tentando de novo."
+                        )
+                        finalText = "Não consegui montar " +
+                            "a ação, pede de novo."
+                        break
+                    }
                     val name = action.optString("nome")
                     val allowedHere =
                         (notebookIntent &&
@@ -2751,8 +2990,50 @@ fun ChatApp() {
                                 "github_enviar_correcao"
                             )
                     if (!allowedHere) {
+                        // Nome fora da lista também é ação
+                        // que não executou: mesmo resgate,
+                        // nunca JSON cru na conversa.
+                        if (!actionRetryUsed) {
+                            actionRetryUsed = true
+                            streamingText = ""
+                            val retry = runAttempt(
+                                activeProvider, activeModel,
+                                loopHistory + ChatMessage(
+                                    role = "user",
+                                    text = "[Aviso do " +
+                                        "aplicativo] A ação " +
+                                        name + " não está na " +
+                                        "lista permitida " +
+                                        "desta conversa e " +
+                                        "não foi executada. " +
+                                        "Responda de novo " +
+                                        "SOMENTE com o JSON " +
+                                        "válido de uma ação " +
+                                        "da lista, ou " +
+                                        "responda normal, " +
+                                        "sem JSON."
+                                ),
+                                folderContext, attemptContext
+                            )
+                            if (retry.first.isNotBlank()) {
+                                finalText = retry.first
+                                continue
+                            }
+                        }
+                        FailureLog.record(
+                            context,
+                            history.lastOrNull {
+                                it.role == "user"
+                            }?.text.orEmpty(),
+                            "Não consegui montar a ação " +
+                                "em JSON válido, mesmo " +
+                                "tentando de novo."
+                        )
+                        finalText = "Não consegui montar " +
+                            "a ação, pede de novo."
                         break
                     }
+                    actionRetryUsed = false
                     steps++
                     streamingText = ""
                     val args = action.optJSONObject(
@@ -10324,7 +10605,13 @@ private fun MessageList(
         if (sending) {
             item(key = "streaming", contentType = "streaming") {
               Column {
-                if (streamingText.isEmpty() &&
+                // JSON de ação chegando fica escondido
+                // (v3.23.26): aparecem os pontinhos e o
+                // cartão de execução, não o JSON cru.
+                val hideStreamingJson =
+                    looksLikeActionJson(streamingText)
+                if ((streamingText.isEmpty() ||
+                        hideStreamingJson) &&
                     !waitingConfirmation
                 ) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
@@ -10347,7 +10634,9 @@ private fun MessageList(
                             }
                         }
                     }
-                } else if (streamingText.isNotEmpty()) {
+                } else if (streamingText.isNotEmpty() &&
+                    !hideStreamingJson
+                ) {
                     MessageBubble(
                         // Id fixo: o balão da resposta chegando é o
                         // mesmo a cada pedaço, sem remontar do zero.

@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.26" to "Resgate do JSON de ação: aspa ou chave a mais ou a menos no fim não quebra mais a ação nem aparece cru na conversa; ela conserta a pontuação, tenta de novo sozinha 1 vez e só então avisa. Aba nas Configurações é código da tela, não arquivo .md.",
         "v3.23.25" to "Ela cria arquivo novo pelo GitHub: na mesma proposta, marcado como novo, conteúdo inteiro para você conferir antes do Sim; no máximo 4 por proposta, nunca sobrescreve arquivo que já existe.",
         "v3.23.24" to "Execuções ao vivo na conversa: todos os processos dela um embaixo do outro, fazendo, feito, não consegui e esperando sua confirmação; rodinha também na chamada.",
         "v3.23.23" to "Lista 5: ela trabalha no próprio aplicativo pelo GitHub, com token criptografado no aparelho, proposta mostrada e envio só com o seu Sim; a Actions compila e publica.",
@@ -288,6 +289,37 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Resgate do JSON de ação (v3.23.26)",
+        "Na conversa por texto, a ação dela " +
+            "vem como um JSON escrito pelo " +
+            "modelo. Quando o modelo errava a " +
+            "pontuação do fim, 1 aspa ou 1 chave " +
+            "a mais ou a menos, a ação não " +
+            "executava e o JSON cru aparecia na " +
+            "conversa, igual na sua captura. " +
+            "Agora o aplicativo lê o JSON com " +
+            "tolerância, conserta só a pontuação " +
+            "do fim sem inventar conteúdo e " +
+            "executa a ação de verdade, com a " +
+            "proposta e o Sim/Não como sempre. " +
+            "Se mesmo assim não der, ela tenta " +
+            "de novo sozinha 1 vez; falhando de " +
+            "novo, aparece aviso claro, pede de " +
+            "novo, e o erro entra no Não " +
+            "consegui. JSON cru não aparece mais " +
+            "na conversa, nem chegando ao vivo: " +
+            "aparece o cartão de execução. Vale " +
+            "para todas as ferramentas do texto, " +
+            "agentes, notebook e TV; a chamada " +
+            "não muda. E ela aprendeu a " +
+            "diferença: aba, seção, tela ou " +
+            "botão nas Configurações é mudança " +
+            "no código da tela, arquivo .md novo " +
+            "só quando você pedir arquivo ou " +
+            "documento. Envio continua só com o " +
+            "seu Sim, travas iguais."
+    )
     Aviso(
         "Ela cria arquivo novo pelo GitHub (v3.23.25)",
         "Antes ela só corrigia arquivo que já " +

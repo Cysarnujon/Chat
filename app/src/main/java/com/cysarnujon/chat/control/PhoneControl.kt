@@ -2289,7 +2289,16 @@ object PhoneControl {
                         "versionCode/versionName em " +
                         "app/build.gradle.kts e a novidade/" +
                         "entrada em ui/Avisos.kt, na mesma " +
-                        "proposta. Nunca .github/workflows, " +
+                        "proposta. Aba, seção, tela ou " +
+                        "botão que ele pedir é mudança " +
+                        "no código da tela: leia onde as " +
+                        "Configurações são montadas e " +
+                        "proponha o trecho que cria a " +
+                        "aba de verdade; arquivo novo " +
+                        ".md só quando ele pedir arquivo " +
+                        "ou documento, arquivo na raiz " +
+                        "não cria aba. Nunca " +
+                        ".github/workflows, " +
                         "nunca segredo no código. Depois " +
                         "mostre a proposta, peça o sim dele " +
                         "e só então github_enviar_correcao.",
@@ -2554,8 +2563,16 @@ object PhoneControl {
             "(arquivo novo: item com novo=true e conteudo " +
             "inteiro, no máximo 4 por proposta e 20.000 " +
             "caracteres cada; nunca sobrescreve arquivo " +
-            "que já existe), " +
-            "esperar o sim dele, github_enviar_correcao " +
+            "que já existe). Aba, seção, tela ou " +
+            "botão que ele pedir é mudança no código " +
+            "da tela: leia com github_ler onde as " +
+            "Configurações são montadas e proponha o " +
+            "trecho que cria a aba de verdade, com " +
+            "subida de versão na mesma proposta; " +
+            "arquivo novo .md só quando ele pedir " +
+            "arquivo ou documento, arquivo na raiz " +
+            "não cria aba nenhuma. " +
+            "Esperar o sim dele, github_enviar_correcao " +
             "confirmado=true, depois github_ler " +
             "acao=status até contar sucesso com a versão " +
             "ou a falha com o erro resumido. Nunca mexa em " +

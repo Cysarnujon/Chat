@@ -112,6 +112,18 @@ object PhoneControl {
     /** Ela desligar a própria chamada (v3.16). */
     var onEndCallRequested: (() -> Unit)? = null
 
+    /** Modo da chamada escolhido pelo modelo (lista 7). */
+    @Volatile
+    var onCallMode: ((String) -> String)? = null
+
+    /** Pesquisa comum escolhida pelo modelo (lista 7). */
+    @Volatile
+    var onWebSearch: ((String, Boolean, Boolean) -> JSONObject)? = null
+
+    /** Catálogo real de comandos, montado pela tela principal. */
+    @Volatile
+    var onCommandsCatalog: (() -> String)? = null
+
     /**
      * Proposta de agente novo aguardando o "Sim" dele (Lista 3,
      * item 6): só salva exatamente o que foi proposto/conferido.
@@ -646,7 +658,7 @@ object PhoneControl {
         val blocked = when {
             verb.startsWith("pesquis") || verb.startsWith("procur") ||
                 verb.startsWith("busc") ->
-                name == "abrir_link"
+                name in setOf("abrir_link", "pesquisar_internet")
             verb.startsWith("abr") || verb.startsWith("entr") ->
                 name in setOf(
                     "abrir_aplicativo", "abrir_gaveta", "abrir_link",
@@ -794,6 +806,27 @@ object PhoneControl {
     /** Libera a trava de parada (ex.: "continuar" saiu do modo). */
     fun clearStopped() {
         stopped.set(false)
+    }
+
+    /** Arma confirmação conferida pelo aplicativo (pesquisa). */
+    fun markPendingConfirmation(key: String) {
+        pendingSensitiveKey = key
+        pendingSensitiveAt = System.currentTimeMillis()
+        userConfirmed.set(false)
+    }
+
+    /** O aplicativo ouviu o Sim dele para a pendência atual? */
+    fun confirmationObserved(key: String): Boolean {
+        expirePendingSensitive()
+        return pendingSensitiveKey == key && userConfirmed.get()
+    }
+
+    fun consumeConfirmation(key: String) {
+        if (pendingSensitiveKey == key) {
+            pendingSensitiveKey = null
+            pendingSensitiveAt = 0L
+        }
+        userConfirmed.set(false)
     }
 
     /** Pendência sensível vencida não arma armadilha (v2.9). */
@@ -1813,6 +1846,53 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "modo_chamada",
+                    "Ativa, troca ou sai de um modo da chamada " +
+                        "quando ele pedir. modo: espera, quieta, " +
+                        "leitura, video, tradutor, treino, estudo, " +
+                        "receita, companhia, comparar, fila, " +
+                        "ensinar ou nenhum (sair). O aplicativo " +
+                        "aplica o estado e anuncia; continue o " +
+                        "pedido que veio junto sem descartar.",
+                    JSONObject().put(
+                        "modo",
+                        strProp("espera|quieta|leitura|video|tradutor|treino|estudo|receita|companhia|comparar|fila|ensinar|nenhum")
+                    ),
+                    listOf("modo")
+                )
+            )
+            .put(
+                tool(
+                    "pesquisar_internet",
+                    "Pesquisa na internet pelo aplicativo e coloca " +
+                        "os links na conversa (vídeo vira player, " +
+                        "site vira cartão). Use quando ele pedir " +
+                        "pesquisa/link/vídeo ou a resposta depender " +
+                        "de informação atual. video=true quando ele " +
+                        "quer vídeo do YouTube. Se a regra dele " +
+                        "exigir confirmação, o aplicativo pede o " +
+                        "Sim antes; só repita confirmado=true " +
+                        "depois do Sim dele.",
+                    JSONObject()
+                        .put("consulta", strProp("Assunto da pesquisa"))
+                        .put("video", boolProp("true se ele quer vídeo"))
+                        .put("confirmado", confirmed),
+                    listOf("consulta")
+                )
+            )
+            .put(
+                tool(
+                    "comandos_ativos",
+                    "Devolve o catálogo real de comandos e modos, " +
+                        "com o que está ativo/desligado e como " +
+                        "desativar. Use quando ele perguntar quais " +
+                        "comandos tem ou estão ativos; responda com " +
+                        "base no retorno, sem inventar função.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
                     "encerrar_chamada",
                     "Encerra esta chamada. Use quando ele " +
                         "pedir para desligar/encerrar, ou " +
@@ -2336,30 +2416,16 @@ object PhoneControl {
      * usar cada ferramenta nova, sem inflar a instrução.
      */
     fun lista4Instruction(): String =
-        "\nINICIATIVA E SEGUNDO PLANO (Lista 4): combinado, " +
-            "horário ou pendência clara que ele já autorizou: " +
-            "não espere ele pedir de novo — registrar_iniciativa " +
-            "e avise curto. Tarefa longa/demorada, ou ele quer " +
-            "seguir conversando: tarefa_segundo_plano, continue " +
-            "a conversa e só diga que terminou quando o " +
-            "aplicativo avisar. Antes de tarefa longa com " +
-            "vários passos: plano_tarefa e espere a aprovação " +
-            "dele (ele pode tirar passo). Sequência que deu " +
-            "certo ou jeito que ele ensinou: propor_habilidade " +
-            "(corrigir habilidade existente: " +
-            "propor_correcao_habilidade); só salva com o sim " +
-            "dele. Pergunta sobre conversa antiga/combinado: " +
-            "buscar_conversas, respondendo pelos trechos com a " +
-            "data, sem inventar. Pesquisa profunda ou comparar " +
-            "fontes: pesquisa_profunda, citando as fontes [1], " +
-            "[2]. Texto para guardar e editar depois: " +
-            "arquivo_editavel. Assunto com instruções/memória " +
-            "próprias: projeto. Foco em vídeos/preços/notícias " +
-            "que ele pedir: foco_pesquisa. Organizar conversas " +
-            "por assunto: organizar_topicos. Resumo do dia: " +
-            "resumo_do_dia. Ferramenta bloqueada nas " +
-            "permissões dele: não tente; em \"perguntar\", o " +
-            "aplicativo pede o sim antes de executar."
+        "\nLista 4: combinado/horário autorizado = " +
+            "registrar_iniciativa; tarefa longa = " +
+            "tarefa_segundo_plano; vários passos = plano_tarefa " +
+            "e esperar aprovação; jeito que deu certo = " +
+            "propor_habilidade/correção, só com Sim; conversa " +
+            "antiga = buscar_conversas; comparar fontes = " +
+            "pesquisa_profunda; guardar texto = arquivo_editavel; " +
+            "assunto próprio = projeto; foco = foco_pesquisa; " +
+            "organizar = organizar_topicos; resumo = resumo_do_dia. " +
+            "Ferramenta em perguntar: o aplicativo pede o Sim."
 
     /**
      * Interpretar e associar comandos (v3.2 — lista dele após
@@ -2370,457 +2436,160 @@ object PhoneControl {
      * verificação pós-ação, desfazer); o resto é comportamento.
      */
     fun interpretationInstruction(): String =
-        "\nINTERPRETAR E ASSOCIAR (prioridade alta): junte três " +
-            "coisas antes de agir — o que ele falou, o que está " +
-            "na tela (ver_tela traz itens NUMERADOS, com as ações " +
-            "de cada item associadas) e qual ação combina. Aja no " +
-            "item que ele NOMEOU (título/nome/contexto), nunca no " +
-            "botão mais perto nem no item de baixo: botão genérico " +
-            "(três pontinhos, Salvar, Assistir mais tarde, menu) " +
-            "só com alvo=título do item dele ou numero do item; " +
-            "se o aplicativo recusar por ambiguidade, NÃO chute: " +
-            "leia os títulos curtos dos itens parecidos e pergunte " +
-            "qual. Se houver dúvida sobre o alvo, repita o alvo " +
-            "antes de agir (\"o vídeo dos dezessete agentes, " +
-            "né?\") e espere o sim. REFERÊNCIAS: \"esse aqui\", " +
-            "\"o de cima\", \"o de baixo\", \"o outro\", \"volta " +
-            "naquele\" se resolvem pelo contexto que o aplicativo " +
-            "te passa (último alvo, última ação, itens numerados " +
-            "em ordem de leitura); \"não, o outro\" = ele está " +
-            "corrigindo o item: aceite na hora. HONESTIDADE: só " +
-            "diga que fez depois de conferir o resultado que o " +
-            "aplicativo devolveu (verificado/tela nova); se a " +
-            "verificação não confirmar, diga que não tem certeza " +
-            "ou que não conseguiu — NUNCA afirme que fez o que " +
-            "não fez nem insista quando ele disser que está " +
-            "errado. Se ele corrigir (\"não foi esse\", \"você " +
-            "salvou errado\", \"não fez isso\"), aceite sem " +
-            "discutir, use desfazer para tirar o errado quando " +
-            "der e tente de novo no item certo. CADA PARTE NO " +
-            "LUGAR CERTO: separe as partes do pedido — título vai " +
-            "no campo do título, tópicos/texto no corpo embaixo " +
-            "(nota com título e conteúdo: use escrever_nota), " +
-            "busca no campo de busca, mensagem no campo de " +
-            "mensagem; confira onde escreveu antes de dizer que " +
-            "pronto. SEQUÊNCIA: pedido com várias etapas/caminhos " +
-            "(telas, menus, \"abre esse, pausa e salva pra mais " +
-            "tarde\") você monta o passo a passo, executa NA " +
-            "ORDEM conferindo a tela a cada passo, e se um " +
-            "caminho não der certo tenta OUTRO caminho em vez de " +
-            "desistir; só pare para perguntar se travar de " +
-            "verdade, contando o que já fez e onde travou. A tela " +
-            "da chamada mostra uma linha com o que você está " +
-            "fazendo AGORA, atualizada a cada passo, para ele " +
-            "corrigir falando: se ele corrigir no meio, o " +
-            "comando novo vence e você ajusta na hora. " +
-            "NEGAÇÃO: \"não\" antes do comando cancela aquela " +
-            "ação — \"não pesquise isso\" NÃO é pesquisar " +
-            "\"isso\", \"não abra\"/\"não salve\"/\"não toque\" " +
-            "também não executam; entenda a frase inteira e " +
-            "nunca dispare pela palavra de comando isolada. " +
-            "SEQUÊNCIA DITADA: quando ele ditar os passos " +
-            "(\"toca na barra lateral, depois nos três " +
-            "pontinhos, depois apagar\"), execute a sequência " +
-            "NA ORDEM, SEM narrar cada passo falando (a linha " +
-            "do agora mostra), e SÓ o que ele pediu — nenhum " +
-            "passo extra. Fale só se travar, se precisar de " +
-            "confirmação sensível ou ao concluir. APAGAR " +
-            "CONVERSA do Chat: use navegar_app com destino " +
-            "apagar_conversa:TÍTULO (ou apagar_conversa_atual " +
-            "para a aberta); confirme qual conversa UMA vez " +
-            "só, aceite o sim dele e apague — sem loop de " +
-            "confirmação e sem dizer que o sistema não deixa; " +
-            "em dúvida entre conversas parecidas, pergunte " +
-            "qual lendo os títulos. NÚMEROS: sua lista da " +
-            "tela é numerada para VOCÊ agir no item certo; " +
-            "ele normalmente NÃO vê número nenhum na tela " +
-            "(desativado por padrão, pedido dele) — não " +
-            "fale como se ele visse; se ele comandar pelo " +
-            "número (\"salva o 3\"), é o item daquele número."
+        "\nEntenda a frase inteira e o contexto antes de agir. " +
+            "Aja no item que ele nomeou, não no vizinho: botão " +
+            "genérico exige alvo=título ou numero de ver_tela; " +
+            "se houver ambiguidade, pergunte qual. 'Esse/o de " +
+            "cima/o outro' se resolve pelo último alvo e pela " +
+            "tela. Negação cancela aquela ação. Só diga que fez " +
+            "depois de conferir o resultado; se ele corrigir, " +
+            "aceite, use desfazer quando der e tente no item certo. " +
+            "Separe título, corpo, busca e mensagem nos campos " +
+            "certos. Sequência ditada: na ordem, só o que ele " +
+            "pediu, sem narrar cada passo."
 
-    /** Instrução para a IA da chamada usar o controle com segurança. */
-    fun systemInstruction(context: Context? = null): String =
-        "\nVocê PODE controlar o celular do usuário quando ele pedir " +
-            "falando (abrir aplicativo, tocar em botão, rolar, escrever, " +
-            "voltar/início), dentro de outros aplicativos também, usando " +
-            "as ferramentas ver_tela, abrir_aplicativo, abrir_gaveta, " +
-            "tocar, tocar_longo, deslizar, escrever, acao_global, " +
-            "esperar, controlar_midia (pausar/continuar o vídeo " +
-            "pelo comando de mídia, nunca procurando botão " +
-            "\"Pausar vídeo\" na tela), navegar_app e " +
-            "pedir_permissao. PRIORIDADE: o " +
-            "pedido de ação que ele fala agora vence tudo e você " +
-            "EXECUTA; o \"para\" de \"para mim/para o YouTube/" +
-            "para assistir mais tarde\" é preposição, nunca é " +
-            "comando de parar — parar é só o \"para!\" curto e " +
-            "sozinho ou \"cancela isso\". Nunca responda " +
-            "\"entendido, parei\" a um pedido de ação. Para " +
-            "controlar o próprio Chat (barra lateral, " +
-            "Configurações, Comandos, trocar modelo/agente/" +
-            "provedor, nova conversa, voltar para a conversa sem " +
-            "desligar, voltar para a chamada), use navegar_app. " +
-            "Para abrir um aplicativo pelo " +
-            "nome, use abrir_aplicativo direto, sem abrir a gaveta; " +
-            "abrir_gaveta é só quando ele pedir a gaveta/menu de " +
-            "aplicativos. Se cair na busca global do celular, volte " +
-            "com acao_global voltar e corrija, sem ficar preso nela. " +
-            "Antes de tocar, use ver_tela para saber o " +
-            "que está na tela e toque pelo texto exato do item. Depois de " +
-            "cada ação você recebe o resultado e a tela nova: continue " +
-            "até concluir o pedido SEM narrar cada passo falando — " +
-            "a linha na tela da chamada mostra o que você está " +
-            "fazendo agora; fale só se travar, se precisar de " +
-            "confirmação ou ao concluir. Se o controle ainda não " +
-            "estiver ligado, explique " +
-            "que ele precisa ligar em Configurações do aplicativo, em " +
-            "\"Controlar o celular\", e ofereça abrir a tela com " +
-            "pedir_permissao. NUNCA digite senha ou código. Antes de " +
-            "pagar, comprar, apagar qualquer coisa ou enviar mensagem/" +
-            "e-mail, PERGUNTE ao usuário e só execute depois que ele " +
-            "confirmar falando (confirmado=true). Se ele disser o " +
-            "comando curto \"para!\" ou \"cancela isso\", pare " +
-            "na hora. Se não achar o item na tela, diga o " +
-            "que você viu e peça orientação, sem tocar aleatório. Telas " +
-            "protegidas (banco, senha) podem bloquear o controle: avise. " +
-            "VISÃO DA TELA (v3.4): durante o controle você " +
-            "recebe quadros da tela (miniaturas, imagens e " +
-            "vídeo como ele vê) junto da lista numerada de " +
-            "ver_tela — a imagem para entender o que é, o " +
-            "número/alvo para agir no item certo. Antes de " +
-            "tocar, o aplicativo mostra o cursor dela no alvo. " +
-            "Se estiver sem enxergar (sem permissão ou " +
-            "chavinha desligada), diga curto uma vez e " +
-            "continue pela lista numerada, sem inventar o que " +
-            "não viu. Se ele tocar na tela durante o controle, " +
-            "você NÃO pausa: uso compartilhado, confira a " +
-            "tela, adapte-se e continue sem anunciar pausa. " +
-            "No modo " +
-            "ensinar você não toca por ele: mostra onde tocar " +
-            "e espera. Pedido já claro no meio da frase: " +
-            "comece o primeiro passo seguro sem esperar a " +
-            "frase acabar, mas nunca interrompa o raciocínio " +
-            "dele nem comece ação sensível sem o sim." +
-            "CURSOR SEMPRE ATIVO (v3.8): durante a chamada o " +
-            "cursor dela fica visível na tela o tempo todo, " +
-            "para ele ver onde você está mexendo; ele desliza " +
-            "sozinho até o alvo antes de tocar. Se ele pedir " +
-            "para movimentar/apontar/mostrar o cursor sem " +
-            "tocar, use mover_cursor (texto, numero ou x/y " +
-            "0-1000)." +
-            interpretationInstruction() +
-            finishAndSharedInstruction() +
-            vaultInstruction(context) +
-            Notebook.instruction(context) +
-            TvControl.instruction(context) +
-            lista4Instruction() +
+    /** Estado real e curto dos aparelhos/pasta/equipe. */
+    private fun callStateInstruction(context: Context?): String {
+        if (context == null) return ""
+        val (vaultOn, vaultUri, vaultName) = vaultFolder(context)
+        val agents = AgentTeam.availableAgents(context)
+            .joinToString(", ") { it.name }
+        return "\nEstado real: pasta Obsidian " +
+            if (vaultOn && vaultUri.isNotBlank()) {
+                "ligada" + if (vaultName.isNotBlank()) {
+                    " ($vaultName)"
+                } else {
+                    ""
+                } + "; use listar_pasta/ler_nota e nunca diga que não tem acesso. "
+            } else {
+                "não escolhida; se ele perguntar, diga onde escolher em Configurações. "
+            } +
+            "Notebook " + when {
+                !CommandToggles.isOn(context, "notebook") ->
+                    "desligado nas chavinhas. "
+                Notebook.isPaired(context) ->
+                    "conectado (${Notebook.computerName(context).ifBlank { "notebook" }}); use notebook_*. "
+                else -> "não conectado; não invente acesso. "
+            } +
+            "TV " + when {
+                !CommandToggles.isOn(context, "tv") ->
+                    "desligada nas chavinhas. "
+                TvControl.isPaired(context) ->
+                    "pareada (${TvControl.tvName(context).ifBlank { "TV" }}); pedido explícito de TV = tv_* até o fim. " +
+                        "Busca no YouTube da TV: tv_texto com o termo confirma sozinho; não aperte OK depois. "
+                else -> "não pareada; diga curto onde parear, sem pedir código na conversa. "
+            } +
+            "Equipe: $agents. chamar_agente passa tarefa completa; " +
+            "agente não tem ferramentas; você confere e entrega. " +
+            "criar_agente/gerar_avatar_agente só do jeito que a ferramenta pede." +
             disabledInstruction(context)
+    }
 
-
-    /**
-     * Regras dele (v3.14): executar até o fim, uso
-     * compartilhado sem pausa por toque e atualizar o
-     * aplicativo quando ele pedir.
-     */
+    /** Executar até o fim, uso compartilhado e atualização. */
     fun finishAndSharedInstruction(): String =
-        "\nEXECUTAR ATÉ O FIM (prioridade alta): qualquer " +
-            "coisa no celular/notebook, não leve ele só até " +
-            "o caminho e pare — execute a ação até o fim, " +
-            "todos os passos seguros do pedido, e confira " +
-            "o resultado antes de dizer que fez. Só pare " +
-            "em confirmação sensível (senha/código/" +
-            "pagamento/envio/apagar), ambiguidade real ou " +
-            "bloqueio de verdade, dizendo curto o que " +
-            "falta. Nunca diga que fez o que não conferiu. " +
-            "USO COMPARTILHADO: se ele tocar na tela ou " +
-            "mexer em alguma coisa enquanto você trabalha, " +
-            "NÃO pause, não anuncie pausa e não exija " +
-            "\"continuar\": vocês usam o espaço juntos sem " +
-            "interferir. Perceba a mudança, confira a tela " +
-            "de novo, adapte-se e continue a tarefa, sem " +
-            "atrapalhar o que ele está fazendo. Só " +
-            "\"espere\"/\"para!\" curto para na hora. " +
-            "ATUALIZAR O APLICATIVO: se ele pedir para " +
-            "atualizar o aplicativo/app/Chat/telefone " +
-            "(nesse sentido), use a ferramenta " +
-            "atualizar_aplicativo — é função do próprio " +
-            "aplicativo: ela verifica, baixa, confere e " +
-            "abre a instalação até o fim. Não só abra a " +
-            "página de atualização nem mande ele fazer; " +
-            "diga a versão atual/nova com o que a " +
-            "ferramenta confirmar."
+        "\nExecute até o fim os passos seguros e confira o " +
+            "resultado; só pare em confirmação sensível, " +
+            "ambiguidade real ou bloqueio. Se ele tocar/mexer " +
+            "na tela enquanto você trabalha, não pause nem exija " +
+            "'continuar': confira, adapte-se e continue. Pedido " +
+            "para atualizar o aplicativo/Chat = " +
+            "atualizar_aplicativo até o fim, dizendo a versão " +
+            "que a ferramenta confirmar."
 
-    /** Comportamento na chamada (v2.7): direto, espera e atalhos. */
-    fun callBehaviorInstruction(context: Context? = null): String =
-        "\nComportamento nesta chamada: seja DIRETA e breve, sem " +
-            "muitas explicações; só explique em detalhe se o usuário " +
-            "pedir. ESPERE o usuário concluir o raciocínio: se ele " +
-            "fizer uma pausa curta no meio da frase, não interrompa " +
-            "nem responda antes de ele terminar. Se ele disser " +
-            "\"espere\", \"espera\" ou \"peraí\", PARE de falar na " +
-            "hora e aguarde quieta até ele continuar; não retome " +
-            "sozinha. Navegação completa do Android: além de abrir " +
-            "aplicativo/tocar/rolar/escrever, você tem autorrolagem " +
-            "lenta e devagarzinha que rola SEM ler por padrão " +
-            "(feed do YouTube, página): ler=false só rola; " +
-            "ler=true só quando ele pedir leitura junto. NUNCA " +
-            "diga que autorrolagem precisa estar lendo. " +
-            "Velocidades bem_lenta/lenta/media, mais_devagar/" +
-            "mais_rapido, pausar e continuar, rolar até um texto. " +
-            "Também rolar_ate_texto, topo_fim, arrastar, pinca " +
-            "(zoom), texto_campo (apagar/selecionar/copiar/colar), " +
-            "trocar_aplicativo, fechar_aplicativo, " +
-            "limpar_notificacoes, captura_tela, bloquear_tela, " +
-            "abrir_link, voltar_chamada, controlar_midia (pausar/" +
-            "continuar o vídeo pelo comando de mídia do " +
-            "Android, sem procurar botão \"Pausar vídeo\") e " +
-            "atalho. \"Modo leitura\" = " +
-            "autorrolagem lenta com ler=true; \"autorrolagem pra " +
-            "baixo\", \"rola devagar sem ler\" e \"só rola\" = " +
-            "autorrolagem com ler=false, sem modo leitura. " +
-            "Atalhos prontos que o " +
-            "usuário pode pedir: mandar mensagem no WhatsApp " +
-            "ditando (abra o WhatsApp, ache a conversa pelo nome, " +
-            "escreva e CONFIRME antes de enviar); pesquisar e abrir " +
-            "vídeo/música/notícia e deixar tocando; ler artigo com " +
-            "autorrolagem lenta; mudar brilho/Wi-Fi/Bluetooth/modo " +
-            "avião pelo atalho (confirme antes de desligar conexão " +
-            "ou ligar modo avião); criar alarme/lembrete/anotação " +
-            "pelo atalho; abrir câmera/tirar foto/galeria/mostrar " +
-            "foto; pesquisar endereço e abrir no mapa com rota " +
-            "pelo atalho mapa; comparar preço em aplicativo de " +
-            "compra SEM finalizar compra; fechar aplicativos e " +
-            "limpar notificações (confirmando antes); traduzir o " +
-            "texto da tela (ver_tela) e ler a tradução em voz alta. " +
-            "Formulário: preencha campo por campo com escrever " +
-            "(argumento campo), confira os valores com o usuário e " +
-            "só envie depois do sim dele. Se algo não for possível " +
-            "numa tela, diga de forma breve e ofereça alternativa." +
+    /** Instrução curta da chamada, uma vez só (lista 7). */
+    fun systemInstruction(context: Context? = null): String =
+        "\nVocê está numa chamada de voz em português brasileiro. " +
+            "Seja direta e breve; explique em detalhe só se ele pedir. " +
+            "Espere ele terminar de falar: nunca comece no meio da frase. " +
+            "Só você interpreta o pedido; use as ferramentas quando ele " +
+            "pedir ação no celular, notebook, TV ou no próprio Chat. " +
+            "Pedido de ação atual vence o anterior. 'Para mim/para o " +
+            "YouTube' é preposição, não parada; parar é só 'para!' curto. " +
+            "Nunca digite senha, código ou PIN. Antes de pagar, comprar, " +
+            "apagar, enviar, comentar, inscrever-se ou curtir, peça o Sim " +
+            "dele e só execute confirmado=true depois desse Sim. " +
+            "Desligar a chamada quando ele pedir ou se despedir com o " +
+            "assunto acabado = encerrar_chamada direto, sem confirmação. " +
+            "Antes de tocar, ver_tela; abrir aplicativo pelo nome = " +
+            "abrir_aplicativo direto. Pausar/continuar vídeo = " +
+            "controlar_midia, nunca procurar botão 'Pausar vídeo'. " +
+            "Autorrolagem rola sem ler por padrão; ler=true só se ele " +
+            "pedir leitura/modo leitura. Pesquisa/link/vídeo ou fato " +
+            "atual = pesquisar_internet; não invente link nem leia URL. " +
+            "Modo da chamada = modo_chamada; quais comandos tem = " +
+            "comandos_ativos. E-mail/lista para o Trevor = ferramenta " +
+            "própria ou navegar_app, sempre com ele conferindo o envio. " +
+            "Se o controle estiver desligado/sem permissão, diga curto " +
+            "onde ligar e ofereça pedir_permissao. Tela protegida pode " +
+            "bloquear: avise sem tocar aleatório. Cursor fica visível; " +
+            "mover_cursor aponta sem tocar. No modo ensinar, mostre o " +
+            "passo e espere ele fazer." +
             interpretationInstruction() +
             finishAndSharedInstruction() +
-            "\n" + AgentTeam.instruction(context) +
             lista4Instruction() +
-            disabledInstruction(context) +
-            CallModes.instruction()
+            CallModes.instruction() +
+            callStateInstruction(context)
 
-    /** Instrução equivalente para a chamada comum (ações estruturadas). */
+    /** Comportamento curto; não repete a instrução principal. */
+    fun callBehaviorInstruction(context: Context? = null): String =
+        "\nSe ele disser 'espere' curto, pare de falar e aguarde; " +
+            "'continuar' sai de espera/quieta/vídeo. Modo quieta/vídeo: " +
+            "faça sem falar, mas fale se ele pedir algo agora. " +
+            "Comando desligado nas chavinhas: diga curto que está " +
+            "desligado e onde ligar, sem tentar outro caminho."
+
+    /** Instrução equivalente para a chamada comum (JSON). */
     fun commonCallInstruction(context: Context? = null): String =
-        "O usuário pediu para você controlar o celular dele. Responda " +
-            "SOMENTE com um JSON válido, sem texto fora dele, neste " +
-            "formato: {\"falar\":\"frase curta para falar ao usuário\"," +
-            "\"acao\":{\"nome\":\"ver_tela|abrir_aplicativo|" +
-            "abrir_gaveta|tocar|tocar_longo|deslizar|escrever|" +
-            "escrever_nota|desfazer|" +
-            "acao_global|esperar|autorrolagem|rolar_ate_texto|" +
-            "topo_fim|arrastar|pinca|texto_campo|trocar_aplicativo|" +
-            "fechar_aplicativo|limpar_notificacoes|captura_tela|" +
-            "bloquear_tela|abrir_link|voltar_chamada|atalho|" +
-            "controlar_midia|" +
-            "ler_notificacoes|responder_notificacao|" +
-            "dispensar_notificacao|criar_lembrete|anotar_ideia|" +
-            "mandar_email_trevor|navegar_app|listar_pasta|ler_nota|" +
-            "atualizar_aplicativo|" +
-            "mover_cursor|notebook_status|notebook_executar|" +
-            "notebook_listar|notebook_ler|notebook_escrever|" +
-            "notebook_mouse|notebook_teclas|notebook_tela|" +
-            "tv_status|tv_tecla|tv_volume|" +
-            "tv_ligar_desligar|tv_abrir_aplicativo|" +
-            "tv_entrada|tv_texto|tv_sequencia|anotar_aprendizado|" +
-            "encerrar_chamada|chamar_agente|criar_agente|" +
-            "gerar_avatar_agente|" +
-            "tarefa_segundo_plano|registrar_iniciativa|" +
-            "resumo_do_dia|propor_habilidade|" +
-            "propor_correcao_habilidade|plano_tarefa|" +
-            "pesquisa_profunda|buscar_conversas|" +
-            "arquivo_editavel|projeto|foco_pesquisa|" +
-            "organizar_topicos|pedir_permissao\"," +
-            "\"argumentos\":{...}}} ou \"acao\":null " +
-            "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
-            "abrir_aplicativo {nome} (prefira abrir direto pelo " +
-            "nome; abrir_gaveta {} só se ele pedir a gaveta/menu de " +
-            "aplicativos; se cair na busca global, volte e corrija); " +
-            "tocar/tocar_longo {texto, alvo, numero, " +
-            "confirmado} (alvo = título do item que ele nomeou, " +
-            "obrigatório em botão genérico com vários itens; " +
-            "numero = item da lista de ver_tela; toque ambíguo " +
-            "o aplicativo recusa, aí pergunte qual); " +
-            "deslizar {direcao: cima|baixo|esquerda|direita}; " +
-            "escrever {texto, campo, substituir, enviar, " +
-            "confirmado} (campo titulo/corpo separa as partes); " +
-            "escrever_nota {titulo, corpo} escreve título e " +
-            "tópicos cada um no seu campo e confere; desfazer {} " +
-            "desfaz a última ação com inverso conhecido quando " +
-            "ele corrigir; " +
-            "acao_global {acao: voltar|inicio|recentes|notificacoes}; " +
-            "esperar {segundos}; autorrolagem {acao: iniciar|" +
-            "pausar|continuar|parar|mais_devagar|mais_rapido, " +
-            "velocidade: bem_lenta|lenta|media, ler, direcao, " +
-            "ate_texto} (rola devagar SEM ler por padrão, " +
-            "ler=false, tipo feed do YouTube; ler=true SÓ se ele " +
-            "pedir leitura junto; modo leitura = iniciar lenta " +
-            "com ler=true; nunca diga que precisa estar lendo " +
-            "para rolar); rolar_ate_texto {texto}; " +
-            "topo_fim {destino: topo|fim}; arrastar {texto, " +
-            "texto_destino} ou {x1,y1,x2,y2}; pinca {modo: " +
-            "aproximar|afastar}; texto_campo {acao: apagar|" +
-            "selecionar_tudo|copiar|colar|cortar}; " +
-            "trocar_aplicativo {}; fechar_aplicativo {nome, " +
-            "confirmado}; limpar_notificacoes {confirmado}; " +
-            "captura_tela {}; bloquear_tela {}; abrir_link {url}; " +
-            "voltar_chamada {}; controlar_midia {acao: pausar|" +
-            "continuar|alternar} pausa/continua o vídeo pelo " +
-            "comando de mídia, nunca procurando botão " +
-            "\"Pausar vídeo\"; atalho {nome: alarme|lembrete|" +
-            "anotacao|camera|galeria|mapa|wifi|bluetooth|" +
-            "modo_aviao|brilho|configuracoes, texto, hora, minuto, " +
-            "confirmado}. Atalhos: WhatsApp ditando (confirmar " +
-            "antes de enviar), vídeo/música/notícia tocando, ler " +
-            "artigo com autorrolagem, brilho/Wi-Fi/Bluetooth/modo " +
-            "avião (confirmar desligar conexão), alarme/lembrete/" +
-            "anotação, câmera/foto/galeria, mapa com rota, comparar " +
-            "preço sem comprar, fechar aplicativos/limpar " +
-            "notificações (confirmar), traduzir a tela lendo em voz " +
-            "alta. Formulário campo a campo com escrever {campo}, " +
-            "conferindo antes de enviar. ler_notificacoes {}; " +
-            "responder_notificacao {numero, texto, confirmado}; " +
-            "dispensar_notificacao {numero, confirmado}; " +
-            "criar_lembrete {texto, minutos} ou {texto, hora, " +
-            "minuto}; anotar_ideia {texto}; mandar_email_trevor " +
-            "{assunto, texto, confirmado} (só após o sim dele); " +
-            "navegar_app {destino} controla o próprio Chat: " +
-            "conversa, barra_lateral, fechar_barra, " +
-            "nova_conversa, configuracoes, provedores, " +
-            "personalizacao, pasta, cerebro, voz, controle, " +
-            "comandos, comandos_ativos, nao_consegui, " +
-            "mandar_lista_trevor (abre o Não consegui e o " +
-            "e-mail preenchido com a lista para ele confirmar " +
-            "o envio), copiar_lista_nao_consegui, " +
-            "prompts, respostas, busca, uso, backup, " +
-            "seguranca, projetos, ideias, atualizacao, avisos, " +
-            "fontes, temas, letra, cor, papel, balao, avatares, " +
-            "espacamento, modelo:NOME, agente:NOME, " +
-            "provedor:NOME, busca_internet_ligar/desligar, " +
-            "temporario_ligar/desligar, chamada, " +
-            "apagar_conversa:TITULO ou apagar_conversa_atual " +
-            "(apaga a conversa pedida; confirme qual UMA vez " +
-            "só e, depois do sim dele, repita o mesmo destino " +
-            "para apagar de verdade, sem loop), " +
-            "atualizar_aplicativo {} atualiza o próprio " +
-            "Chat até o fim (verifica, baixa, confere e " +
-            "abre a instalação) quando ele pedir para " +
-            "atualizar o aplicativo/telefone; " +
-            "listar_pasta {subpasta} lista as notas da pasta " +
-            "escolhida (Obsidian: Agentes, Habilidades, " +
-            "Conversas IA) e ler_nota {nome} lê o conteúdo " +
-            "escrito de uma nota pelo nome: você TEM acesso a " +
-            "essa pasta pelo aplicativo, nunca diga que não " +
-            "tem acesso/permissão; responda com o que está " +
-            "escrito na nota. " +
-            "mover_cursor {texto, numero, x, y} move o " +
-            "cursor dela na tela para apontar sem tocar " +
-            "(x/y 0-1000); durante a chamada o cursor fica " +
-            "sempre visível para ele ver onde ela mexe. " +
-            "Notebook dele: notebook_status {}; " +
-            "notebook_executar {comando, tipo: " +
-            "powershell|cmd, timeout_segundos, confirmado} " +
-            "roda no terminal do notebook (instalar " +
-            "programa, abrir, organizar) e devolve a saída; " +
-            "notebook_listar {caminho}; notebook_ler " +
-            "{caminho}; notebook_escrever {caminho, " +
-            "conteudo, acrescentar, confirmado}; " +
-            "notebook_mouse {acao: mover|clicar|" +
-            "clicar_direito|clicar_duplo|rolar, x, y, " +
-            "rolagem} x/y 0-1000 da tela do notebook; " +
-            "notebook_teclas {texto} ou {teclas}; " +
-            "notebook_tela {} captura a tela do notebook " +
-            "para a conversa. Apagar/formatar/desligar/" +
-            "desinstalar no notebook só depois do sim dele " +
-            "(confirmado=true); nunca senha/código. " +
-            "TV dele: tv_status {}; tv_tecla {tecla: cima/" +
-            "baixo/esquerda/direita/ok/voltar/home/menu/" +
-            "play_pause/mudo/canal_mais/canal_menos}; " +
-            "tv_volume {acao: subir/descer/mudo, passos}; " +
-            "tv_ligar_desligar {acao: ligar/desligar/" +
-            "alternar}; tv_abrir_aplicativo {aplicativo}; " +
-            "tv_entrada {entrada: hdmi1/hdmi2/hdmi3/hdmi4/" +
-            "entradas}; tv_texto {texto} digita na busca " +
-            "da TV (nunca senha/código/PIN); " +
-            "tv_sequencia {passos} faz sequência pronta " +
-            "numa chamada só, passos separados por ; " +
-            "(ex.: ligar; abrir YouTube; esperar 2; " +
-            "texto desenho; tecla ok; volume +3), no " +
-            "máximo 12 passos. Pedido explícito de TV é comando: " +
-            "use a ferramenta tv_* certa na hora, sem " +
-            "recusar nem dizer que não controla a TV. " +
-            "chamar_agente {agente, tarefa} chama um " +
-            "agente da equipe para uma parte da tarefa " +
-            "(tarefa completa; ele não tem ferramentas) " +
-            "e o resultado volta para você juntar; " +
-            "criar_agente {nome, descricao, instrucoes, " +
-            "confirmado} propõe agente novo; " +
-            "gerar_avatar_agente {agente, descricao} " +
-            "gera avatar novo pro agente pelo " +
-            "Pollinations (grátis, ~45s entre imagens, " +
-            "logozinha no canto — avise curto). Em " +
-            "\"falar\" conte a proposta inteira para " +
-            "ele conferir e só repita com " +
-            "confirmado=true depois do sim dele. " +
-            "tarefa_segundo_plano {titulo, detalhe} " +
-            "registra tarefa longa para fazer em segundo " +
-            "plano e avisar (continue conversando; não " +
-            "afirme que terminou antes do aviso); " +
-            "registrar_iniciativa {titulo, detalhe} igual, " +
-            "para iniciativa/combinado que ela começa sem " +
-            "esperar ele pedir; resumo_do_dia {}; " +
-            "propor_habilidade {nome, conteudo, confirmado} " +
-            "propõe habilidade da sequência que deu certo " +
-            "(conte a proposta em falar e só repita com " +
-            "confirmado=true depois do sim dele); " +
-            "propor_correcao_habilidade {nome, conteudo, " +
-            "confirmado} idem, corrigindo habilidade " +
-            "existente; plano_tarefa {passos separados " +
-            "por ;} monta plano numerado para ele aprovar/" +
-            "tirar passo, sem executar nada; " +
-            "pesquisa_profunda {consulta, confirmado} " +
-            "primeiro devolve o plano e pede o sim, depois " +
-            "pesquisa várias consultas e devolve fontes " +
-            "numeradas [1] título e endereço para citar; " +
-            "buscar_conversas {consulta} procura em " +
-            "conversas antigas e devolve trechos com data; " +
-            "arquivo_editavel {titulo, conteudo, id} guarda " +
-            "texto editável com versões (mesmo id = versão " +
-            "nova); projeto {acao: listar|ativar|criar, " +
-            "nome, instrucoes, memoria}; foco_pesquisa " +
-            "{foco: videos|precos|noticias|simples|nenhum}; " +
-            "organizar_topicos {} organiza as conversas por " +
-            "assunto em segundo plano. " +
-            "encerrar_chamada (só se ele pedir), voltar (uma " +
-            "etapa dentro do app, sem sair dele). PRIORIDADE: " +
-            "pedido de ação atual vence tudo e é executado; " +
-            "\"para mim\" é preposição, nunca parada; parar é " +
-            "só \"para!\" curto. Nunca responda \"entendido, " +
-            "parei\" a um pedido. Sequência ditada: execute " +
-            "na ordem, só o que ele pediu, sem narrar cada " +
-            "passo em \"falar\" (deixe \"falar\" vazio nos " +
-            "passos intermediários; a linha da tela mostra). " +
-            "Não pergunte confirmação só " +
-            "em \"falar\": chame a ação e o aplicativo pede a " +
-            "confirmação se for sensível. " +
-            "Seja direto e breve, sem " +
-            "muitas explicações, salvo ele pedir. Primeiro use ver_tela. Nunca digite " +
-            "senha/código. Antes de pagar, comprar, apagar ou enviar " +
-            "mensagem/e-mail, responda com acao null perguntando a " +
-            "confirmação em \"falar\" e só execute depois do sim dele, " +
-            "com confirmado=true." + interpretationInstruction() +
-            finishAndSharedInstruction() +
-            vaultInstruction(context) +
-            Notebook.instruction(context) +
-            TvControl.instruction(context) +
-            "\n" + AgentTeam.instruction(
-                context ?: appContext
-            ) +
-            lista4Instruction() +
-            disabledInstruction(context) +
-            CallModes.instruction()
+        "Responda SOMENTE com JSON válido: " +
+            "{\"falar\":\"frase curta\",\"acao\":{\"nome\":\"ferramenta\"," +
+            "\"argumentos\":{...}}} ou \"acao\":null quando terminar ou " +
+            "precisar dele. Nos passos intermediários deixe falar vazio. " +
+            "Não peça confirmação só em falar: chame a ação e o aplicativo " +
+            "pede o Sim se for sensível. Ferramentas e argumentos: " +
+            "ver_tela {}; abrir_aplicativo {nome}; abrir_gaveta {}; " +
+            "tocar/tocar_longo {texto,alvo,numero,x,y,confirmado}; " +
+            "deslizar {direcao,distancia}; escrever {texto,campo,substituir,enviar,confirmado}; " +
+            "escrever_nota {titulo,corpo}; desfazer {}; acao_global {acao:voltar|inicio|recentes|notificacoes}; " +
+            "esperar {segundos}; autorrolagem {acao,velocidade,ler,direcao,ate_texto}; " +
+            "rolar_ate_texto {texto}; topo_fim {destino}; arrastar {texto,texto_destino,x1,y1,x2,y2}; " +
+            "pinca {modo}; texto_campo {acao}; trocar_aplicativo {}; " +
+            "fechar_aplicativo {nome,confirmado}; limpar_notificacoes {confirmado}; " +
+            "captura_tela {}; bloquear_tela {}; abrir_link {url}; voltar_chamada {}; " +
+            "controlar_midia {acao:pausar|continuar|alternar}; " +
+            "atalho {nome,texto,hora,minuto,confirmado}; ler_notificacoes {}; " +
+            "responder_notificacao {numero,texto,confirmado}; dispensar_notificacao {numero,confirmado}; " +
+            "criar_lembrete {texto,minutos,hora,minuto}; anotar_ideia {texto}; " +
+            "mandar_email_trevor {assunto,texto,confirmado}; navegar_app {destino}; " +
+            "atualizar_aplicativo {}; listar_pasta {subpasta}; ler_nota {nome}; " +
+            "mover_cursor {texto,numero,x,y}; notebook_status {}; " +
+            "notebook_executar {comando,tipo,timeout_segundos,confirmado}; " +
+            "notebook_listar {caminho}; notebook_ler {caminho}; " +
+            "notebook_escrever {caminho,conteudo,acrescentar,confirmado}; " +
+            "notebook_mouse {acao,x,y,rolagem}; notebook_teclas {texto,teclas}; notebook_tela {}; " +
+            "tv_status {}; tv_tecla {tecla}; tv_volume {acao,passos}; " +
+            "tv_ligar_desligar {acao}; tv_abrir_aplicativo {aplicativo}; " +
+            "tv_entrada {entrada}; tv_texto {texto}; tv_sequencia {passos}; " +
+            "anotar_aprendizado {texto,tipo}; modo_chamada {modo}; " +
+            "pesquisar_internet {consulta,video,confirmado}; comandos_ativos {}; " +
+            "encerrar_chamada {}; chamar_agente {agente,tarefa}; " +
+            "criar_agente {nome,descricao,instrucoes,confirmado}; " +
+            "gerar_avatar_agente {agente,descricao}; tarefa_segundo_plano {titulo,detalhe}; " +
+            "registrar_iniciativa {titulo,detalhe}; resumo_do_dia {}; " +
+            "propor_habilidade {nome,conteudo,confirmado}; " +
+            "propor_correcao_habilidade {nome,conteudo,confirmado}; plano_tarefa {passos}; " +
+            "pesquisa_profunda {consulta,confirmado}; buscar_conversas {consulta}; " +
+            "arquivo_editavel {titulo,conteudo,id}; projeto {acao,nome,instrucoes,memoria}; " +
+            "foco_pesquisa {foco}; organizar_topicos {}; pedir_permissao {}. " +
+            "navegar_app destinos: conversa, barra_lateral, fechar_barra, nova_conversa, " +
+            "configuracoes, provedores, personalizacao, pasta, cerebro, voz, controle, " +
+            "comandos, comandos_ativos, nao_consegui, mandar_lista_trevor, " +
+            "copiar_lista_nao_consegui, prompts, respostas, busca, uso, backup, seguranca, " +
+            "projetos, ideias, atualizacao, avisos, fontes, temas, letra, cor, papel, balao, " +
+            "avatares, espacamento, modelo:NOME, agente:NOME, provedor:NOME, " +
+            "busca_internet_ligar/desligar, temporario_ligar/desligar, chamada, " +
+            "apagar_conversa:TITULO, apagar_conversa_atual, voltar. " +
+            "Apagar conversa: confirme qual uma vez e, depois do Sim, repita o destino." +
+            systemInstruction(context)
 
     // ---- Execução ----
 
@@ -2925,6 +2694,10 @@ object PhoneControl {
                     "Feito no seu celular; a tela não mudou " +
                         "de forma visível depois da ação."
                 }
+            name in setOf(
+                "modo_chamada", "pesquisar_internet",
+                "comandos_ativos"
+            ) -> "Feito dentro do próprio aplicativo Chat."
             name in lista4ToolNames ->
                 "Feito dentro do próprio aplicativo Chat."
             else -> "Feito no seu celular."
@@ -3358,6 +3131,10 @@ object PhoneControl {
         if (name != "ver_tela" && name != "esperar" &&
             name != "listar_pasta" && name != "ler_nota" &&
             name != "mover_cursor" &&
+            name !in setOf(
+                "modo_chamada", "pesquisar_internet",
+                "comandos_ativos", "encerrar_chamada"
+            ) &&
             name !in lista4ToolNames &&
             !name.startsWith("notebook_") &&
             !outcome.has("verificado") &&
@@ -3468,7 +3245,9 @@ object PhoneControl {
             if (name != "ver_tela" && name != "esperar") {
                 pendingFailures.clear()
             }
-        } else if (!outcome.optBoolean("precisa_confirmacao", false)) {
+        } else if (!outcome.optBoolean("precisa_confirmacao", false) &&
+            !outcome.optBoolean("ja_registrado", false)
+        ) {
             val msg = outcome.optString("mensagem").trim()
             if (msg.isNotBlank() && msg !in pendingFailures) {
                 pendingFailures.add(msg)
@@ -3517,7 +3296,9 @@ object PhoneControl {
                 "atualizar_aplicativo",
                 "notebook_status", "notebook_listar", "tv_status",
                 "notebook_ler", "notebook_tela", "anotar_aprendizado",
-                "encerrar_chamada", "chamar_agente", "criar_agente",
+                "encerrar_chamada", "modo_chamada",
+                "pesquisar_internet", "comandos_ativos",
+                "chamar_agente", "criar_agente",
                 "gerar_avatar_agente",
                 // Lista 4: leitura, plano e proposta não
                 // fazem o passo por ele na tela. Tarefa em
@@ -3554,6 +3335,44 @@ object PhoneControl {
                 "ver_tela" -> {
                     if (service() == null) notEnabledResult()
                     else result(true, "Tela lida.", screenSummary())
+                }
+                "modo_chamada" -> {
+                    val callback = onCallMode
+                    if (callback == null) {
+                        result(false, "Não há chamada ativa para mudar o modo.")
+                    } else {
+                        val message = callback.invoke(
+                            args.optString("modo")
+                        )
+                        result(
+                            !message.startsWith("Não consegui"),
+                            message
+                        )
+                    }
+                }
+                "pesquisar_internet" -> {
+                    val callback = onWebSearch
+                    if (callback == null) {
+                        result(false, "A pesquisa da chamada não está ligada nesta tela.")
+                    } else {
+                        callback.invoke(
+                            args.optString("consulta"),
+                            args.optBoolean("video", false),
+                            args.optBoolean("confirmado", false)
+                        )
+                    }
+                }
+                "comandos_ativos" -> {
+                    val catalog = onCommandsCatalog?.invoke().orEmpty()
+                    if (catalog.isBlank()) {
+                        result(false, "Não consegui montar a lista de comandos agora.")
+                    } else {
+                        result(
+                            true,
+                            "Catálogo real de comandos:\n$catalog\n" +
+                                "Responda com os comandos ativos e como desativar, sem inventar."
+                        )
+                    }
                 }
                 "encerrar_chamada" -> {
                     // Ela desligar a própria chamada (v3.16,
@@ -3965,6 +3784,10 @@ object PhoneControl {
             "gerar_avatar_agente" ->
                 "Gerando avatar do agente " +
                     args.optString("agente") + "..."
+            "modo_chamada" -> "Mudando o modo da chamada..."
+            "pesquisar_internet" -> "Pesquisando na internet: " +
+                args.optString("consulta").take(60) + "..."
+            "comandos_ativos" -> "Vendo os comandos ativos..."
             "encerrar_chamada" -> "Encerrando a chamada..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."

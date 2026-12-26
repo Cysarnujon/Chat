@@ -97,12 +97,12 @@ class VoiceRecognizer(
             putExtra(
                 RecognizerIntent
                     .EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
-                1900L
+                2600L
             )
             putExtra(
                 RecognizerIntent
                     .EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
-                1900L
+                2600L
             )
             putExtra(
                 RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS,
@@ -130,6 +130,7 @@ class VoiceRecognizer(
 
 /** Síntese de voz (pt-BR) usando o TextToSpeech do Android. */
 class VoiceSpeaker(context: Context) {
+    var onError: ((String) -> Unit)? = null
     private var ready = false
     private var onDone: (() -> Unit)? = null
     // Geração da fala atual: callback de fala parada/substituída não
@@ -139,6 +140,10 @@ class VoiceSpeaker(context: Context) {
     private val tts: TextToSpeech = TextToSpeech(context.applicationContext) { status ->
         if (status == TextToSpeech.SUCCESS) {
             ready = true
+        } else {
+            onError?.invoke(
+                "A voz do aparelho não iniciou (código $status)."
+            )
         }
     }
 
@@ -147,8 +152,14 @@ class VoiceSpeaker(context: Context) {
             override fun onStart(utteranceId: String?) {}
             override fun onDone(utteranceId: String?) { finish(utteranceId) }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { finish(utteranceId) }
+            override fun onError(utteranceId: String?) {
+                onError?.invoke("A voz do aparelho falhou ao falar.")
+                finish(utteranceId)
+            }
             override fun onError(utteranceId: String?, errorCode: Int) {
+                onError?.invoke(
+                    "A voz do aparelho falhou ao falar (código $errorCode)."
+                )
                 finish(utteranceId)
             }
         })
@@ -201,7 +212,14 @@ class VoiceSpeaker(context: Context) {
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
         }
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, params, "chat-utterance-$gen")
+        val result = tts.speak(
+            text, TextToSpeech.QUEUE_FLUSH, params,
+            "chat-utterance-$gen"
+        )
+        if (result == TextToSpeech.ERROR) {
+            onError?.invoke("A voz do aparelho recusou falar o texto.")
+            finish("chat-utterance-$gen")
+        }
     }
 
     fun stop() {

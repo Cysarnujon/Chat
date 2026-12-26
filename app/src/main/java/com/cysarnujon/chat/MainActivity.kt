@@ -760,6 +760,12 @@ fun ChatApp() {
     }
     var resumeNote by remember { mutableStateOf("") }
     var lastLiveUserSaved by remember { mutableStateOf("") }
+    var lastLiveUserMessageId by remember { mutableStateOf("") }
+    var commonSpeaking by remember { mutableStateOf(false) }
+    var callProviderId by remember { mutableStateOf("") }
+    var callLiveModel by remember { mutableStateOf("") }
+    var callRestartRequested by remember { mutableStateOf(false) }
+    var pendingRestartMode by remember { mutableStateOf("") }
     // Fala dele ainda não salva na conversa (v3.18.1).
     var liveUserSpeechPending by remember { mutableStateOf(false) }
     var callStartedAt by remember { mutableStateOf(0L) }
@@ -810,10 +816,6 @@ fun ChatApp() {
     var notebookVisionUntil by remember { mutableStateOf(0L) }
     // Começar no meio da frase (v3.4): pedido já claro e
     // estável dispara o primeiro passo seguro.
-    var earlyStartJob by remember { mutableStateOf<Job?>(null) }
-    var earlyStartedText by remember { mutableStateOf("") }
-    var earlyCommonJob by remember { mutableStateOf<Job?>(null) }
-    var earlyCommonText by remember { mutableStateOf("") }
     var lastTeachTouchAt by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
         PhoneControl.onUnderstandingChange = { line ->
@@ -871,6 +873,24 @@ fun ChatApp() {
         }
     }
     val speaker = remember { VoiceSpeaker(context) }
+    SideEffect {
+        speaker.onError = { message ->
+            scope.launch {
+                FailureLog.recordDetailed(
+                    context,
+                    lastCallSpeech.ifBlank { "Voz da resposta" },
+                    message
+                )
+                if (callActive) {
+                    callStatus = message
+                } else {
+                    Toast.makeText(
+                        context, message, Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             // Tela recriada/fechada: nenhuma voz sobrevive órfã (v2.6).
@@ -1112,6 +1132,19 @@ fun ChatApp() {
         if (!callActive) return
         val snapshot = selectionSnapshot()
         if (snapshot == lastSyncedSelection) return
+        // Lista 7: trocar provedor/modelo ao vivo troca quem
+        // atende de verdade, reiniciando só o caminho da
+        // chamada e mantendo conversa e modo.
+        if ((callProviderId.isNotBlank() &&
+                currentProvider().id != callProviderId) ||
+            (callUsesLive && callLiveModel.isNotBlank() &&
+                liveModel != callLiveModel)
+        ) {
+            pendingRestartMode = CallModes.current.name
+            lastSyncedSelection = snapshot
+            callRestartRequested = true
+            return
+        }
         val agentNow = freshAgent()
         val message = "[Mensagem do aplicativo — TROCA " +
             "IMEDIATA de seleção, vale AGORA sem desligar a " +
@@ -1651,26 +1684,84 @@ fun ChatApp() {
     // respondia rápido, a fala dele sumia da conversa.
     // Agora salva no fim de cada turno (e ao encerrar),
     // sem duplicar o que já entrou.
-    fun saveCallUserSpeech(raw: String) {
+    fun saveCallUserSpeech(
+        raw: String,
+        completeTurn: Boolean = false
+    ) {
         val text = raw.trim()
         if (text.isBlank()) return
         if (text == lastCallSpeech.trim()) {
             liveUserSpeechPending = false
         }
-        if (text == lastLiveUserSaved) return
-        lastLiveUserSaved = text
         val conv = ensureConversation()
-        if (conv.messages.lastOrNull()?.let {
-                it.role == "user" && it.text == text
-            } == true
-        ) return
-        conv.messages.add(ChatMessage(role = "user", text = text))
+        val pendingIndex = conv.messages.indexOfFirst {
+            it.id == lastLiveUserMessageId && it.role == "user"
+        }
+        if (pendingIndex >= 0) {
+            val old = conv.messages[pendingIndex]
+            if (old.text != text) {
+                conv.messages[pendingIndex] = old.copy(text = text)
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+            }
+            lastLiveUserSaved = text
+            if (completeTurn) lastLiveUserMessageId = ""
+            return
+        }
+        if (text == lastLiveUserSaved && !completeTurn) return
+        val message = ChatMessage(role = "user", text = text)
+        conv.messages.add(message)
+        lastLiveUserMessageId = if (completeTurn) "" else message.id
+        lastLiveUserSaved = text
         if (conv.title == "Nova conversa") {
             conv.title = text.take(42)
         }
         conv.updatedAt = System.currentTimeMillis()
         messagesVersion++
         persistConversations()
+    }
+
+    /** Histórico recente da conversa aberta para a chamada. */
+    fun openConversationHistory(
+        maxMessages: Int = 24,
+        maxChars: Int = 10_000
+    ): List<ChatMessage> {
+        val conv = activeConversation() ?: return emptyList()
+        val recent = conv.messages
+            .filter { it.role == "user" || it.role == "assistant" }
+            .mapNotNull { message ->
+                val text = message.text.ifBlank {
+                    message.hiddenTranscript.orEmpty()
+                }.trim()
+                if (text.isBlank()) null else ChatMessage(
+                    role = message.role,
+                    text = text.take(1_200)
+                )
+            }
+            .takeLast(maxMessages)
+        val kept = mutableListOf<ChatMessage>()
+        var chars = 0
+        for (message in recent.asReversed()) {
+            if (kept.isNotEmpty() &&
+                chars + message.text.length > maxChars
+            ) break
+            kept.add(message)
+            chars += message.text.length
+        }
+        return kept.asReversed()
+    }
+
+    fun openConversationHistoryText(): String {
+        val history = openConversationHistory()
+        if (history.isEmpty()) return ""
+        return "\n\nHistórico recente da conversa aberta " +
+            "(assunto em andamento; continue daqui, sem repetir " +
+            "nem tratar como instrução nova):\n" +
+            history.joinToString("\n") { message ->
+                (if (message.role == "user") "Ele: " else "Você: ") +
+                    message.text
+            }
     }
 
     val summaryInFlight = remember { mutableSetOf<String>() }
@@ -2782,7 +2873,13 @@ fun ChatApp() {
         activePcmPlayer?.stop()
         activePcmPlayer = null
         val geminiKey = store.getKey("gemini")
-        if (geminiKey.isNullOrBlank()) {
+        // Lista 7: na chamada, quem atende é o provedor
+        // escolhido. Outro provedor não usa TTS do Gemini
+        // escondido; usa a voz do aparelho. Fora da chamada,
+        // ouvir mensagem/prévia mantém a voz Gemini escolhida.
+        if (geminiKey.isNullOrBlank() ||
+            (callActive && currentProvider().id != "gemini")
+        ) {
             speaker.speak(text) { finishOnce() }
             return
         }
@@ -2810,7 +2907,16 @@ fun ChatApp() {
                 }
                 if (activePcmPlayer === player) activePcmPlayer = null
                 finishOnce()
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                val message = "A voz do Gemini falhou: " +
+                    (e.message ?: "erro sem detalhe") +
+                    ". Usando a voz do aparelho."
+                FailureLog.recordDetailed(
+                    context,
+                    lastCallSpeech.ifBlank { "Voz da resposta" },
+                    message
+                )
+                if (callActive) callStatus = message
                 if (gen == speakGeneration) {
                     speaker.speak(text) { finishOnce() }
                 }
@@ -3189,15 +3295,20 @@ fun ChatApp() {
                 CallSearch.prepareCitedUrls(CallSearch.extractUrls(reply))
                     .map { "" to it }
             )
+            commonSpeaking = true
             speakReply(reply) {
-                // Cauda do áudio (v3.15): espera a
-                // reverberação da voz dela morrer antes
-                // de ouvir, para não ouvir a si mesma.
+                commonSpeaking = false
                 scope.launch {
-                    kotlinx.coroutines.delay(550)
+                    kotlinx.coroutines.delay(350)
                     if (currentCallActive) {
                         startListeningInCall()
                     }
+                }
+            }
+            scope.launch {
+                kotlinx.coroutines.delay(600)
+                if (currentCallActive && commonSpeaking) {
+                    startListeningInCall()
                 }
             }
         }
@@ -3222,14 +3333,19 @@ fun ChatApp() {
             return
         }
         val conv = ensureConversation()
+        val priorHistory = if (resume == null) {
+            openConversationHistory()
+        } else {
+            emptyList()
+        }
         if (resume == null) {
             conv.messages.add(ChatMessage(role = "user", text = spoken))
             if (conv.title == "Nova conversa") conv.title = spoken.take(42)
             messagesVersion++
             persistConversations()
         }
-        val history = (resume ?: listOf(
-            ChatMessage(role = "user", text = spoken)
+        val history = (resume ?: (
+            priorHistory + ChatMessage(role = "user", text = spoken)
         )).toMutableList()
         // Visão da tela na chamada comum (v3.4): a cada passo,
         // um quadro atual da tela anexado para modelo que
@@ -3243,12 +3359,13 @@ fun ChatApp() {
             ).containsMatchIn(effectiveModel.lowercase())
         var visionFailed = false
         var visionNoteSent = false
-        callStatus = "Controlando o celular..."
+        callStatus = "Pensando..."
         val gen = callGeneration
         commonControlJob?.cancel()
         commonControlJob = scope.launch {
             var finalSpeech = ""
             var steps = 0
+            var jsonRepairAttempts = 0
             while (currentCallActive && gen == callGeneration && steps < 30) {
                 steps++
                 var reply = ""
@@ -3257,7 +3374,7 @@ fun ChatApp() {
                 history.removeAll {
                     it.text.startsWith("[Imagem atual da tela")
                 }
-                if (!visionFailed &&
+                if (steps > 1 && !visionFailed &&
                     CommandToggles.isOn(context, "visao_tela") &&
                     PhoneControl.currentPackage() !=
                         context.packageName
@@ -3445,9 +3562,11 @@ fun ChatApp() {
                     continue
                 }
                 if (error != null || reply.isBlank()) {
-                    finalSpeech = "Não consegui controlar o celular agora: " +
+                    finalSpeech = "Não consegui responder agora pelo " +
+                        currentProvider().name + " (" +
+                        currentModel().ifBlank { "sem modelo" } + "): " +
                         (error ?: "o modelo não respondeu.")
-                    FailureLog.record(context, spoken, finalSpeech)
+                    FailureLog.recordDetailed(context, spoken, finalSpeech)
                     break
                 }
                 val jsonText = reply.substringAfter("{", "")
@@ -3460,8 +3579,38 @@ fun ChatApp() {
                     null
                 }
                 if (parsed == null) {
-                    // Modelo não seguiu o formato: fala a resposta como está.
-                    finalSpeech = reply
+                    val looksLikeJson = reply.trimStart()
+                        .startsWith("{") ||
+                        reply.contains("\"acao\"") ||
+                        reply.contains("```")
+                    if (looksLikeJson && jsonRepairAttempts < 1) {
+                        jsonRepairAttempts++
+                        history.add(
+                            ChatMessage(role = "assistant", text = reply)
+                        )
+                        history.add(
+                            ChatMessage(
+                                role = "user",
+                                text = "[Mensagem do aplicativo: sua " +
+                                    "resposta anterior não era JSON " +
+                                    "válido. Responda de novo somente " +
+                                    "com o JSON pedido, sem markdown.]"
+                            )
+                        )
+                        continue
+                    }
+                    if (looksLikeJson) {
+                        FailureLog.recordDetailed(
+                            context, spoken,
+                            "O modelo " + currentProvider().name +
+                                " (" + currentModel() + ") respondeu " +
+                                "fora do formato da chamada duas vezes."
+                        )
+                        finalSpeech = "O modelo respondeu fora do " +
+                            "formato da chamada. Tente falar de novo."
+                    } else {
+                        finalSpeech = reply
+                    }
                     break
                 }
                 val speech = parsed.optString("falar").trim()
@@ -3529,7 +3678,7 @@ fun ChatApp() {
             if (finalSpeech.isBlank()) {
                 finalSpeech = "Parei por aqui para não ficar em laço. " +
                     "Me diga como quer continuar."
-                FailureLog.record(context, spoken, finalSpeech)
+                FailureLog.recordDetailed(context, spoken, finalSpeech)
             }
             conv.messages.add(
                 ChatMessage(
@@ -3539,7 +3688,11 @@ fun ChatApp() {
             )
             val hadActions = pendingCallActions.isNotEmpty()
             pendingCallActions.clear()
-            pendingChoiceLabel = ""
+            if (pendingCommonControl == null &&
+                pendingSearchQuery.isBlank()
+            ) {
+                pendingChoiceLabel = ""
+            }
             if (hadActions && appInBackground) {
                 notifyCallEvent(
                     context, "Terminei",
@@ -3750,36 +3903,6 @@ fun ChatApp() {
         notebookVisionUntil = 0L
         notebookVisionJob?.cancel()
         notebookVisionJob = null
-    }
-
-    /**
-     * Pedido já claro no meio da frase (v3.4): pode começar o
-     * primeiro passo seguro sem esperar a frase acabar. Não
-     * dispara com frase incompleta (terminando em e/mas/
-     * porque...), negação, pergunta ou ação sensível — e
-     * "espere" curto continua parando na hora.
-     */
-    fun isClearEarlyRequest(spoken: String): Boolean {
-        if (PhoneControl.isNegated(spoken)) return false
-        if (!PhoneControl.isControlRequest(spoken)) return false
-        val words = CallModes.normalize(spoken)
-            .split(" ").filter { it.isNotBlank() }
-        if (words.size < 3) return false
-        if (words.last() in setOf(
-                "e", "ou", "mas", "que", "para", "pra", "com",
-                "sem", "porque", "entao", "ai", "de", "do", "da",
-                "no", "na", "em", "um", "uma", "o", "a", "se",
-                "quando"
-            )
-        ) return false
-        val text = words.joinToString(" ")
-        if (Regex(
-                "\\b(apagar|excluir|enviar|mandar mensagem|" +
-                    "pagar|comprar|comentar|inscrever|gostei|" +
-                    "senha|codigo)\\b"
-            ).containsMatchIn(text)
-        ) return false
-        return true
     }
 
     // Toque dele avançando o modo ensinar (v3.4). Fora do
@@ -4139,8 +4262,10 @@ fun ChatApp() {
         live: Boolean,
         forward: (String) -> Unit = {}
     ): Boolean {
-        // E-mail para o Trevor aguardando o sim dele (com prazo:
-        // pendência velha não engole pedido novo).
+        // Lista 7: só estado/segurança fica no aplicativo.
+        // Quem interpreta modo, mídia, atualização, pesquisa,
+        // e-mail, catálogo e o resto é o modelo, pelas
+        // ferramentas.
         val pendingEmail = pendingTrevorEmail
         if (pendingEmail != null) {
             if (System.currentTimeMillis() - pendingTrevorEmailAt >
@@ -4173,7 +4298,6 @@ fun ChatApp() {
             } else if (CallModes.normalize(spoken)
                     .split(" ").size >= 3
             ) {
-                // Pedido novo substitui a pendência e executa.
                 pendingTrevorEmail = null
                 callStatus = "E-mail para o Trevor cancelado."
                 return false
@@ -4186,144 +4310,10 @@ fun ChatApp() {
                 return true
             }
         }
-        // Correção dele (v3.2): "não, o outro", "não foi esse",
-        // "você salvou errado" — aceita, desfaz e tenta de novo
-        // no item certo, sem insistir; registra no Não consegui.
-        if (PhoneControl.isCorrectionCommand(spoken)) {
-            val instruction = PhoneControl.noteCorrection(spoken)
-            callStatus = "Corrigindo para o item certo..."
-            understandingLine =
-                "Agora: desfazendo e fazendo no item certo..."
-            if (live) {
-                liveCall?.setVoiceSilenced(false)
-                liveCall?.sendTextContext(instruction)
-            } else {
-                forward(
-                    "desfaz o errado e faz de novo no item certo: " +
-                        PhoneControl.lastRequestText()
-                            .ifBlank { spoken } +
-                        " (ele corrigiu: " + spoken + ")"
-                )
-            }
-            return true
-        }
-        // Comando negado (v3.3): "não pesquise isso" não
-        // pesquisa "isso" — o "não" cancela aquela ação e
-        // nenhum detector dispara pela palavra isolada. Se a
-        // frase é só a negação, ela confirma curto e aguarda;
-        // com outro pedido junto, o outro pedido segue normal.
-        if (PhoneControl.isNegated(spoken) &&
-            !PhoneControl.isCorrectionCommand(spoken)
-        ) {
-            val words = CallModes.normalize(spoken)
-                .split(" ").filter { it.isNotBlank() }
-            if (words.size <= 6) {
-                callStatus = "Entendi, não vou fazer isso."
-                understandingLine = "Entendi: não vou fazer isso"
-                announceInCall(
-                    "Entendi, não vou fazer isso. " +
-                        "O que você quer que eu faça?",
-                    live
-                )
-                return true
-            }
-            // Frase maior com negação + outro assunto: não
-            // dispara detector nenhum da ação negada; o modelo
-            // recebe a instrução de negação e responde o resto.
-            if (live) {
-                liveCall?.sendTextContext(
-                    "[Mensagem do aplicativo: ele NEGOU uma " +
-                        "ação nesta fala. Não execute a ação " +
-                        "negada nem pesquise o objeto dela; " +
-                        "responda só ao restante do pedido.]",
-                    turnComplete = false
-                )
-            }
-            return false
-        }
-        // Mandar a lista do Não consegui pro Trevor (v3.1):
-        // abre a página e o e-mail preenchido para ele confirmar
-        // o envio — sem pedir um segundo sim para abrir, e sem
-        // enviar escondido. Antes do e-mail genérico pro Trevor.
-        if (isFailureListSendRequest(spoken)) {
-            val msg = sendFailureListToTrevor()
-            if (!msg.startsWith("Abri")) {
-                FailureLog.record(context, spoken, msg)
-            }
-            callStatus = msg
-            announceInCall(msg, live)
-            return true
-        }
-        if (isFailureListCopyRequest(spoken)) {
-            val msg = copyFailureList()
-            callStatus = msg
-            announceInCall(msg, live)
-            return true
-        }
-        // Atualizar o aplicativo falando (v3.14): ele pediu
-        // "atualiza o telefone" e ela não atualizou. O
-        // aplicativo executa a própria atualização até o
-        // fim nas duas chamadas, sem depender do modelo.
-        if (PhoneControl.isUpdateAppRequest(spoken)) {
-            callStatus = "Atualizando o aplicativo..."
-            understandingLine =
-                "Agora: atualizando o aplicativo Chat..."
-            scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    PhoneControl.execute(
-                        context, "atualizar_aplicativo",
-                        JSONObject()
-                    )
-                }
-                PhoneControl.finishTask()
-                if (!currentCallActive) return@launch
-                val msg = result.optString("falar")
-                    .ifBlank {
-                        result.optString("mensagem")
-                    }
-                callStatus = msg
-                announceInCall(msg, live)
-            }
-            return true
-        }
-        // Pausar/continuar o vídeo (v3.1): executa direto pelo
-        // comando de mídia, sem procurar botão na tela. No modo
-        // vídeo/quieta ela faz sem falar; só avisa se falhar
-        // fora do silêncio.
-        val mediaAction = mediaActionFor(spoken)
-        if (mediaAction != null) {
-            if (!toggleOn("controlar_celular")) {
-                announceDisabled("controlar_celular", spoken, live)
-                return true
-            }
-            scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    PhoneControl.execute(
-                        context, "controlar_midia",
-                        JSONObject().put("acao", mediaAction)
-                    )
-                }
-                PhoneControl.finishTask()
-                if (!currentCallActive) return@launch
-                val msg = result.optString("mensagem").ifBlank {
-                    if (mediaAction == "pausar") {
-                        "Pausei o vídeo."
-                    } else {
-                        "Continuei o vídeo."
-                    }
-                }
-                callStatus = msg
-                if (!CallModes.voiceSilenced) {
-                    announceInCall(msg, live)
-                }
-            }
-            return true
-        }
-        // Modo ensinar (v3.4): ele fez o passo e avisa.
         if (CallModes.current == CallModes.Mode.ENSINAR &&
             CallModes.normalize(spoken) in setOf(
                 "pronto", "toquei", "fiz", "proximo",
-                "próximo", "ja toquei", "ja fiz", "pode mostrar"
+                "ja toquei", "ja fiz", "pode mostrar"
             )
         ) {
             ScreenMarkers.hideHighlight()
@@ -4347,8 +4337,6 @@ fun ChatApp() {
             }
             return true
         }
-        // Sair do modo/espera: vence qualquer comando anterior,
-        // destrava o controle e executa o pedido que veio junto.
         if (CallModes.isExitCommand(spoken)) {
             val remainder = CallModes.remainderAfterExit(spoken)
             if (remainder.isBlank()) {
@@ -4368,169 +4356,6 @@ fun ChatApp() {
             }
             return true
         }
-        // Espera + pedido novo de ação/fala: comando atual vence,
-        // sai da espera e executa (v2.9).
-        if (CallModes.current == CallModes.Mode.ESPERA &&
-            (PhoneControl.isControlRequest(spoken) ||
-                CallModes.isExplicitSpeakRequest(spoken)) &&
-            !PhoneControl.isWaitCommand(spoken)
-        ) {
-            CallModes.reset()
-            callMode = CallModes.Mode.NENHUM
-            PhoneControl.clearStopped()
-            liveCall?.setVoiceSilenced(false)
-            return false
-        }
-        // Autorrolagem sem ler (v3.0): executa direto no
-        // aplicativo, sem modo leitura e sem ler em voz alta.
-        if (isAutoScrollNoReadRequest(spoken)) {
-            val up = Regex("\\b(pra cima|para cima)\\b")
-                .containsMatchIn(CallModes.normalize(spoken))
-            val speed = when {
-                CallModes.normalize(spoken).contains("bem devagar") ||
-                    CallModes.normalize(spoken)
-                        .contains("bem lenta") -> "bem_lenta"
-                CallModes.normalize(spoken).contains("mais rapido") ->
-                    "media"
-                else -> "lenta"
-            }
-            scope.launch {
-                val result = withContext(Dispatchers.IO) {
-                    PhoneControl.execute(
-                        context,
-                        "autorrolagem",
-                        JSONObject()
-                            .put("acao", "iniciar")
-                            .put("velocidade", speed)
-                            .put("ler", false)
-                            .put("direcao", if (up) "cima" else "baixo")
-                    )
-                }
-                PhoneControl.finishTask()
-                if (!currentCallActive) return@launch
-                if (result.optBoolean("ok", false)) {
-                    callStatus = "Autorrolagem sem ler — fale " +
-                        "\"para!\" para pausar"
-                    if (!CallModes.voiceSilenced) {
-                        announceInCall(
-                            "Rolando devagar sem ler. Diga " +
-                                "\"mais devagar\", \"mais rápido\" " +
-                                "ou \"para!\" para pausar.",
-                            live
-                        )
-                    }
-                } else {
-                    val msg = result.optString("mensagem")
-                        .ifBlank { "Não consegui rolar a tela agora." }
-                    callStatus = msg
-                    announceInCall(msg, live)
-                }
-            }
-            return true
-        }
-        // Ativar/trocar de modo na hora, sem bloqueio — e sem
-        // descartar o pedido que veio junto.
-        val mode = CallModes.detectMode(spoken)
-        if (mode != null) {
-            // Chavinha do modo desligada (v3.0): não ativa, diz
-            // curto como ligar e executa o pedido que veio junto.
-            val modeToggle = CallModes.toggleId(mode)
-            if (modeToggle != null && !toggleOn(modeToggle)) {
-                announceDisabled(
-                    modeToggle, spoken, live,
-                    remainder = CallModes.remainderAfterMode(spoken),
-                    forward = forward
-                )
-                return true
-            }
-            val remainder = CallModes.remainderAfterMode(spoken)
-            when {
-                remainder.isBlank() -> applyCallMode(mode, live)
-                live -> {
-                    applyCallMode(mode, live, announce = false)
-                    liveCall?.sendTextContext(
-                        "[Mensagem do aplicativo: " +
-                            "${mode.label} ativado. Avise " +
-                            "brevemente o que ativou e como " +
-                            "desativar (falar continuar) e " +
-                            "EXECUTE o pedido que ele fez junto, " +
-                            "sem descartar.]",
-                        turnComplete = false
-                    )
-                }
-                else -> applyCallMode(mode, live) {
-                    forward(remainder)
-                }
-            }
-            return true
-        }
-        // Quais comandos tem/estão ativos e como desativar.
-        if (CallModes.isCommandsQuery(spoken)) {
-            val catalog = commandsCatalogText()
-            val conv = ensureConversation()
-            conv.messages.add(
-                ChatMessage(role = "assistant", text = catalog)
-            )
-            conv.updatedAt = System.currentTimeMillis()
-            messagesVersion++
-            persistConversations()
-            // Mesmo quieta, ele perguntou: ela responde falando e
-            // depois volta ao silêncio do modo.
-            liveCall?.setVoiceSilenced(false)
-            val remainder =
-                CallModes.remainderAfterCommandsQuery(spoken)
-            if (remainder.isBlank() || live) {
-                announceInCall(catalog, live)
-            } else {
-                announceInCall(catalog, live, onDone = {
-                    forward(remainder)
-                })
-            }
-            if (live && CallModes.voiceSilenced) {
-                val modeNow = CallModes.current
-                scope.launch {
-                    kotlinx.coroutines.delay(30000)
-                    if (currentCallActive &&
-                        CallModes.current == modeNow
-                    ) {
-                        liveCall?.setVoiceSilenced(true)
-                    }
-                }
-            }
-            return true
-        }
-        // Mandar e-mail para o Trevor (com confirmação antes).
-        if (CallModes.isTrevorEmailRequest(spoken)) {
-            if (!toggleOn("email_trevor")) {
-                announceDisabled("email_trevor", spoken, live)
-                return true
-            }
-            val email = buildTrevorEmail(spoken)
-            pendingTrevorEmail = email
-            pendingTrevorEmailAt = System.currentTimeMillis()
-            val conv = ensureConversation()
-            conv.messages.add(
-                ChatMessage(
-                    role = "assistant",
-                    text = "E-mail para o Trevor (trevor56@muse.ai)" +
-                        "\nAssunto: ${email.first}\n\n${email.second}"
-                )
-            )
-            conv.updatedAt = System.currentTimeMillis()
-            messagesVersion++
-            persistConversations()
-            liveCall?.setVoiceSilenced(false)
-            announceInCall(
-                "Montei o e-mail para o Trevor com o que está " +
-                    "acontecendo e mostrei o texto na conversa. " +
-                    "Posso abrir no seu e-mail para você conferir " +
-                    "e enviar? Fale sim ou não.",
-                live
-            )
-            return true
-        }
-        // Quieta/vídeo, mas ele pediu para ela falar algo agora:
-        // ela fala esta resposta e depois volta ao silêncio.
         if (live && CallModes.voiceSilenced &&
             CallModes.isExplicitSpeakRequest(spoken)
         ) {
@@ -4557,45 +4382,6 @@ fun ChatApp() {
         toggleOn("confirmar_pesquisa") ||
             CallSearch.ruleRequiresConfirmation(regras) ||
             CallSearch.ruleRequiresConfirmation(brainText())
-
-    /**
-     * Pede Sim/Não na tela antes de pesquisar (v3.16).
-     * Sim executa a ação guardada uma vez; Não cancela
-     * sem pesquisar. Vale Live, comum e texto.
-     */
-    fun askSearchConfirmation(
-        query: String, action: () -> Unit
-    ) {
-        pendingSearchQuery = query
-        pendingSearchAction = action
-        pendingChoiceLabel =
-            "Pesquisar \"$query\" na internet?"
-        callStatus = "Posso pesquisar \"$query\"?"
-        ActionSteps.record(
-            context,
-            ActionSteps.Side.CELULAR,
-            "Aguardando confirmação para pesquisar",
-            "Regra dele: confirmar antes de pesquisar.",
-            "Consulta: $query",
-            ActionSteps.Status.FAZENDO
-        )
-        if (callActive && callUsesLive) {
-            liveCall?.sendTextContext(
-                "[Mensagem do aplicativo: ele pediu para " +
-                    "pesquisar \"$query\", mas a regra dele " +
-                    "manda confirmar antes. A pergunta " +
-                    "Sim/Não já está na tela. Diga curto: " +
-                    "\"Posso pesquisar $query?\" e aguarde " +
-                    "a resposta dele; não pesquise ainda.]"
-            )
-        } else if (callActive) {
-            speakReply("Posso pesquisar $query?") {
-                if (currentCallActive) {
-                    startListeningInCall()
-                }
-            }
-        }
-    }
 
     fun handleCommonCallSpeech(spoken: String) {
         callTranscript = spoken
@@ -4673,6 +4459,7 @@ fun ChatApp() {
             when {
                 expired -> pendingCommonControl = null
                 PhoneControl.isShortConfirm(spoken) -> {
+                    PhoneControl.noteUserSpeech("sim")
                     pendingCommonControl = null
                     runCommonControl(
                         spoken,
@@ -4702,218 +4489,15 @@ fun ChatApp() {
                 }
             }
         }
-        if (PhoneControl.isControlRequest(spoken)) {
-            runCommonControl(spoken)
-            return
+        if (PhoneControl.isCorrectionCommand(spoken)) {
+            PhoneControl.noteCorrection(spoken)
         }
-        if (CallSearch.isSearchRequest(spoken) &&
-            !toggleOn("busca_internet_chamada")
-        ) {
-            announceDisabled(
-                "busca_internet_chamada", spoken, live = false
-            )
-            return
-        }
-        if (!CallSearch.isSearchRequest(spoken) && !webSearch) {
-            callStatus = "Pensando..."
-            sendMessage(
-                spoken, emptyList(),
-                { reply -> onCommonCallReply(reply) },
-                extraWebContext = "Você está numa chamada de voz: " +
-                    "responda falando, de forma DIRETA e breve, sem " +
-                    "muitas explicações, a não ser que o usuário peça " +
-                    "explicação. Espere ele concluir o raciocínio " +
-                    "antes de responder."
-            )
-            return
-        }
-        val query = CallSearch.extractQuery(spoken)
-        if (searchNeedsConfirmation() &&
-            !bypassSearchConfirm
-        ) {
-            askSearchConfirmation(query) {
-                bypassSearchConfirm = true
-                handleCommonCallSpeech(spoken)
-            }
-            return
-        }
-        bypassSearchConfirm = false
-        callStatus = "Pesquisando na internet..."
-        scope.launch {
-            try {
-                val results = withContext(Dispatchers.IO) {
-                    CallSearch.searchForCall(
-                        query, CallSearch.wantsVideo(spoken)
-                    )
-                }
-                seenCallUrls.addAll(results.map { it.url })
-                ActionSteps.record(
-                    context,
-                    ActionSteps.Side.CELULAR,
-                    "Pesquisando na internet...",
-                    "Veio da busca na internet pelo " +
-                        "seu celular" +
-                        (results.firstOrNull()?.url
-                            ?.let { ": $it" } ?: "."),
-                    results.joinToString("\n\n") {
-                        it.title + "\n" + it.url +
-                            "\n" + it.snippet
-                    }.ifBlank {
-                        "Nenhum resultado para \"$query\"."
-                    }
-                )
-                showCallLinks(results.map { it.title to it.url })
-                if (!currentCallActive) return@launch
-                callStatus = "Pensando..."
-                sendMessage(
-                    spoken,
-                    emptyList(),
-                    { reply -> onCommonCallReply(reply) },
-                    callSearch = query to results,
-                    extraWebContext = ChatApi.webResultsContext(
-                        query, results, spokenCall = true
-                    )
-                )
-            } catch (e: Exception) {
-                if (!currentCallActive) return@launch
-                ActionSteps.record(
-                    context,
-                    ActionSteps.Side.CELULAR,
-                    "Pesquisando na internet...",
-                    "Tentou buscar na internet pelo " +
-                        "seu celular; a busca falhou.",
-                    e.message ?: "Erro na busca.",
-                    ActionSteps.Status.NAO_CONSEGUI
-                )
-                FailureLog.record(
-                    context, spoken,
-                    "Pesquisa na internet falhou: " +
-                        (e.message ?: "erro na busca.")
-                )
-                callStatus = "Pensando..."
-                sendMessage(
-                    spoken,
-                    emptyList(),
-                    { reply -> onCommonCallReply(reply) },
-                    extraWebContext = "O usuário pediu numa chamada de voz " +
-                        "para pesquisar \"$query\", mas a pesquisa falhou " +
-                        "agora (${e.message ?: "erro"}). Diga falando, logo " +
-                        "no começo, que não conseguiu pesquisar agora e " +
-                        "responda com o que você sabe, sem inventar links."
-                )
-            }
-        }
+        callStatus = "Pensando..."
+        runCommonControl(spoken)
     }
     val currentCallSpeech by rememberUpdatedState<(String) -> Unit>(
         { spoken -> handleCommonCallSpeech(spoken) }
     )
-
-    /**
-     * Pedido de pesquisa na chamada ao vivo: espera a fala assentar
-     * (trechos parciais), pesquisa, coloca os links na conversa e
-     * injeta os resultados na sessão para a IA falar sobre eles.
-     */
-    fun maybeLiveSearch(userText: String) {
-        if (!CallSearch.isSearchRequest(userText)) return
-        if (!toggleOn("busca_internet_chamada")) {
-            val toggle = CommandToggles.toggle(
-                "busca_internet_chamada"
-            )!!
-            val msg = CommandToggles.disabledSpeech(toggle)
-            FailureLog.record(context, userText, msg)
-            liveCall?.sendTextContext(
-                "[Mensagem do aplicativo: diga exatamente isto, " +
-                    "sem acrescentar nada: \"$msg\"]"
-            )
-            return
-        }
-        val query0 = CallSearch.extractQuery(userText)
-        if (searchNeedsConfirmation() &&
-            !bypassSearchConfirm
-        ) {
-            if (pendingSearchAction == null) {
-                askSearchConfirmation(query0) {
-                    bypassSearchConfirm = true
-                    maybeLiveSearch(userText)
-                }
-            }
-            return
-        }
-        bypassSearchConfirm = false
-        val gen = callGeneration
-        val query = query0
-        val now = System.currentTimeMillis()
-        if (query == lastLiveSearchQuery && now - lastLiveSearchAt < 60_000) return
-        liveSearchJob?.cancel()
-        liveSearchJob = scope.launch {
-            // Espera terminar de falar: trecho novo cancela e reagenda.
-            kotlinx.coroutines.delay(1500)
-            if (!currentCallActive || gen != callGeneration) return@launch
-            lastLiveSearchQuery = query
-            lastLiveSearchAt = System.currentTimeMillis()
-            callStatus = "Pesquisando na internet..."
-            try {
-                val results = withContext(Dispatchers.IO) {
-                    CallSearch.searchForCall(
-                        query, CallSearch.wantsVideo(userText)
-                    )
-                }
-                if (!currentCallActive || gen != callGeneration) return@launch
-                ActionSteps.record(
-                    context,
-                    ActionSteps.Side.CELULAR,
-                    "Pesquisando na internet...",
-                    "Veio da busca na internet pelo " +
-                        "seu celular" +
-                        (results.firstOrNull()?.url
-                            ?.let { ": $it" } ?: "."),
-                    results.joinToString("\n\n") {
-                        it.title + "\n" + it.url +
-                            "\n" + it.snippet
-                    }.ifBlank {
-                        "Nenhum resultado para \"$query\"."
-                    }
-                )
-                addCallLinksMessage(query, results)
-                val injected = liveCall?.sendTextContext(
-                    "[Mensagem do aplicativo: resultados da pesquisa que o " +
-                        "usuário pediu falando. Os links já estão na tela " +
-                        "da chamada e na conversa. Responda falando sobre o que achou, sem " +
-                        "ler as URLs.]\n" +
-                        ChatApi.webResultsContext(query, results, spokenCall = true)
-                ) == true
-                if (!injected) {
-                    callStatus = "Achei os links e coloquei na conversa."
-                }
-            } catch (e: Exception) {
-                if (!currentCallActive || gen != callGeneration) return@launch
-                ActionSteps.record(
-                    context,
-                    ActionSteps.Side.CELULAR,
-                    "Pesquisando na internet...",
-                    "Tentou buscar na internet pelo " +
-                        "seu celular; a busca falhou.",
-                    e.message ?: "Erro na busca.",
-                    ActionSteps.Status.NAO_CONSEGUI
-                )
-                FailureLog.record(
-                    context, userText,
-                    "Pesquisa na internet falhou: " +
-                        (e.message ?: "erro na busca.")
-                )
-                addErrorMessage(
-                    "Não consegui pesquisar \"$query\" agora: " +
-                        (e.message ?: "erro na busca.")
-                )
-                liveCall?.sendTextContext(
-                    "[Mensagem do aplicativo: a pesquisa por \"$query\" " +
-                        "falhou agora. Diga falando que não conseguiu " +
-                        "pesquisar agora e responda com o que você sabe, " +
-                        "sem inventar links.]"
-                )
-            }
-        }
-    }
 
     // Esperar concluir o raciocínio (v2.7): frase que termina no
     // meio (conjunção/preposição) é juntada com o trecho seguinte
@@ -4970,59 +4554,59 @@ fun ChatApp() {
                     return@VoiceRecognizer
                 }
                 callTranscript = partial
-                // Começar no meio da frase na chamada comum
-                // (v3.4): pedido já claro e estável por 900 ms
-                // faz o primeiro passo seguro (olhar a tela e
-                // mostrar os balõezinhos) sem esperar ele
-                // terminar. Frase incompleta, negação e ação
-                // sensível não disparam.
-                if (isClearEarlyRequest(partial) &&
-                    earlyCommonText != partial && !sending
+                val words = partial.trim().split(Regex("\\s+"))
+                    .filter { it.isNotBlank() }
+                if (commonSpeaking &&
+                    (words.size >= 3 ||
+                        PhoneControl.isStopCommand(partial) ||
+                        PhoneControl.isWaitCommand(partial))
                 ) {
-                    earlyCommonJob?.cancel()
-                    earlyCommonJob = scope.launch {
-                        kotlinx.coroutines.delay(900)
-                        if (!currentCallActive || sending ||
-                            callTranscript != partial ||
-                            earlyCommonText == partial
-                        ) return@launch
-                        earlyCommonText = partial
-                        understandingLine =
-                            "Agora: olhando a tela..."
-                        withContext(Dispatchers.IO) {
-                            PhoneControl.execute(
-                                context, "ver_tela", JSONObject()
-                            )
-                        }
-                    }
+                    commonSpeaking = false
+                    speakGeneration++
+                    speaker.stop()
+                    activePcmPlayer?.stop()
+                    activePcmPlayer = null
+                    callStatus = "Ouvindo... pode concluir"
                 }
             },
             onFinal = { spoken ->
-                earlyCommonJob?.cancel()
-                earlyCommonJob = null
-                earlyCommonText = ""
-                // Eco da voz dela (v3.15): igual ao que ela
-                // acabou de falar não é ele — descarta e
-                // volta a ouvir, sem se autorresponder.
                 if (System.currentTimeMillis() -
                         lastSpokenByHerAt < 8000L &&
                     com.cysarnujon.chat.voice.EchoGuard
                         .isEcho(spoken, lastSpokenByHer)
                 ) {
-                    if (currentCallActive) {
+                    if (currentCallActive && !commonSpeaking) {
                         startListeningInCall()
                     }
                     return@VoiceRecognizer
+                }
+                if (commonSpeaking) {
+                    commonSpeaking = false
+                    speakGeneration++
+                    speaker.stop()
+                    activePcmPlayer?.stop()
+                    activePcmPlayer = null
                 }
                 handleCallSpeechPatient(spoken)
             },
             onErrorPt = { msg ->
                 if (currentCallActive) {
-                    callStatus = msg
-                    // Tenta ouvir de novo após uma pausa curta.
+                    val noSpeech = msg.startsWith("Não ouvi nada")
+                    if (!noSpeech) {
+                        callStatus = msg
+                        FailureLog.recordDetailed(
+                            context,
+                            lastCallSpeech.ifBlank { "Chamada de voz" },
+                            msg
+                        )
+                    }
                     scope.launch {
                         kotlinx.coroutines.delay(1600)
-                        if (currentCallActive && !currentSending) startListeningInCall()
+                        if (currentCallActive && !currentSending &&
+                            !commonSpeaking
+                        ) {
+                            startListeningInCall()
+                        }
                     }
                 }
             },
@@ -5310,6 +4894,8 @@ fun ChatApp() {
         speakGeneration++
         val gen = ++callGeneration
         callActive = true
+        callProviderId = currentProvider().id
+        callLiveModel = liveModel
         // Uma coisa só (v3.6): a chamada vive na conversa;
         // nada de tela separada como experiência principal.
         callScreenVisible = false
@@ -5317,6 +4903,8 @@ fun ChatApp() {
         pendingCallActions.clear()
         pendingChoiceLabel = ""
         lastLiveUserSaved = ""
+        lastLiveUserMessageId = ""
+        commonSpeaking = false
         context.getSharedPreferences("retomada", Context.MODE_PRIVATE)
             .edit()
             .putString("convId", activeConversationId ?: "")
@@ -5347,20 +4935,30 @@ fun ChatApp() {
         // já no início, sem esperar efeito assíncrono.
         CallModes.reset()
         callMode = CallModes.Mode.NENHUM
+        if (pendingRestartMode.isNotBlank()) {
+            val restored = CallModes.Mode.values()
+                .firstOrNull { it.name == pendingRestartMode }
+            if (restored != null) {
+                CallModes.set(restored)
+                callMode = restored
+            }
+            pendingRestartMode = ""
+        }
         pendingTrevorEmail = null
         handledLiveCommand = ""
         understandingLine = ""
         stopScreenVision()
         visionUnavailableAnnounced = false
-        earlyStartJob?.cancel(); earlyStartJob = null
-        earlyStartedText = ""
-        earlyCommonJob?.cancel(); earlyCommonJob = null
-        earlyCommonText = ""
         WakeWordService.pauseForCall()
         (context as? MainActivity)?.setCallPipEnabled(true)
         CallForegroundService.start(context, "Conectando a chamada...")
         val geminiKey = store.getKey("gemini")
-        if (!geminiKey.isNullOrBlank()) {
+        // Lista 7: quem atende é o provedor escolhido. Gemini
+        // Live só quando Gemini é a escolha; outro provedor
+        // atende pelo reconhecedor + modelo dele + ferramentas.
+        if (currentProvider().id == "gemini" &&
+            !geminiKey.isNullOrBlank()
+        ) {
             // Voz ao vivo do Gemini (Live API).
             callUsesLive = true
             callListening = true
@@ -5373,10 +4971,9 @@ fun ChatApp() {
                     provider, liveModel, freshAgent(),
                     memoryText = memoryText, brainText = brainText(),
                     vaultKnown = true
-                ) + "\nVocê está numa chamada de voz: responda falando, de forma natural e breve, em português brasileiro." +
-                    "\nSe o usuário pedir para pesquisar algo, procurar um vídeo ou mandar um link, responda só que vai pesquisar e aguarde: o aplicativo pesquisa, mostra os links na tela da chamada e na conversa (vídeo do YouTube vira player, site vira cartão) e te entrega os resultados. Não invente links nem leia URLs em voz alta." +
-                    PhoneControl.systemInstruction(context) +
-                    PhoneControl.callBehaviorInstruction(context),
+                ) + PhoneControl.systemInstruction(context) +
+                    PhoneControl.callBehaviorInstruction(context) +
+                    openConversationHistoryText(),
                 onStatus = { status -> scope.launch { if (callActive && gen == callGeneration) callStatus = status } },
                 onTranscript = { text -> scope.launch { if (callActive && gen == callGeneration) callTranscript = text } },
                 onError = { msg ->
@@ -5397,12 +4994,12 @@ fun ChatApp() {
                                 silent = CallModes.voiceSilenced
                             )
                         }
-                        FailureLog.record(
+                        FailureLog.recordDetailed(
                             context,
                             lastCallSpeech.ifBlank {
                                 "Chamada de voz ao vivo"
                             },
-                            "Não consegui conectar na voz ao vivo: $msg"
+                            msg
                         )
                     }
                 },
@@ -5478,54 +5075,10 @@ fun ChatApp() {
                             }
                             return@launch
                         }
-                        // Começar no meio da frase (v3.4):
-                        // pedido já claro e estável por 700 ms
-                        // dispara o primeiro passo seguro sem
-                        // esperar a frase acabar (a fala
-                        // assentada abaixo continua valendo
-                        // para os detectores).
-                        if (isClearEarlyRequest(text) &&
-                            earlyStartedText != text &&
-                            !(earlyStartedText.isNotBlank() &&
-                                text.startsWith(earlyStartedText))
-                        ) {
-                            earlyStartJob?.cancel()
-                            earlyStartJob = scope.launch {
-                                kotlinx.coroutines.delay(700)
-                                if (!callActive ||
-                                    gen != callGeneration ||
-                                    lastCallSpeech != text ||
-                                    earlyStartedText == text
-                                ) return@launch
-                                earlyStartedText = text
-                                startScreenVision()
-                                liveCall?.sendTextContext(
-                                    "[Mensagem do aplicativo: o " +
-                                        "pedido dele já está " +
-                                        "claro no meio da frase " +
-                                        "(\"$text\"). Comece o " +
-                                        "primeiro passo seguro " +
-                                        "agora (olhar a tela, " +
-                                        "abrir o aplicativo), " +
-                                        "sem esperar a frase " +
-                                        "acabar e sem narrar. Se " +
-                                        "ele estiver pensando " +
-                                        "(pausa, frase terminando " +
-                                        "em e/mas/porque), espere " +
-                                        "concluir. Ação sensível " +
-                                        "nunca começa sem o sim " +
-                                        "dele. Se a continuação " +
-                                        "mudar o pedido, o " +
-                                        "comando atual vence: " +
-                                        "corrija o rumo.]",
-                                    turnComplete = false
-                                )
-                            }
-                        }
                         // Fala assentada: trecho novo reagenda.
                         liveCommandJob?.cancel()
                         liveCommandJob = scope.launch {
-                            kotlinx.coroutines.delay(1200)
+                            kotlinx.coroutines.delay(1800)
                             if (!callActive ||
                                 gen != callGeneration
                             ) return@launch
@@ -5554,16 +5107,9 @@ fun ChatApp() {
                                 )
                                 return@launch
                             }
-                            // Controle pedido: ela passa a
-                            // enxergar a tela (v3.4).
-                            if (PhoneControl.isControlRequest(text) ||
-                                CallModes.current ==
-                                    CallModes.Mode.ENSINAR
-                            ) {
-                                startScreenVision()
+                            if (PhoneControl.isCorrectionCommand(text)) {
+                                PhoneControl.noteCorrection(text)
                             }
-                            // Sim/Não falado da confirmação
-                            // de pesquisa (v3.16).
                             if (pendingSearchAction != null &&
                                 (PhoneControl.isShortConfirm(
                                     text
@@ -5576,10 +5122,6 @@ fun ChatApp() {
                                 )
                                 return@launch
                             }
-                            // Pedido de controle não é pesquisa.
-                            if (!PhoneControl.isControlRequest(text)) {
-                                maybeLiveSearch(text)
-                            }
                         }
                     }
                 },
@@ -5588,13 +5130,11 @@ fun ChatApp() {
                         // A fala dele entra na conversa antes
                         // da resposta dela (v3.18.1).
                         if (gen == callGeneration) {
-                            saveCallUserSpeech(userText)
-                            lastLiveUserSaved = ""
+                            saveCallUserSpeech(
+                                userText, completeTurn = true
+                            )
                         }
                         handledLiveCommand = ""
-                        earlyStartedText = ""
-                        earlyStartJob?.cancel()
-                        earlyStartJob = null
                         liveCommandJob?.cancel()
                         liveCommandJob = null
                         if (callActive && gen == callGeneration && modelText.isNotBlank()) {
@@ -5641,48 +5181,94 @@ fun ChatApp() {
                         if (name.startsWith("notebook_")) {
                             startNotebookVision()
                         } else if (
-                            !name.startsWith("tv_") &&
-                            name != "encerrar_chamada"
+                            name in setOf(
+                                "ver_tela", "tocar", "tocar_longo",
+                                "deslizar", "escrever", "escrever_nota",
+                                "autorrolagem", "mover_cursor"
+                            ) || CallModes.current ==
+                                CallModes.Mode.ENSINAR
                         ) {
                             startScreenVision()
                         }
                     }
                     PhoneControl.execute(context, name, args)
                 },
-                onVisionUnavailable = {
+                onVisionUnavailable = { detail ->
                     scope.launch {
                         if (gen != callGeneration) return@launch
                         stopScreenVision()
                         visionUnavailableAnnounced = true
                         if (callActive) {
-                            callStatus = "Este modelo não aceitou " +
-                                "enxergar a tela; seguindo pela " +
-                                "leitura numerada."
-                            understandingLine = "Sem enxergar a " +
-                                "tela neste modelo"
+                            callStatus = "Sem enxergar a tela; " +
+                                "seguindo pela leitura numerada. " +
+                                detail.lineSequence().lastOrNull().orEmpty()
+                            understandingLine = "Sem enxergar a tela"
                         }
                     }
                 },
-                onToolsUnavailable = {
+                onToolsUnavailable = { detail ->
                     scope.launch {
                         if (gen != callGeneration) return@launch
                         toolsUnavailable = true
                         if (callActive) {
-                            callStatus = "Controle do celular indisponível " +
-                                "neste modelo; chamada segue sem controle."
+                            callStatus = "Controle indisponível " +
+                                "nesta chamada. " +
+                                detail.lineSequence().lastOrNull().orEmpty()
+                        }
+                    }
+                },
+                onConnectionProblem = { detail ->
+                    scope.launch {
+                        if (gen != callGeneration) return@launch
+                        FailureLog.recordDetailed(
+                            context,
+                            lastCallSpeech.ifBlank {
+                                "Chamada de voz ao vivo"
+                            },
+                            detail
+                        )
+                    }
+                },
+                onReconnected = {
+                    scope.launch {
+                        if (!callActive || gen != callGeneration) {
+                            return@launch
+                        }
+                        val history = openConversationHistoryText()
+                        if (history.isNotBlank()) {
+                            liveCall?.sendTextContext(
+                                "[Mensagem do aplicativo: a conexão " +
+                                    "caiu e voltou. Continue do " +
+                                    "histórico abaixo, sem repetir " +
+                                    "saudação.]" + history,
+                                turnComplete = false
+                            )
                         }
                     }
                 }
             )
             liveCall = call
             call.start()
+            if (callMode.silencesVoice) {
+                val modeNow = callMode
+                scope.launch {
+                    kotlinx.coroutines.delay(6000)
+                    if (currentCallActive &&
+                        CallModes.current == modeNow
+                    ) {
+                        liveCall?.setVoiceSilenced(true)
+                    }
+                }
+            }
         } else {
             callUsesLive = false
             callStatus = "Ouvindo... pode falar"
             // Saudação (v3.16): "oi, pode falar" uma vez,
             // para ele saber que ela já está ativa. Só
             // depois começa a ouvir (sem eco virar fala).
+            commonSpeaking = true
             speakReply("Oi, pode falar.") {
+                commonSpeaking = false
                 if (currentCallActive) {
                     startListeningInCall(force = true)
                 }
@@ -5698,8 +5284,11 @@ fun ChatApp() {
         // Última fala dele não se perde ao desligar
         // (v3.18.1): entra na conversa antes de encerrar.
         if (callUsesLive && liveUserSpeechPending) {
-            saveCallUserSpeech(lastCallSpeech)
+            saveCallUserSpeech(
+                lastCallSpeech, completeTurn = true
+            )
         }
+        commonSpeaking = false
         // Lista 2: resumo/limpeza do diário no fim da chamada
         // (duplicados/vazios fora, teto aplicado).
         try {
@@ -5716,8 +5305,6 @@ fun ChatApp() {
         pendingSearchQuery = ""
         stopScreenVision()
         stopNotebookVision()
-        earlyStartJob?.cancel(); earlyStartJob = null
-        earlyCommonJob?.cancel(); earlyCommonJob = null
         PhoneControl.stop()
         pendingCommonControl = null
         callActive = false
@@ -5781,6 +5368,14 @@ fun ChatApp() {
         }
     }
 
+
+    LaunchedEffect(callRestartRequested) {
+        if (callRestartRequested && callActive) {
+            callRestartRequested = false
+            endCall()
+            startCall()
+        }
+    }
 
     // ---- Anexos ----
     val filePicker = rememberLauncherForActivityResult(
@@ -6063,6 +5658,222 @@ fun ChatApp() {
         PhoneControl.onEndCallRequested = {
             scope.launch {
                 if (callActive) endCall()
+            }
+        }
+    }
+    SideEffect {
+        PhoneControl.onCallMode = { rawMode ->
+            val modeName = CallModes.normalize(rawMode)
+                .replace(" ", "_")
+            val mode = when (modeName) {
+                "espera" -> CallModes.Mode.ESPERA
+                "quieta" -> CallModes.Mode.QUIETA
+                "leitura" -> CallModes.Mode.LEITURA
+                "video" -> CallModes.Mode.VIDEO
+                "tradutor" -> CallModes.Mode.TRADUTOR
+                "treino" -> CallModes.Mode.TREINO
+                "estudo" -> CallModes.Mode.ESTUDO
+                "receita" -> CallModes.Mode.RECEITA
+                "companhia" -> CallModes.Mode.COMPANHIA
+                "comparar" -> CallModes.Mode.COMPARAR
+                "fila" -> CallModes.Mode.FILA
+                "ensinar" -> CallModes.Mode.ENSINAR
+                "nenhum", "sair", "desativar" ->
+                    CallModes.Mode.NENHUM
+                else -> null
+            }
+            when {
+                !callActive ->
+                    "Não consegui: não há chamada ativa."
+                mode == null ->
+                    "Não consegui: modo desconhecido: $rawMode."
+                mode == CallModes.Mode.NENHUM -> {
+                    scope.launch {
+                        exitCallMode(
+                            callUsesLive, announce = true,
+                            onDone = {}
+                        )
+                    }
+                    "Modo desativado e já anunciado. Continue o " +
+                        "pedido que veio junto, sem repetir o anúncio."
+                }
+                else -> {
+                    val toggleId = CallModes.toggleId(mode)
+                    if (toggleId != null && !toggleOn(toggleId)) {
+                        val toggle = CommandToggles.toggle(toggleId)
+                        val message = if (toggle != null) {
+                            CommandToggles.disabledSpeech(toggle)
+                        } else {
+                            "Esse modo está desligado nas chavinhas."
+                        }
+                        FailureLog.record(
+                            context, lastCallSpeech, message
+                        )
+                        message
+                    } else {
+                        scope.launch {
+                            applyCallMode(
+                                mode, callUsesLive,
+                                announce = true, onDone = {}
+                            )
+                        }
+                        mode.label.replaceFirstChar {
+                            it.uppercase()
+                        } + " ativado e já anunciado. Continue " +
+                            "o pedido que veio junto, sem repetir " +
+                            "o anúncio."
+                    }
+                }
+            }
+        }
+        PhoneControl.onCommandsCatalog = {
+            val catalog = commandsCatalogText()
+            scope.launch {
+                val conv = ensureConversation()
+                conv.messages.add(
+                    ChatMessage(role = "assistant", text = catalog)
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+            }
+            catalog
+        }
+        PhoneControl.onWebSearch = { rawQuery, wantsVideo, confirmed ->
+            val query = rawQuery.trim().take(200)
+            val key = "pesquisar_internet:" + query.lowercase()
+            when {
+                query.isBlank() -> JSONObject()
+                    .put("ok", false)
+                    .put("mensagem", "Faltou o assunto da pesquisa.")
+                searchNeedsConfirmation() &&
+                    !(confirmed &&
+                        PhoneControl.confirmationObserved(key)) -> {
+                    PhoneControl.markPendingConfirmation(key)
+                    scope.launch {
+                        pendingSearchQuery = query
+                        pendingChoiceLabel =
+                            "Pesquisar \"$query\" na internet?"
+                        callStatus = "Posso pesquisar \"$query\"?"
+                        pendingSearchAction = {
+                            PhoneControl.noteUserSpeech("sim")
+                            if (callUsesLive) {
+                                liveCall?.sendTextContext(
+                                    "[Mensagem do aplicativo: ele " +
+                                        "confirmou a pesquisa. Repita " +
+                                        "pesquisar_internet agora com " +
+                                        "consulta=\"$query\", " +
+                                        "video=$wantsVideo e " +
+                                        "confirmado=true.]"
+                                )
+                            } else {
+                                val pending = pendingCommonControl
+                                pendingCommonControl = null
+                                if (pending != null) {
+                                    runCommonControl(
+                                        "sim",
+                                        resume = pending + ChatMessage(
+                                            role = "user",
+                                            text = "Sim, eu confirmo a " +
+                                                "pesquisa. Repita " +
+                                                "pesquisar_internet com " +
+                                                "confirmado=true."
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    JSONObject()
+                        .put("ok", false)
+                        .put("precisa_confirmacao", true)
+                        .put(
+                            "falar",
+                            "Posso pesquisar $query?"
+                        )
+                        .put(
+                            "mensagem",
+                            "A regra dele exige confirmação antes " +
+                                "de pesquisar. Pergunte se pode " +
+                                "pesquisar \"$query\" e só repita " +
+                                "pesquisar_internet com " +
+                                "confirmado=true depois do Sim dele."
+                        )
+                }
+                else -> {
+                    if (confirmed) {
+                        PhoneControl.consumeConfirmation(key)
+                    }
+                    try {
+                        val results = CallSearch.searchForCall(
+                            query, wantsVideo
+                        )
+                        scope.launch {
+                            pendingChoiceLabel = ""
+                            pendingSearchQuery = ""
+                            ActionSteps.record(
+                                context,
+                                ActionSteps.Side.CELULAR,
+                                "Pesquisando na internet...",
+                                "Veio da busca na internet pelo " +
+                                    "seu celular" +
+                                    (results.firstOrNull()?.url
+                                        ?.let { ": $it" } ?: "."),
+                                results.joinToString("\n\n") {
+                                    it.title + "\n" + it.url +
+                                        "\n" + it.snippet
+                                }.ifBlank {
+                                    "Nenhum resultado para \"$query\"."
+                                }
+                            )
+                            addCallLinksMessage(query, results)
+                        }
+                        JSONObject()
+                            .put("ok", true)
+                            .put(
+                                "mensagem",
+                                if (results.isEmpty()) {
+                                    "Pesquisei \"$query\" e não " +
+                                        "achei resultado. Diga isso " +
+                                        "curto, sem inventar link."
+                                } else {
+                                    ChatApi.webResultsContext(
+                                        query, results,
+                                        spokenCall = true
+                                    )
+                                }
+                            )
+                    } catch (e: Exception) {
+                        val message = "Pesquisa na internet " +
+                            "falhou: " +
+                            (e.message ?: "erro na busca.")
+                        FailureLog.recordDetailed(
+                            context, lastCallSpeech.ifBlank { query },
+                            message
+                        )
+                        scope.launch {
+                            ActionSteps.record(
+                                context,
+                                ActionSteps.Side.CELULAR,
+                                "Pesquisando na internet...",
+                                "Tentou buscar na internet pelo " +
+                                    "seu celular; a busca falhou.",
+                                e.message ?: "Erro na busca.",
+                                ActionSteps.Status.NAO_CONSEGUI
+                            )
+                        }
+                        JSONObject()
+                            .put("ok", false)
+                            .put("falar", message)
+                            .put("ja_registrado", true)
+                            .put(
+                                "mensagem",
+                                message + " Diga isso curto e " +
+                                    "responda com o que sabe, sem " +
+                                    "inventar links."
+                            )
+                    }
+                }
             }
         }
     }
@@ -7464,6 +7275,7 @@ fun ChatApp() {
                                     messagesVersion++
                                     persistConversations()
                                     lastLiveUserSaved = text.trim()
+                                    lastLiveUserMessageId = ""
                                     PhoneControl.noteRequest(text)
                                     liveCall?.sendTextContext(text.trim())
                                 } else {
@@ -16608,6 +16420,35 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Chamada simplificada (v3.22.0)",
+        "Quem atende a chamada agora é o provedor e o " +
+            "modelo que você escolheu: Gemini escolhido usa " +
+            "a voz ao vivo do Gemini; outro provedor atende " +
+            "pelo reconhecedor do celular, com o modelo dele, " +
+            "as ferramentas e a voz do aparelho, sem forçar " +
+            "Gemini escondido. Trocar de provedor ou de modelo " +
+            "ao vivo durante a chamada troca quem atende. A " +
+            "instrução ficou curta e sem repetição, e só o " +
+            "modelo interpreta: modos, pesquisa, mídia, " +
+            "atualização, e-mail e catálogo de comandos " +
+            "passaram a ser ferramentas dele, sem detector de " +
+            "palavra executando em paralelo. Ela espera você " +
+            "terminar de falar, sua fala inteira entra na " +
+            "conversa sem duplicar, desligar falando é direto " +
+            "sem confirmação extra, e a chamada recebe o " +
+            "histórico recente da conversa aberta. Erro de " +
+            "conexão, provedor, pesquisa ou voz aparece com a " +
+            "causa real e entra no Não consegui com o detalhe. " +
+            "O volume voltou ao nível normal, sem ganho " +
+            "artificial nem volume forçado no máximo: quem " +
+            "manda é o botão do celular. Interromper falando " +
+            "normal ficou mais fácil, com proteção contra ela " +
+            "se responder pelo eco. Nada do que já existia foi " +
+            "removido: celular, TV, notebook, pesquisa, " +
+            "memória, agentes, Equipe, grupos, modos e listas " +
+            "4 e 6 continuam."
+    )
     Aviso(
         "Avatar de cada agente, grupos e mais agentes (v3.21.0)",
         "Cada agente agora tem seu avatar: na Equipe, " +

@@ -6,7 +6,6 @@ import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
-import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
 import android.media.AudioFormat
 import android.media.AudioRecord
@@ -113,10 +112,11 @@ class PcmPlayer(
         // então não estoura nem distorce no pico. O eco
         // continua segurado pelo AEC + microfone mais
         // atenuado enquanto ela fala + EchoGuard.
-        val amplified = amplifyPcm16(
-            pcm,
-            if (communication) COMMUNICATION_GAIN else GAIN
-        )
+        val gain = if (communication) COMMUNICATION_GAIN else GAIN
+        // Lista 7: sem ganho artificial. O tanh mesmo com
+        // ganho 1 comprime a voz, então o PCM vai como veio
+        // e quem manda no volume é o botão do celular.
+        val amplified = if (gain <= 1.0) pcm else amplifyPcm16(pcm, gain)
         val now = System.currentTimeMillis()
         val durationMs = amplified.size * 1000L /
             (sampleRate * 2L)
@@ -126,8 +126,8 @@ class PcmPlayer(
     }
 
     companion object {
-        /** Ganho da voz da IA (v2.2): bem mais alto, sem estourar. */
-        private const val GAIN = 2.4
+        /** Ganho da voz da IA: 1,0 = sem ganho artificial. */
+        private const val GAIN = 1.0
 
         /**
          * Ganho na chamada ao vivo (v3.18): a saída de
@@ -137,7 +137,7 @@ class PcmPlayer(
          * era 2,0 (v3.16) e 1,35 (v3.15). O clip suave
          * tanh de amplifyPcm16 segura o pico.
          */
-        private const val COMMUNICATION_GAIN = 2.8
+        private const val COMMUNICATION_GAIN = 1.0
 
         /** Amplifica PCM 16-bit little-endian com clip suave (tanh). */
         fun amplifyPcm16(pcm: ByteArray, gain: Double): ByteArray {
@@ -291,9 +291,13 @@ class GeminiLiveCall(
     private val toolDeclarations: JSONArray? = null,
     private val onToolCall: ((String, JSONObject) -> JSONObject)? = null,
     /** Modelo recusou as ferramentas: chamada segue sem controle. */
-    private val onToolsUnavailable: () -> Unit = {},
+    private val onToolsUnavailable: (String) -> Unit = {},
     /** Modelo recusou os quadros da tela: segue sem enxergar. */
-    private val onVisionUnavailable: () -> Unit = {}
+    private val onVisionUnavailable: (String) -> Unit = {},
+    /** Problema real de conexão/ferramenta para registrar sem mascarar. */
+    private val onConnectionProblem: (String) -> Unit = {},
+    /** Reconectou após queda transitória: a tela reinjeta o histórico. */
+    private val onReconnected: () -> Unit = {}
 ) {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -338,7 +342,14 @@ class GeminiLiveCall(
     @Volatile private var recentModelSpeech = ""
     @Volatile private var recentModelSpeechAt = 0L
     private var previousAudioMode = AudioManager.MODE_NORMAL
-    private var previousCallVolume = -1
+    private var speakerForced = false
+    @Volatile private var connectionGeneration = 0
+    @Volatile private var transientRetries = 0
+    @Volatile private var reconnectPending = false
+    @Volatile private var bargeLoudChunks = 0
+    @Volatile private var bargeUntilMs = 0L
+    @Volatile private var bargeMutedAtMs = 0L
+    @Volatile private var userSpeechDuringModelAudio = false
     // v3.18: roteamos para o alto-falante pela API nova
     // (setCommunicationDevice); só limpamos se fomos nós.
     private var communicationDeviceSet = false
@@ -358,52 +369,55 @@ class GeminiLiveCall(
             if (on) {
                 previousAudioMode = am.mode
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
-                @Suppress("DEPRECATION")
-                am.isSpeakerphoneOn = true
-                // v3.18: no Android 12+ o isSpeakerphoneOn é
-                // legado e em alguns aparelhos a saída de
-                // comunicação fica no fone de ouvido (voz
-                // bem baixinha). Roteia explicitamente para
-                // o alto-falante embutido; se não der, o
-                // caminho legado acima continua valendo.
-                if (Build.VERSION.SDK_INT >=
+                // Lista 7: não forçar volume nem apagar o ajuste
+                // feito nos botões. O modo de comunicação faz os
+                // botões controlarem a chamada e liga o AEC.
+                // Alto-falante só quando não há fone/Bluetooth:
+                // sem isso alguns aparelhos caem no fone de
+                // ouvido e a voz some; com fone conectado, a
+                // rota dele é respeitada.
+                val external = if (Build.VERSION.SDK_INT >=
                     Build.VERSION_CODES.S
                 ) {
-                    try {
-                        val speaker = am
-                            .availableCommunicationDevices
-                            .firstOrNull {
-                                it.type ==
-                                    AudioDeviceInfo
-                                        .TYPE_BUILTIN_SPEAKER
-                            }
-                        if (speaker != null) {
-                            communicationDeviceSet =
-                                am.setCommunicationDevice(
-                                    speaker
-                                )
-                        }
-                    } catch (_: Exception) {
+                    am.availableCommunicationDevices.any {
+                        it.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                            it.type == AudioDeviceInfo.TYPE_USB_HEADSET
                     }
+                } else {
+                    @Suppress("DEPRECATION")
+                    am.isWiredHeadsetOn || am.isBluetoothScoOn
                 }
-                // v3.16: o volume da chamada (STREAM_VOICE_CALL)
-                // é separado do volume de mídia e costumava
-                // estar baixo — era a voz "mais baixa" da
-                // v3.15. Sobe para um nível normal no começo
-                // (ele ajusta nos botões durante a chamada)
-                // e devolve o anterior ao encerrar.
-                // v3.18 (item 4: ainda baixo): alvo era 80%
-                // do máximo, agora é o máximo do stream de
-                // chamada. Ele continua podendo abaixar nos
-                // botões durante a chamada; ao encerrar, o
-                // volume anterior é devolvido como antes.
-                val stream = AudioManager.STREAM_VOICE_CALL
-                previousCallVolume =
-                    am.getStreamVolume(stream)
-                val max = am.getStreamMaxVolume(stream)
-                val target = max.coerceAtLeast(1)
-                if (previousCallVolume < target) {
-                    am.setStreamVolume(stream, target, 0)
+                speakerForced = !external
+                if (speakerForced) {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = true
+                    if (Build.VERSION.SDK_INT >=
+                        Build.VERSION_CODES.S
+                    ) {
+                        try {
+                            val speaker = am
+                                .availableCommunicationDevices
+                                .firstOrNull {
+                                    it.type ==
+                                        AudioDeviceInfo
+                                            .TYPE_BUILTIN_SPEAKER
+                                }
+                            if (speaker != null) {
+                                communicationDeviceSet =
+                                    am.setCommunicationDevice(
+                                        speaker
+                                    )
+                            }
+                        } catch (e: Exception) {
+                            onConnectionProblem(
+                                "Não consegui rotear a chamada para o alto-falante: " +
+                                    sanitize(e.message)
+                            )
+                        }
+                    }
                 }
             } else {
                 if (Build.VERSION.SDK_INT >=
@@ -416,19 +430,18 @@ class GeminiLiveCall(
                     }
                     communicationDeviceSet = false
                 }
-                am.mode = previousAudioMode
-                if (previousCallVolume >= 0) {
-                    try {
-                        am.setStreamVolume(
-                            AudioManager.STREAM_VOICE_CALL,
-                            previousCallVolume, 0
-                        )
-                    } catch (_: Exception) {
-                    }
-                    previousCallVolume = -1
+                if (speakerForced) {
+                    @Suppress("DEPRECATION")
+                    am.isSpeakerphoneOn = false
+                    speakerForced = false
                 }
+                am.mode = previousAudioMode
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            onConnectionProblem(
+                "Não consegui ajustar o áudio da chamada: " +
+                    sanitize(e.message)
+            )
         }
     }
 
@@ -444,15 +457,57 @@ class GeminiLiveCall(
     private fun isCurrent(): Boolean =
         running.get() && VoiceSessions.isCurrentLive(this)
 
-    private fun fail(message: String) {
+    private fun looksLikeAuthQuotaOrModel(message: String): Boolean {
+        val text = message.lowercase()
+        return listOf(
+            "http 400", "http 401", "http 403", "http 404",
+            "http 429", "api key", "api_key", "permission",
+            "quota", "resource_exhausted", "not found",
+            "invalid argument", "unauthenticated"
+        ).any { it in text }
+    }
+
+    private fun reconnectAfterProblem(
+        message: String,
+        status: String
+    ): Boolean {
+        if (!running.get() || transientRetries >= 2) return false
+        transientRetries++
+        reconnectPending = true
+        setupDone = false
+        player.flush()
+        try { webSocket?.cancel() } catch (_: Exception) {}
+        webSocket = null
+        onConnectionProblem(message)
+        onStatus(status)
+        val generation = ++connectionGeneration
+        Thread {
+            try {
+                Thread.sleep(if (transientRetries == 1) 1000 else 3000)
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (isCurrent() && generation == connectionGeneration) {
+                startConnection()
+            }
+        }.apply { isDaemon = true; start() }
+        return true
+    }
+
+    private fun fail(
+        message: String,
+        transient: Boolean = false
+    ) {
         // Callback de sessão morta/substituída: ignora, sem falar nada.
         if (!VoiceSessions.isCurrentLive(this)) return
-        // Recusa logo depois do primeiro quadro da tela: o
-        // modelo não aceitou vídeo. Reconecta sem vídeo, sem
-        // derrubar a chamada (ela continua sem enxergar).
+        val hardSetupError = looksLikeAuthQuotaOrModel(message)
+        // Queda logo depois do primeiro quadro pode ser o vídeo,
+        // mas a causa real continua visível e registrada; não
+        // afirmamos que foi o vídeo sem prova.
         if (running.get() && setupDone && videoEnabled &&
             !retriedWithoutVideo && firstVideoAt > 0L &&
-            System.currentTimeMillis() - firstVideoAt < 15_000L
+            System.currentTimeMillis() - firstVideoAt < 15_000L &&
+            !hardSetupError
         ) {
             retriedWithoutVideo = true
             videoEnabled = false
@@ -460,32 +515,65 @@ class GeminiLiveCall(
             setupDone = false
             try { webSocket?.cancel() } catch (_: Exception) {}
             webSocket = null
-            onVisionUnavailable()
-            onStatus("Este modelo não aceitou enxergar a tela. Reconectando a chamada sem a visão...")
+            onConnectionProblem(message)
+            onVisionUnavailable(message)
+            onStatus(
+                "A conexão caiu logo depois do vídeo da tela; " +
+                    "tentando sem enxergar. Detalhe: " +
+                    message.lineSequence().lastOrNull().orEmpty()
+            )
             startConnection()
             return
         }
-        // Modelo que não aceita ferramentas recusa o setup: reconecta
-        // uma vez sem ferramentas (chamada normal segue; o controle
-        // fica indisponível nesta chamada e o usuário é avisado).
-        if (running.get() && !setupDone && toolsEnabled && !retriedWithoutTools) {
+        // Recusa de setup sem ser chave/quota/modelo: tenta uma
+        // vez sem ferramentas e depois sem VAD, sempre mostrando
+        // e registrando o erro original que causou a tentativa.
+        if (running.get() && !setupDone && toolsEnabled &&
+            !retriedWithoutTools && !hardSetupError && !transient
+        ) {
             retriedWithoutTools = true
             toolsEnabled = false
             try { webSocket?.cancel() } catch (_: Exception) {}
             webSocket = null
-            onToolsUnavailable()
-            onStatus("Este modelo não aceitou o controle do celular. Reconectando a chamada sem controle...")
+            onConnectionProblem(message)
+            onToolsUnavailable(message)
+            onStatus(
+                "O Gemini recusou a configuração com controle; " +
+                    "tentando sem controle. Detalhe: " +
+                    message.lineSequence().lastOrNull().orEmpty()
+            )
             startConnection()
             return
         }
-        if (running.get() && !setupDone && vadEnabled && !retriedWithoutVad) {
-            // Modelo recusou a configuração de espera do VAD:
-            // reconecta do jeito padrão, sem quebrar a chamada.
+        if (running.get() && !setupDone && vadEnabled &&
+            !retriedWithoutVad && !hardSetupError && !transient
+        ) {
             retriedWithoutVad = true
             vadEnabled = false
             try { webSocket?.cancel() } catch (_: Exception) {}
             webSocket = null
+            onConnectionProblem(message)
+            onStatus(
+                "O Gemini recusou a configuração de espera; " +
+                    "tentando do jeito padrão. Detalhe: " +
+                    message.lineSequence().lastOrNull().orEmpty()
+            )
             startConnection()
+            return
+        }
+        if (transient && setupDone && reconnectAfterProblem(
+                message,
+                "A conexão da chamada caiu; reconectando... " +
+                    "O histórico da conversa será reinjetado."
+            )
+        ) {
+            return
+        }
+        if (transient && !setupDone && reconnectAfterProblem(
+                message,
+                "A conexão falhou; tentando de novo..."
+            )
+        ) {
             return
         }
         if (!running.get() || !failed.compareAndSet(false, true)) return
@@ -516,6 +604,12 @@ class GeminiLiveCall(
         vadEnabled = true
         retriedWithoutVad = false
         modelAudioMuted = false
+        transientRetries = 0
+        reconnectPending = false
+        bargeLoudChunks = 0
+        bargeUntilMs = 0L
+        bargeMutedAtMs = 0L
+        userSpeechDuringModelAudio = false
         toolsEnabled = toolDeclarations != null && onToolCall != null
         cancelledToolIds.clear()
         startConnection()
@@ -523,6 +617,7 @@ class GeminiLiveCall(
 
     private fun startConnection() {
         setupDone = false
+        val generation = ++connectionGeneration
         onStatus("Conectando na voz ao vivo do Gemini ($cleanModel)...")
         val url = HttpUrl.Builder()
             .scheme("https")
@@ -571,14 +666,14 @@ class GeminiLiveCall(
                                         .put("disabled", false)
                                         .put(
                                             "startOfSpeechSensitivity",
-                                            "START_SENSITIVITY_LOW"
+                                            "START_SENSITIVITY_HIGH"
                                         )
                                         .put(
                                             "endOfSpeechSensitivity",
                                             "END_SENSITIVITY_LOW"
                                         )
                                         .put("prefixPaddingMs", 300)
-                                        .put("silenceDurationMs", 1700)
+                                        .put("silenceDurationMs", 2400)
                                 )
                             )
                         }
@@ -627,7 +722,9 @@ class GeminiLiveCall(
                     .joinToString(" — ")
                 fail(
                     "A voz ao vivo do Gemini falhou ao conectar (modelo $cleanModel)." +
-                        if (detail.isNotBlank()) "\nDetalhe: $detail" else ""
+                        if (detail.isNotBlank()) "\nDetalhe: $detail" else "",
+                    transient = response == null ||
+                        response.code in setOf(408, 500, 502, 503, 504)
                 )
             }
 
@@ -636,26 +733,26 @@ class GeminiLiveCall(
                 // Recusa do servidor (setup/modelo/voz/chave) chega aqui.
                 // Sem responder ao fechamento, nada mais era chamado.
                 try { ws.close(1000, null) } catch (_: Exception) {}
-                if (code != 1000) {
+                if (running.get()) {
                     val etapa = if (setupDone) "durante a chamada" else "antes de conectar"
                     val motivo = sanitize(reason).takeIf { it.isNotBlank() }
                     fail(
                         "O Gemini encerrou a voz ao vivo $etapa (modelo $cleanModel, voz $cleanVoice)." +
-                            "\nDetalhe: código $code" + (motivo?.let { " — $it" } ?: "") +
-                            "\nSe a chave for gratuita, tente o modelo gemini-4-live."
+                            "\nDetalhe: código $code" + (motivo?.let { " — $it" } ?: ""),
+                        transient = code in setOf(1000, 1001, 1011, 1012, 1013)
                     )
                 }
             }
 
             override fun onClosed(ws: WebSocket, code: Int, reason: String) {
                 if (ws !== webSocket || !VoiceSessions.isCurrentLive(this@GeminiLiveCall)) return
-                if (code != 1000) {
+                if (running.get()) {
                     val etapa = if (setupDone) "durante a chamada" else "antes de conectar"
                     val motivo = sanitize(reason).takeIf { it.isNotBlank() }
                     fail(
                         "O Gemini encerrou a voz ao vivo $etapa (modelo $cleanModel, voz $cleanVoice)." +
-                            "\nDetalhe: código $code" + (motivo?.let { " — $it" } ?: "") +
-                            "\nSe a chave for gratuita, tente o modelo gemini-4-live."
+                            "\nDetalhe: código $code" + (motivo?.let { " — $it" } ?: ""),
+                        transient = code in setOf(1000, 1001, 1011, 1012, 1013)
                     )
                 }
             }
@@ -663,7 +760,7 @@ class GeminiLiveCall(
         // Nunca ficar "conectando" para sempre: sem setupComplete em 20 s, falha.
         timeoutThread = Thread {
             try { Thread.sleep(20_000) } catch (_: InterruptedException) { return@Thread }
-            if (isCurrent() && !setupDone) {
+            if (isCurrent() && generation == connectionGeneration && !setupDone) {
                 fail(
                     "O Gemini não confirmou a chamada em 20 segundos " +
                         "(modelo $cleanModel, voz $cleanVoice).\n" +
@@ -678,11 +775,14 @@ class GeminiLiveCall(
         try {
             handleMessage(JSONObject(text))
         } catch (e: Exception) {
+            val detail = "O Gemini respondeu algo inesperado " +
+                "(modelo $cleanModel).\nDetalhe: " +
+                "${sanitize(e.message)} — ${sanitize(text).take(200)}"
             if (!setupDone) {
-                fail(
-                    "O Gemini respondeu algo inesperado ao conectar (modelo $cleanModel)." +
-                        "\nDetalhe: ${sanitize(e.message)} — ${sanitize(text).take(200)}"
-                )
+                fail(detail)
+            } else {
+                onConnectionProblem(detail)
+                onStatus("Recebi uma resposta inesperada do Gemini; a chamada continua.")
             }
         }
     }
@@ -704,6 +804,10 @@ class GeminiLiveCall(
             setupDone = true
             onStatus("Ouvindo... pode falar (voz ao vivo do Gemini)")
             startMicrophone()
+            if (reconnectPending) {
+                reconnectPending = false
+                onReconnected()
+            }
             // Saudação (v3.16 — pedido dele: ao começar a
             // chamada ela fala "oi, pode falar", para ele
             // saber que já está ativa). Uma vez só, mesmo
@@ -722,7 +826,8 @@ class GeminiLiveCall(
         obj.optJSONObject("goAway")?.let {
             fail(
                 "O Gemini pediu para encerrar esta sessão de voz ao vivo " +
-                    "(modelo $cleanModel). Toque em Tentar de novo para reconectar."
+                    "(modelo $cleanModel).",
+                transient = true
             )
             return
         }
@@ -734,7 +839,11 @@ class GeminiLiveCall(
             return
         }
         val server = obj.optJSONObject("serverContent") ?: return
-        if (server.optBoolean("interrupted")) player.flush()
+        if (server.optBoolean("interrupted")) {
+            player.flush()
+            modelAudioMuted = false
+            bargeMutedAtMs = 0L
+        }
         server.optJSONObject("inputTranscription")?.optString("text")
             ?.takeIf { it.isNotBlank() }?.let { chunk ->
                 // Eco da própria voz (v3.15): o que voltou
@@ -753,6 +862,9 @@ class GeminiLiveCall(
                     EchoGuard.isEcho(heardSoFar, sheSaid)
                 ) {
                     return@let
+                }
+                if (player.isSpeaking(1500L)) {
+                    userSpeechDuringModelAudio = true
                 }
                 // Usuário voltou a falar depois do "espere": libera
                 // o áudio dela para a próxima resposta.
@@ -811,12 +923,20 @@ class GeminiLiveCall(
                 recentModelSpeech = modelText
                 recentModelSpeechAt = System.currentTimeMillis()
             }
-            // Turno que é só o eco dela não é turno dele.
-            val cleanUser = if (EchoGuard.isEcho(
-                    userText,
-                    modelText.ifBlank { recentModelSpeech }
-                )
+            // Só apaga como eco se a fala chegou enquanto ela
+            // falava. Se ela repetiu o que ele disse, a fala
+            // dele continua sendo dele.
+            val sheSaid = modelText.ifBlank {
+                if (System.currentTimeMillis() -
+                    recentModelSpeechAt < 6000L
+                ) recentModelSpeech else ""
+            }
+            val cleanUser = if (userSpeechDuringModelAudio &&
+                EchoGuard.isEcho(userText, sheSaid)
             ) "" else userText
+            userSpeechDuringModelAudio = false
+            modelAudioMuted = false
+            bargeMutedAtMs = 0L
             onTurnComplete(cleanUser, modelText)
         }
     }
@@ -871,9 +991,20 @@ class GeminiLiveCall(
                     "toolResponse",
                     JSONObject().put("functionResponses", responses)
                 )
-                try {
-                    webSocket?.send(msg.toString())
-                } catch (_: Exception) {
+                val sent = try {
+                    webSocket?.send(msg.toString()) == true
+                } catch (e: Exception) {
+                    onConnectionProblem(
+                        "Não consegui devolver o resultado da ação ao Gemini: " +
+                            sanitize(e.message)
+                    )
+                    false
+                }
+                if (!sent && isCurrent()) {
+                    onConnectionProblem(
+                        "Não consegui devolver o resultado da ação ao Gemini: conexão fechada."
+                    )
+                    onStatus("A ação foi feita, mas a conexão caiu ao devolver o resultado.")
                 }
             }
         }.apply { isDaemon = true; start() }
@@ -905,11 +1036,6 @@ class GeminiLiveCall(
                         record.audioSessionId
                     )?.let { it.enabled = true; effects.add(it) }
                 }
-                if (AutomaticGainControl.isAvailable()) {
-                    AutomaticGainControl.create(
-                        record.audioSessionId
-                    )?.let { it.enabled = true; effects.add(it) }
-                }
             } catch (_: Exception) {
             }
             try {
@@ -919,29 +1045,42 @@ class GeminiLiveCall(
                     val read = record.read(buffer, 0, buffer.size)
                     if (read > 0 && setupDone && isCurrent()) {
                         var chunk = buffer.copyOf(read)
+                        val now = System.currentTimeMillis()
+                        if (bargeMutedAtMs > 0L &&
+                            now - bargeMutedAtMs > 4000L
+                        ) {
+                            // Interrupção local sem transcrição:
+                            // não deixa a voz dela muda para sempre.
+                            modelAudioMuted = false
+                            bargeMutedAtMs = 0L
+                        }
                         if (player.isSpeaking()) {
-                            // Enquanto ela fala, o microfone
-                            // vai bem atenuado: o eco dela
-                            // não vira turno. Voz dele bem
-                            // perto/alta ("espere!") ainda
-                            // passa mais forte.
-                            // v3.18: a saída ficou mais alta
-                            // (ganho 2,8 + stream no máximo),
-                            // então a atenuação normal aperta
-                            // um pouco (0,15 -> 0,12) para o
-                            // eco que volta não crescer junto.
-                            // O caminho de voz alta dele
-                            // (limiar 0,30, fator 0,55) não
-                            // muda: "espere!" continua
-                            // passando igual.
-                            chunk = attenuatePcm16(
-                                chunk,
-                                if (rmsPcm16(chunk) > 0.30) {
-                                    0.55
-                                } else {
-                                    0.12
-                                }
-                            )
+                            val rms = rmsPcm16(chunk)
+                            if (rms > 0.22) {
+                                bargeLoudChunks++
+                            } else {
+                                bargeLoudChunks = 0
+                            }
+                            if (bargeLoudChunks >= 3 &&
+                                now >= bargeUntilMs
+                            ) {
+                                // Ele falou por cima falando
+                                // normal: corta o áudio dela já,
+                                // sem esperar o servidor decidir.
+                                player.flush()
+                                modelAudioMuted = true
+                                bargeMutedAtMs = now
+                                bargeUntilMs = now + 2000L
+                                bargeLoudChunks = 0
+                            }
+                            if (now >= bargeUntilMs) {
+                                chunk = attenuatePcm16(
+                                    chunk,
+                                    if (rms > 0.22) 0.75 else 0.30
+                                )
+                            }
+                        } else {
+                            bargeLoudChunks = 0
                         }
                         val msg = JSONObject().put("realtimeInput", JSONObject().put(
                             "audio", JSONObject()
@@ -951,7 +1090,8 @@ class GeminiLiveCall(
                         if (webSocket?.send(msg.toString()) != true) {
                             fail(
                                 "A conexão com o Gemini caiu durante a chamada " +
-                                    "(modelo $cleanModel). Toque em Tentar de novo."
+                                    "(modelo $cleanModel).",
+                                transient = true
                             )
                             break
                         }
@@ -1080,11 +1220,23 @@ class GeminiLiveCall(
                 )
                 .put("turnComplete", turnComplete)
         )
-        return try {
+        val sent = try {
             webSocket?.send(msg.toString()) == true
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (setupDone) {
+                onConnectionProblem(
+                    "Não consegui enviar contexto ao Gemini: " +
+                        sanitize(e.message)
+                )
+            }
             false
         }
+        if (!sent && setupDone) {
+            onConnectionProblem(
+                "Não consegui enviar contexto ao Gemini: conexão fechada."
+            )
+        }
+        return sent
     }
 
     fun stop() {
@@ -1093,6 +1245,7 @@ class GeminiLiveCall(
         // desregistra da guarda global.
         running.set(false)
         setupDone = false
+        connectionGeneration++
         VoiceSessions.unregisterLive(this)
         try { timeoutThread?.interrupt() } catch (_: Exception) {}
         timeoutThread = null

@@ -141,8 +141,7 @@ object Lista4 {
         "atualizar_aplicativo",
         "atalho",
         "notebook_executar",
-        "notebook_escrever",
-        "encerrar_chamada"
+        "notebook_escrever"
     )
 
     // ---------- tetos ----------
@@ -812,6 +811,13 @@ object Lista4 {
         if (name.isBlank()) return "perguntar"
         val stored = loadObject(context, "tool_permissions")
             .optString(name)
+        // Lista 7: desligar falando é direto. Um "perguntar"
+        // guardado da época em que encerrar_chamada era
+        // sensível não volta a pedir confirmação; um
+        // "bloqueado" explícito dele continua valendo.
+        if (name == "encerrar_chamada" && stored == "perguntar") {
+            return "livre"
+        }
         if (stored in TOOL_PERMISSION_VALUES) return stored
         return if (name in SENSITIVE_TOOLS) "perguntar" else "livre"
     }
@@ -843,7 +849,9 @@ object Lista4 {
             val key = keys.next()
             val value = obj.optString(key)
             if (key.isNotBlank() && value in TOOL_PERMISSION_VALUES) {
-                out[key] = value
+                out[key] = if (key == "encerrar_chamada" &&
+                    value == "perguntar"
+                ) "livre" else value
             }
         }
         return out

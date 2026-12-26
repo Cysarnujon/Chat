@@ -300,7 +300,8 @@ object CommandToggles {
         "tarefa_segundo_plano" -> "segundo_plano"
         "resumo_do_dia" -> "resumo_dia"
         "organizar_topicos" -> "topicos_auto"
-        "pesquisa_profunda" -> "busca_internet_chamada"
+        "pesquisa_profunda", "pesquisar_internet" ->
+            "busca_internet_chamada"
         else -> null
     }
 
@@ -352,7 +353,8 @@ object FailureLog {
         val id: Long,
         val at: Long,
         val request: String,
-        val reason: String
+        val reason: String,
+        val detailed: Boolean = false
     )
 
     /** Tira padrões sensíveis e corta o tamanho. */
@@ -369,6 +371,20 @@ object FailureLog {
         .replace(Regex("\\s+"), " ")
         .trim()
         .take(300)
+
+    /** Limpeza igual, mas preservando a causa real da chamada. */
+    fun sanitizeDetailed(text: String): String = text
+        .replace(
+            Regex(
+                "(?i)(api[_ -]?key|chave|senha|password|token|" +
+                    "codigo|pin|cvv|otp)\\s*[:=]?\\s*\\S+"
+            ),
+            "$1: (removido)"
+        )
+        .replace(Regex("\\b[A-Za-z0-9_\\-]{32,}\\b"), "(removido)")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .take(600)
 
     /**
      * Motivo curto e humano (v3.1 — captura do usuário: a lista
@@ -533,9 +549,14 @@ object FailureLog {
                     id = o.optLong("id"),
                     at = o.optLong("at"),
                     request = o.optString("request"),
-                    // v3.1: item antigo também aparece com motivo
-                    // curto e humano, sem texto técnico.
-                    reason = humanReason(o.optString("reason"))
+                    detailed = o.optBoolean("detailed", false),
+                    // Item detalhado (lista 7) mantém código,
+                    // modelo e causa; os demais seguem curtos.
+                    reason = if (o.optBoolean("detailed", false)) {
+                        sanitizeDetailed(o.optString("reason"))
+                    } else {
+                        humanReason(o.optString("reason"))
+                    }
                 )
             }.sortedByDescending { it.at }
         } catch (_: Exception) {
@@ -552,6 +573,7 @@ object FailureLog {
                     .put("at", item.at)
                     .put("request", item.request)
                     .put("reason", item.reason)
+                    .put("detailed", item.detailed)
             )
         }
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -576,6 +598,27 @@ object FailureLog {
         val item = Item(
             id = now, at = now,
             request = cleanRequest, reason = cleanReason
+        )
+        save(context, listOf(item) + current)
+    }
+
+    /** Registra erro de chamada com a causa real, sem resumir. */
+    fun recordDetailed(context: Context, request: String, reason: String) {
+        val cleanRequest = sanitize(request)
+            .ifBlank { "(pedido na chamada)" }
+        val cleanReason = sanitizeDetailed(reason)
+            .ifBlank { "Não conseguiu fazer esse pedido." }
+        val now = System.currentTimeMillis()
+        val current = items(context)
+        val duplicate = current.any {
+            it.request == cleanRequest && it.reason == cleanReason &&
+                now - it.at < 120_000L
+        }
+        if (duplicate) return
+        val item = Item(
+            id = now, at = now,
+            request = cleanRequest, reason = cleanReason,
+            detailed = true
         )
         save(context, listOf(item) + current)
     }

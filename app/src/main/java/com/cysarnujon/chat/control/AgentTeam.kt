@@ -349,9 +349,6 @@ object AgentTeam {
                 agentName = agent.name
             )
         }
-        val selection = runCatching { selectionProvider?.invoke() }
-            .getOrNull()
-        val store = Store(context.applicationContext)
         val history = listOf(
             ChatMessage(
                 role = "user",
@@ -364,6 +361,91 @@ object AgentTeam {
                     "de inventar."
             )
         )
+        return runWithCandidates(context, agent, history, task)
+    }
+
+    /**
+     * Conversa direta com um agente (tela "Equipe"): igual a
+     * [callAgent], mas com o histórico real da conversa com ele
+     * (últimas 20 mensagens, só "user"/"assistant" com texto). Mesmo
+     * limite de chamadas e mesmo loop de candidatos/troca 429.
+     * Bloqueante; chamar fora da thread principal.
+     */
+    fun chatWithAgent(
+        context: Context,
+        wantedAgent: String,
+        history: List<ChatMessage>
+    ): CallOutcome {
+        val cleanHistory = history
+            .filter {
+                (it.role == "user" || it.role == "assistant") &&
+                    it.text.isNotBlank()
+            }
+            .takeLast(20)
+            .map { it.copy(text = it.text.trim().take(4_000)) }
+        if (cleanHistory.isEmpty()) {
+            return CallOutcome(false, "Faltou a mensagem para o agente.")
+        }
+        val agent = findAgent(context, wantedAgent)
+            ?: return CallOutcome(
+                false,
+                "Não achei o agente \"$wantedAgent\". Disponíveis: " +
+                    availableAgents(context)
+                        .joinToString(", ") { it.name } + "."
+            )
+        if (!registerCall()) {
+            return CallOutcome(
+                false,
+                "Limite de $MAX_CALLS chamadas de agente nesta tarefa " +
+                    "atingido, para não estourar a cota. Continue você " +
+                    "mesma com o que já tem.",
+                agentName = agent.name
+            )
+        }
+        val request = cleanHistory.lastOrNull { it.role == "user" }
+            ?.text.orEmpty()
+        return runWithCandidates(context, agent, cleanHistory, request)
+    }
+
+    /**
+     * Loop comum de [callAgent] e [chatWithAgent]: monta os
+     * candidatos (provedor/modelo atual + próximos prontos se a troca
+     * automática estiver ligada), tenta cada um e só passa para o
+     * próximo em limite de uso (429). Registra na Lista4 quem está
+     * trabalhando e o repasse (pedido + resumo do resultado).
+     */
+    private fun runWithCandidates(
+        context: Context,
+        agent: AgentType,
+        history: List<ChatMessage>,
+        requestForHandoff: String
+    ): CallOutcome {
+        runCatching { Lista4.setWorking(context, agent.name, true) }
+        try {
+            val outcome = tryCandidates(context, agent, history)
+            runCatching {
+                Lista4.addHandoff(
+                    context = context,
+                    agentName = agent.name,
+                    request = requestForHandoff.take(500),
+                    result = outcome.message.take(1_000),
+                    working = false
+                )
+            }
+            return outcome
+        } finally {
+            runCatching { Lista4.setWorking(context, agent.name, false) }
+        }
+    }
+
+    private fun tryCandidates(
+        context: Context,
+        agent: AgentType,
+        history: List<ChatMessage>
+    ): CallOutcome {
+        val selection = runCatching { selectionProvider?.invoke() }
+            .getOrNull()
+        val store = Store(context.applicationContext)
         val candidates = mutableListOf<Pair<Provider, String>>()
         if (selection != null && selection.model.isNotBlank()) {
             candidates.add(selection.provider to selection.model)

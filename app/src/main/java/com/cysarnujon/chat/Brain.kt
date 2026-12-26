@@ -95,12 +95,19 @@ val BRAIN_TABS = listOf(
  */
 object LearningDiary {
 
-    /** Um aprendizado guardado. [kind] é texto livre; ver [KINDS]. */
+    /**
+     * Um aprendizado guardado. [kind] é texto livre; ver [KINDS].
+     * [retiredAt] é quando ele foi aposentado (0 = ativo): aposentado
+     * sai de [list] e de [promptText], mas continua guardado e pode
+     * voltar com [restore] — memória que aposenta fato velho em vez
+     * de apagar, para dar para desfazer.
+     */
     data class Entry(
         val id: String,
         val dateMillis: Long,
         val text: String,
-        val kind: String
+        val kind: String,
+        val retiredAt: Long = 0L
     )
 
     /** Tipos sugeridos (strings livres também são aceitas). */
@@ -117,9 +124,46 @@ object LearningDiary {
     private const val MAX_PROMPT_CHARS = 4000
     private const val MAX_KIND_CHARS = 24
 
-    /** Todos os aprendizados, mais recentes primeiro. */
+    /** Aprendizados ativos, mais recentes primeiro (sem aposentados). */
     @Synchronized
-    fun list(context: Context): List<Entry> = prune(load(context))
+    fun list(context: Context): List<Entry> =
+        prune(load(context)).filter { it.retiredAt <= 0L }
+
+    /** Aprendizados aposentados, aposentados mais recentemente primeiro. */
+    @Synchronized
+    fun retiredList(context: Context): List<Entry> =
+        prune(load(context)).filter { it.retiredAt > 0L }
+            .sortedByDescending { it.retiredAt }
+
+    /**
+     * Aposenta um aprendizado: ele sai de [list]/[promptText], mas
+     * continua guardado (dá para desfazer com [restore]).
+     * false se o id não existir ou já estiver aposentado.
+     */
+    @Synchronized
+    fun retire(context: Context, id: String): Boolean {
+        val entries = load(context).toMutableList()
+        val index = entries.indexOfFirst { it.id == id }
+        if (index < 0 || entries[index].retiredAt > 0L) return false
+        entries[index] = entries[index]
+            .copy(retiredAt = System.currentTimeMillis())
+        save(context, prune(entries))
+        return true
+    }
+
+    /**
+     * Traz de volta um aprendizado aposentado (desfazer).
+     * false se o id não existir ou ele já estiver ativo.
+     */
+    @Synchronized
+    fun restore(context: Context, id: String): Boolean {
+        val entries = load(context).toMutableList()
+        val index = entries.indexOfFirst { it.id == id }
+        if (index < 0 || entries[index].retiredAt <= 0L) return false
+        entries[index] = entries[index].copy(retiredAt = 0L)
+        save(context, prune(entries))
+        return true
+    }
 
     /**
      * Guarda um aprendizado novo.
@@ -131,8 +175,16 @@ object LearningDiary {
      *
      * Se já existir um aprendizado com o mesmo texto normalizado (sem
      * diferença de maiúsculas/pontuação), não duplica: atualiza a data
-     * para agora e o [kind] da entrada existente e retorna essa entrada.
+     * para agora e o [kind] da entrada existente e retorna essa entrada
+     * (reativando, se ela estava aposentada).
      * Ao passar de [MAX_ENTRIES], as mais antigas são removidas.
+     *
+     * Correção que substitui fato velho: se o [kind] for "correção",
+     * entradas antigas ativas de kind "fato"/"preferência" que
+     * compartilhem 3 ou mais palavras significativas (mais de 4
+     * letras) com o texto novo são aposentadas (ver [retireSuperseded]).
+     * É conservador de propósito e dá para desfazer na aba
+     * "Aprendizados" com Restaurar.
      */
     @Synchronized
     fun add(context: Context, text: String, kind: String = "fato"): Entry? {
@@ -144,8 +196,10 @@ object LearningDiary {
         val existingIndex = entries.indexOfFirst { normalizedKey(it.text) == key }
         val result: Entry
         if (existingIndex >= 0) {
+            // Mesmo texto de novo: reativa se estava aposentado.
             result = entries[existingIndex].copy(
-                dateMillis = now, text = cleaned, kind = cleanKind
+                dateMillis = now, text = cleaned, kind = cleanKind,
+                retiredAt = 0L
             )
             entries[existingIndex] = result
         } else {
@@ -157,6 +211,7 @@ object LearningDiary {
             )
             entries.add(result)
         }
+        retireSuperseded(entries, result, now)
         save(context, prune(entries))
         return result
     }
@@ -242,7 +297,9 @@ object LearningDiary {
                         id = id,
                         dateMillis = obj.optLong("dateMillis", 0L),
                         text = text,
-                        kind = obj.optString("kind")
+                        kind = obj.optString("kind"),
+                        // JSON antigo não tem o campo: 0 = ativo.
+                        retiredAt = obj.optLong("retiredAt", 0L)
                     )
                 )
             }
@@ -261,6 +318,7 @@ object LearningDiary {
                     .put("dateMillis", entry.dateMillis)
                     .put("text", entry.text)
                     .put("kind", entry.kind)
+                    .put("retiredAt", entry.retiredAt)
             )
         }
         prefs(context).edit().putString(KEY_ENTRIES, array.toString()).apply()
@@ -268,18 +326,66 @@ object LearningDiary {
 
     // ---------- validação/normalização ----------
 
-    /** Limpa, valida e ordena (mais recentes primeiro), aplicando o teto. */
+    /**
+     * Limpa, valida e ordena (mais recentes primeiro), aplicando o
+     * teto. Ativos e aposentados têm teto próprio de [MAX_ENTRIES]
+     * cada: aposentado não expulsa ativo do diário nem some na
+     * limpeza — ele fica guardado para poder ser restaurado.
+     */
     private fun prune(entries: List<Entry>): List<Entry> {
         val seen = mutableSetOf<String>()
         val result = mutableListOf<Entry>()
+        var active = 0
+        var retired = 0
         for (entry in entries.sortedByDescending { it.dateMillis }) {
             if (entry.id.isBlank()) continue
             val cleaned = cleanText(entry.text) ?: continue
             if (!seen.add(normalizedKey(cleaned))) continue
+            if (entry.retiredAt > 0L) {
+                if (retired >= MAX_ENTRIES) continue
+                retired++
+            } else {
+                if (active >= MAX_ENTRIES) continue
+                active++
+            }
             result.add(entry.copy(text = cleaned, kind = cleanKind(entry.kind)))
-            if (result.size >= MAX_ENTRIES) break
         }
         return result
+    }
+
+    /** Palavras significativas: mais de 4 letras, sem pontuação. */
+    private fun significantWords(text: String): Set<String> =
+        normalizedKey(text).split(" ")
+            .filter { it.length > 4 }
+            .toSet()
+
+    /**
+     * Aposentadoria automática conservadora: só quando entra uma
+     * "correção" nova, e só aposenta entrada antiga ATIVA de kind
+     * "fato" ou "preferência" que compartilhe 3 ou mais palavras
+     * significativas com a correção — ou seja, fato velho sobre o
+     * mesmo assunto que a correção provavelmente substitui. Nunca
+     * aposenta correção/erro/combinado, nunca apaga de verdade:
+     * [restore] desfaz. Aposentar na mão continua sendo [retire].
+     */
+    private fun retireSuperseded(
+        entries: MutableList<Entry>,
+        fresh: Entry,
+        now: Long
+    ) {
+        if (fresh.kind != "correção") return
+        val freshWords = significantWords(fresh.text)
+        if (freshWords.size < 3) return
+        for (i in entries.indices) {
+            val old = entries[i]
+            if (old.id == fresh.id || old.retiredAt > 0L) continue
+            if (old.kind != "fato" && old.kind != "preferência") continue
+            val shared = significantWords(old.text)
+                .count { it in freshWords }
+            if (shared >= 3) {
+                entries[i] = old.copy(retiredAt = now)
+            }
+        }
     }
 
     private fun updateInternal(
@@ -898,6 +1004,9 @@ private fun SkillsTab(
 private fun AprendizadosTab() {
     val context = LocalContext.current
     var entries by remember { mutableStateOf(LearningDiary.list(context)) }
+    var retiredEntries by remember {
+        mutableStateOf(LearningDiary.retiredList(context))
+    }
     var newText by remember { mutableStateOf("") }
     var newKind by remember { mutableStateOf("fato") }
     var editing by remember { mutableStateOf<LearningDiary.Entry?>(null) }
@@ -906,6 +1015,7 @@ private fun AprendizadosTab() {
 
     fun refresh() {
         entries = LearningDiary.list(context)
+        retiredEntries = LearningDiary.retiredList(context)
     }
 
     Text(
@@ -981,6 +1091,13 @@ private fun AprendizadosTab() {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                TextButton(
+                    onClick = {
+                        if (LearningDiary.retire(context, entry.id)) {
+                            refresh()
+                        }
+                    }
+                ) { Text("Aposentar") }
             }
             IconButton(
                 onClick = {
@@ -1008,6 +1125,68 @@ private fun AprendizadosTab() {
             }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+
+    if (retiredEntries.isNotEmpty()) {
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "Aposentados (não entram mais nas conversas; " +
+                "dá para restaurar)",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(6.dp))
+        retiredEntries.forEach { entry ->
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+                    .padding(horizontal = 2.dp, vertical = 9.dp)
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        entry.text,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                    Text(
+                        formatLearningDate(
+                            entry.dateMillis, "dd/MM/yyyy"
+                        ) + " · " + entry.kind + " · aposentado em " +
+                            formatLearningDate(
+                                entry.retiredAt, "dd/MM/yyyy"
+                            ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+                }
+                TextButton(
+                    onClick = {
+                        if (LearningDiary.restore(context, entry.id)) {
+                            refresh()
+                        }
+                    }
+                ) { Text("Restaurar") }
+                IconButton(
+                    onClick = {
+                        if (LearningDiary.delete(context, entry.id)) {
+                            refresh()
+                        }
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.Delete,
+                        contentDescription = "Apagar aposentado",
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outline
+                    .copy(alpha = 0.35f)
+            )
+        }
     }
 
     val current = editing

@@ -24,6 +24,7 @@ import org.json.JSONArray
 import com.cysarnujon.chat.data.VaultAccess
 import com.cysarnujon.chat.update.Updater
 import com.cysarnujon.chat.LearningDiary
+import com.cysarnujon.chat.net.WebSearch
 import com.cysarnujon.chat.voice.CallModes
 import org.json.JSONObject
 import java.io.File
@@ -122,6 +123,102 @@ object PhoneControl {
     fun cancelAgentProposal() {
         pendingAgentProposal = null
         if (pendingSensitiveKey?.startsWith("criar_agente") == true) {
+            pendingSensitiveKey = null
+            pendingSensitiveAt = 0L
+            userConfirmed.set(false)
+        }
+    }
+
+
+    // ---- Lista 4 (v3.20): iniciativa, segundo plano e cia. ----
+
+    /** Ferramentas da Lista 4 (sem verificação por tela). */
+    private val lista4ToolNames = setOf(
+        "tarefa_segundo_plano", "registrar_iniciativa",
+        "resumo_do_dia", "propor_habilidade",
+        "propor_correcao_habilidade", "plano_tarefa",
+        "pesquisa_profunda", "buscar_conversas",
+        "arquivo_editavel", "projeto", "foco_pesquisa",
+        "organizar_topicos"
+    )
+
+    /**
+     * Tarefa em segundo plano / iniciativa registrada (itens 1
+     * e 2): a tela principal registra aqui quem executa de
+     * verdade e avisa quando terminar. Recebe (título, detalhe);
+     * iniciativa vem marcada com "[iniciativa] " no detalhe.
+     * Sem callback, a tarefa fica só registrada como pendente
+     * na fila (Lista4) e ela diz isso com honestidade.
+     */
+    @Volatile
+    var onBackgroundTask: ((String, String) -> Unit)? = null
+
+    /**
+     * Resumo do dia (item 3): a tela principal monta o texto
+     * (combinado, pendente, já avançado). Sem callback ou com
+     * texto vazio, a ferramenta devolve erro honesto.
+     */
+    @Volatile
+    var onDailySummary: (() -> String)? = null
+
+    /**
+     * Salvar habilidade proposta e confirmada (item 5):
+     * (nome, conteúdo) -> mensagem para ela contar. Duplicado é
+     * decisão de quem salva: devolva mensagem começando com
+     * "Erro:" e nada é dado como salvo.
+     */
+    @Volatile
+    var onSaveSkill: ((String, String) -> String)? = null
+
+    /**
+     * Corrigir habilidade existente (item 5): mesmo contrato do
+     * [onSaveSkill], substituindo a atual. Se não for
+     * registrado, a correção usa o [onSaveSkill].
+     */
+    @Volatile
+    var onCorrectSkill: ((String, String) -> String)? = null
+
+    /**
+     * Buscar em conversas antigas (item 16): (consulta) ->
+     * trechos com data, para ela responder citando quando foi.
+     * Sem callback ou texto vazio, erro honesto.
+     */
+    @Volatile
+    var onSearchConversations: ((String) -> String)? = null
+
+    /**
+     * Organizar tópicos (item 17): a tela principal roda o
+     * organizador e devolve a mensagem do que fez/começou.
+     * Sem callback ou texto vazio, erro honesto.
+     */
+    @Volatile
+    var onOrganizeTopics: (() -> String)? = null
+
+    /** Proposta de habilidade aguardando o "Sim" dele. */
+    @Volatile
+    private var pendingSkillProposal: JSONObject? = null
+
+    /** Consulta de pesquisa profunda aguardando o "Sim" dele. */
+    @Volatile
+    private var pendingResearchQuery: String? = null
+
+    /** Ele recusou a proposta de habilidade: nada é salvo. */
+    fun cancelSkillProposal() {
+        pendingSkillProposal = null
+        val key = pendingSensitiveKey
+        if (key != null && (key.startsWith("propor_habilidade") ||
+                key.startsWith("propor_correcao_habilidade"))
+        ) {
+            pendingSensitiveKey = null
+            pendingSensitiveAt = 0L
+            userConfirmed.set(false)
+        }
+    }
+
+    /** Ele recusou o plano de pesquisa: nada é pesquisado. */
+    fun cancelResearchProposal() {
+        pendingResearchQuery = null
+        if (pendingSensitiveKey?.startsWith("pesquisa_profunda") == true) {
             pendingSensitiveKey = null
             pendingSensitiveAt = 0L
             userConfirmed.set(false)
@@ -429,6 +526,8 @@ object PhoneControl {
         pendingSensitiveKey = null
         pendingSensitiveAt = 0L
         userConfirmed.set(false)
+        pendingSkillProposal = null
+        pendingResearchQuery = null
         lastActionAt = 0L
         setControlling(false, "")
     }
@@ -444,6 +543,8 @@ object PhoneControl {
         pendingSensitiveKey = null
         pendingSensitiveAt = 0L
         userConfirmed.set(false)
+        pendingSkillProposal = null
+        pendingResearchQuery = null
         setControlling(false, "")
     }
 
@@ -857,10 +958,15 @@ object PhoneControl {
         val filtered = JSONArray()
         for (i in 0 until all.length()) {
             val decl = all.optJSONObject(i) ?: continue
-            if (CommandToggles.toolAllowed(
-                    context, decl.optString("name")
-                )
+            val toolName = decl.optString("name")
+            // Permissão por ferramenta (Lista 4, item 11):
+            // bloqueada nem é oferecida ao modelo.
+            if (Lista4.toolPermission(context, toolName)
+                    .trim().lowercase() == "bloqueado"
             ) {
+                continue
+            }
+            if (CommandToggles.toolAllowed(context, toolName)) {
                 filtered.put(decl)
             }
         }
@@ -1781,6 +1887,252 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "tarefa_segundo_plano",
+                    "Registra uma tarefa longa/demorada para " +
+                        "fazer em segundo plano, sem travar a " +
+                        "conversa, e avisar quando terminar. " +
+                        "Use quando ele pedir algo demorado ou " +
+                        "quiser continuar conversando enquanto " +
+                        "você faz. Não afirme que terminou " +
+                        "antes do aviso do aplicativo.",
+                    JSONObject()
+                        .put("titulo", strProp("Título curto da tarefa"))
+                        .put(
+                            "detalhe",
+                            strProp(
+                                "O que fazer, completo, para " +
+                                    "executar sem a conversa"
+                            )
+                        ),
+                    listOf("titulo", "detalhe")
+                )
+            )
+            .put(
+                tool(
+                    "registrar_iniciativa",
+                    "Registra uma iniciativa sua: algo " +
+                        "combinado, com horário ou pendência " +
+                        "clara que ele já autorizou, para você " +
+                        "começar sem esperar ele pedir de novo " +
+                        "e avisar quando terminar. Não use " +
+                        "para ação sensível sem o sim dele.",
+                    JSONObject()
+                        .put("titulo", strProp("Título curto"))
+                        .put(
+                            "detalhe",
+                            strProp(
+                                "O que fazer e por que é " +
+                                    "iniciativa/combinado"
+                            )
+                        ),
+                    listOf("titulo", "detalhe")
+                )
+            )
+            .put(
+                tool(
+                    "resumo_do_dia",
+                    "Monta o resumo do dia: o que foi " +
+                        "combinado, o que está pendente e o " +
+                        "que já avançou. Use quando ele pedir " +
+                        "o resumo do dia ou como estão as " +
+                        "coisas combinadas.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
+                    "propor_habilidade",
+                    "Propõe guardar uma habilidade: a " +
+                        "sequência/jeito que deu certo ou que " +
+                        "ele ensinou, para reusar depois. " +
+                        "Conte a proposta para ele conferir e " +
+                        "só repita com confirmado=true depois " +
+                        "do sim dele. Nunca coloque senha, " +
+                        "código, PIN ou chave no conteúdo.",
+                    JSONObject()
+                        .put("nome", strProp("Nome curto da habilidade"))
+                        .put(
+                            "conteudo",
+                            strProp(
+                                "Passos/jeito de fazer, " +
+                                    "completo e reutilizável"
+                            )
+                        )
+                        .put(
+                            "confirmado",
+                            boolProp(
+                                "true somente depois do sim " +
+                                    "dele para salvar"
+                            )
+                        ),
+                    listOf("nome", "conteudo")
+                )
+            )
+            .put(
+                tool(
+                    "propor_correcao_habilidade",
+                    "Propõe corrigir uma habilidade que já " +
+                        "existe, substituindo o conteúdo dela. " +
+                        "Mesmo fluxo de propor_habilidade: " +
+                        "conte a proposta e só repita com " +
+                        "confirmado=true depois do sim dele. " +
+                        "Nunca senha, código, PIN ou chave.",
+                    JSONObject()
+                        .put("nome", strProp("Nome da habilidade"))
+                        .put(
+                            "conteudo",
+                            strProp("Conteúdo corrigido completo")
+                        )
+                        .put(
+                            "confirmado",
+                            boolProp(
+                                "true somente depois do sim " +
+                                    "dele para substituir"
+                            )
+                        ),
+                    listOf("nome", "conteudo")
+                )
+            )
+            .put(
+                tool(
+                    "plano_tarefa",
+                    "Monta o plano numerado de uma tarefa " +
+                        "longa com vários passos, para ele " +
+                        "aprovar ou tirar passo na tela antes " +
+                        "de você executar. Não executa nada " +
+                        "sozinho: depois de montar, mostre os " +
+                        "passos e espere a aprovação dele.",
+                    JSONObject().put(
+                        "passos",
+                        strProp(
+                            "Passos separados por ; " +
+                                "ex.: pesquisar; comparar; " +
+                                "montar o texto"
+                        )
+                    ),
+                    listOf("passos")
+                )
+            )
+            .put(
+                tool(
+                    "pesquisa_profunda",
+                    "Pesquisa profunda na internet com " +
+                        "plano e fontes: primeiro devolve um " +
+                        "plano curto e pede o sim dele; depois " +
+                        "do sim (confirmado=true), pesquisa " +
+                        "várias consultas derivadas e devolve " +
+                        "fontes numeradas [1] título e " +
+                        "endereço, para você responder " +
+                        "citando as fontes. Use quando ele " +
+                        "pedir pesquisa profunda, comparar " +
+                        "fontes ou conferir de verdade.",
+                    JSONObject()
+                        .put("consulta", strProp("O que pesquisar"))
+                        .put(
+                            "confirmado",
+                            boolProp(
+                                "true somente depois do sim " +
+                                    "dele para o plano"
+                            )
+                        ),
+                    listOf("consulta")
+                )
+            )
+            .put(
+                tool(
+                    "buscar_conversas",
+                    "Procura em conversas antigas dele e " +
+                        "devolve trechos com data. Use quando " +
+                        "ele perguntar o que vocês falaram/" +
+                        "combinaram antes. Responda pelos " +
+                        "trechos, citando a data, sem inventar.",
+                    JSONObject().put(
+                        "consulta",
+                        strProp("Assunto/palavras para procurar")
+                    ),
+                    listOf("consulta")
+                )
+            )
+            .put(
+                tool(
+                    "arquivo_editavel",
+                    "Guarda um texto em arquivo editável " +
+                        "com versões: sem id cria um novo; " +
+                        "com o id de um existente, salva " +
+                        "versão nova sem apagar a anterior. " +
+                        "Use para texto longo que ele vai " +
+                        "querer editar depois. Nunca senha, " +
+                        "código, PIN ou chave.",
+                    JSONObject()
+                        .put("titulo", strProp("Título do arquivo"))
+                        .put("conteudo", strProp("Texto completo"))
+                        .put(
+                            "id",
+                            strProp(
+                                "Id do arquivo existente, " +
+                                    "só para nova versão"
+                            )
+                        ),
+                    listOf("titulo", "conteudo")
+                )
+            )
+            .put(
+                tool(
+                    "projeto",
+                    "Projetos por assunto, cada um com " +
+                        "instruções e memória próprias. " +
+                        "acao: listar (mostra os projetos), " +
+                        "ativar (usa o projeto do nome) ou " +
+                        "criar (nome, instrucoes e memoria; " +
+                        "já fica ativo). Nunca senha, código, " +
+                        "PIN ou chave nas instruções/memória.",
+                    JSONObject()
+                        .put(
+                            "acao",
+                            strProp("listar, ativar ou criar")
+                        )
+                        .put("nome", strProp("Nome do projeto"))
+                        .put(
+                            "instrucoes",
+                            strProp("Instruções do projeto")
+                        )
+                        .put(
+                            "memoria",
+                            strProp("Memória do projeto")
+                        ),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
+                    "foco_pesquisa",
+                    "Ajusta o foco das pesquisas dele: " +
+                        "videos, precos, noticias, simples ou " +
+                        "nenhum. Use quando ele pedir para " +
+                        "pesquisar focando em vídeo, preço ou " +
+                        "notícia, ou para tirar o foco.",
+                    JSONObject().put(
+                        "foco",
+                        strProp(
+                            "videos, precos, noticias, " +
+                                "simples ou nenhum"
+                        )
+                    ),
+                    listOf("foco")
+                )
+            )
+            .put(
+                tool(
+                    "organizar_topicos",
+                    "Organiza as conversas dele por assunto " +
+                        "(tópicos), em segundo plano. Use " +
+                        "quando ele pedir para organizar as " +
+                        "conversas/assuntos.",
+                    JSONObject()
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -1954,6 +2306,36 @@ object PhoneControl {
     }
 
     /**
+     * Iniciativa e segundo plano (Lista 4, itens 1-17): quando
+     * usar cada ferramenta nova, sem inflar a instrução.
+     */
+    fun lista4Instruction(): String =
+        "\nINICIATIVA E SEGUNDO PLANO (Lista 4): combinado, " +
+            "horário ou pendência clara que ele já autorizou: " +
+            "não espere ele pedir de novo — registrar_iniciativa " +
+            "e avise curto. Tarefa longa/demorada, ou ele quer " +
+            "seguir conversando: tarefa_segundo_plano, continue " +
+            "a conversa e só diga que terminou quando o " +
+            "aplicativo avisar. Antes de tarefa longa com " +
+            "vários passos: plano_tarefa e espere a aprovação " +
+            "dele (ele pode tirar passo). Sequência que deu " +
+            "certo ou jeito que ele ensinou: propor_habilidade " +
+            "(corrigir habilidade existente: " +
+            "propor_correcao_habilidade); só salva com o sim " +
+            "dele. Pergunta sobre conversa antiga/combinado: " +
+            "buscar_conversas, respondendo pelos trechos com a " +
+            "data, sem inventar. Pesquisa profunda ou comparar " +
+            "fontes: pesquisa_profunda, citando as fontes [1], " +
+            "[2]. Texto para guardar e editar depois: " +
+            "arquivo_editavel. Assunto com instruções/memória " +
+            "próprias: projeto. Foco em vídeos/preços/notícias " +
+            "que ele pedir: foco_pesquisa. Organizar conversas " +
+            "por assunto: organizar_topicos. Resumo do dia: " +
+            "resumo_do_dia. Ferramenta bloqueada nas " +
+            "permissões dele: não tente; em \"perguntar\", o " +
+            "aplicativo pede o sim antes de executar."
+
+    /**
      * Interpretar e associar comandos (v3.2 — lista dele após
      * testar a v3.1): juntar o que ele fala, o que está na tela
      * e a ação certa, sem agir no item errado e sem afirmar o
@@ -2104,6 +2486,7 @@ object PhoneControl {
             vaultInstruction(context) +
             Notebook.instruction(context) +
             TvControl.instruction(context) +
+            lista4Instruction() +
             disabledInstruction(context)
 
 
@@ -2189,6 +2572,7 @@ object PhoneControl {
             interpretationInstruction() +
             finishAndSharedInstruction() +
             "\n" + AgentTeam.instruction(context) +
+            lista4Instruction() +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -2216,7 +2600,13 @@ object PhoneControl {
             "tv_ligar_desligar|tv_abrir_aplicativo|" +
             "tv_entrada|tv_texto|tv_sequencia|anotar_aprendizado|" +
             "encerrar_chamada|chamar_agente|criar_agente|" +
-            "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
+            "tarefa_segundo_plano|registrar_iniciativa|" +
+            "resumo_do_dia|propor_habilidade|" +
+            "propor_correcao_habilidade|plano_tarefa|" +
+            "pesquisa_profunda|buscar_conversas|" +
+            "arquivo_editavel|projeto|foco_pesquisa|" +
+            "organizar_topicos|pedir_permissao\"," +
+            "\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
             "nome; abrir_gaveta {} só se ele pedir a gaveta/menu de " +
@@ -2343,6 +2733,35 @@ object PhoneControl {
             "\"falar\" conte a proposta inteira para " +
             "ele conferir e só repita com " +
             "confirmado=true depois do sim dele. " +
+            "tarefa_segundo_plano {titulo, detalhe} " +
+            "registra tarefa longa para fazer em segundo " +
+            "plano e avisar (continue conversando; não " +
+            "afirme que terminou antes do aviso); " +
+            "registrar_iniciativa {titulo, detalhe} igual, " +
+            "para iniciativa/combinado que ela começa sem " +
+            "esperar ele pedir; resumo_do_dia {}; " +
+            "propor_habilidade {nome, conteudo, confirmado} " +
+            "propõe habilidade da sequência que deu certo " +
+            "(conte a proposta em falar e só repita com " +
+            "confirmado=true depois do sim dele); " +
+            "propor_correcao_habilidade {nome, conteudo, " +
+            "confirmado} idem, corrigindo habilidade " +
+            "existente; plano_tarefa {passos separados " +
+            "por ;} monta plano numerado para ele aprovar/" +
+            "tirar passo, sem executar nada; " +
+            "pesquisa_profunda {consulta, confirmado} " +
+            "primeiro devolve o plano e pede o sim, depois " +
+            "pesquisa várias consultas e devolve fontes " +
+            "numeradas [1] título e endereço para citar; " +
+            "buscar_conversas {consulta} procura em " +
+            "conversas antigas e devolve trechos com data; " +
+            "arquivo_editavel {titulo, conteudo, id} guarda " +
+            "texto editável com versões (mesmo id = versão " +
+            "nova); projeto {acao: listar|ativar|criar, " +
+            "nome, instrucoes, memoria}; foco_pesquisa " +
+            "{foco: videos|precos|noticias|simples|nenhum}; " +
+            "organizar_topicos {} organiza as conversas por " +
+            "assunto em segundo plano. " +
             "encerrar_chamada (só se ele pedir), voltar (uma " +
             "etapa dentro do app, sem sair dele). PRIORIDADE: " +
             "pedido de ação atual vence tudo e é executado; " +
@@ -2368,6 +2787,7 @@ object PhoneControl {
             "\n" + AgentTeam.instruction(
                 context ?: appContext
             ) +
+            lista4Instruction() +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -2474,6 +2894,8 @@ object PhoneControl {
                     "Feito no seu celular; a tela não mudou " +
                         "de forma visível depois da ação."
                 }
+            name in lista4ToolNames ->
+                "Feito dentro do próprio aplicativo Chat."
             else -> "Feito no seu celular."
         }
     }
@@ -2812,6 +3234,52 @@ object PhoneControl {
                 extra = JSONObject().put("comando_desligado", true)
             )
         }
+        // Permissão por ferramenta (Lista 4, item 11): depois
+        // da chavinha e antes de tudo — bloqueado não executa;
+        // "perguntar" pede o sim dele (a confirmação sensível
+        // da própria ação continua valendo depois, dentro do
+        // executeInner/sensitiveGate).
+        toolPermissionGate(context, name, args)?.let { gate ->
+            val needsConfirm =
+                gate.optBoolean("precisa_confirmacao", false)
+            val gateMsg = gate.optString("mensagem")
+            setUnderstanding(
+                if (needsConfirm) {
+                    "Esperando sua confirmação: " +
+                        describeAction(name, args)
+                            .trimEnd('.', '…')
+                } else {
+                    "Não consegui: " +
+                        describeAction(name, args)
+                            .trimEnd('.', '…')
+                }
+            )
+            if (!needsConfirm && gateMsg.isNotBlank() &&
+                gateMsg !in pendingFailures
+            ) {
+                pendingFailures.add(gateMsg)
+            }
+            if (needsConfirm) {
+                try {
+                    onConfirmationNeeded?.invoke(
+                        describeAction(name, args)
+                    )
+                } catch (_: Exception) {
+                }
+            }
+            ActionSteps.finish(
+                context, stepId,
+                if (needsConfirm) {
+                    ActionSteps.Status.CONFIRMACAO
+                } else {
+                    ActionSteps.Status.NAO_CONSEGUI
+                },
+                origin = "Permissão por ferramenta " +
+                    "configurada por ele (Lista 4).",
+                detail = gateMsg
+            )
+            return gate
+        }
         // Comando negado não executa (v3.3): o aplicativo
         // recusa a ação que ele acabou de negar falando.
         val negatedVerb = negatedToolBlock(name, args)
@@ -2859,6 +3327,7 @@ object PhoneControl {
         if (name != "ver_tela" && name != "esperar" &&
             name != "listar_pasta" && name != "ler_nota" &&
             name != "mover_cursor" &&
+            name !in lista4ToolNames &&
             !name.startsWith("notebook_") &&
             !outcome.has("verificado") &&
             !outcome.optBoolean("ensinando", false)
@@ -3017,7 +3486,17 @@ object PhoneControl {
                 "atualizar_aplicativo",
                 "notebook_status", "notebook_listar", "tv_status",
                 "notebook_ler", "notebook_tela", "anotar_aprendizado",
-                "encerrar_chamada", "chamar_agente", "criar_agente"
+                "encerrar_chamada", "chamar_agente", "criar_agente",
+                // Lista 4: leitura, plano e proposta não
+                // fazem o passo por ele na tela. Tarefa em
+                // segundo plano/iniciativa ficam fora: no
+                // modo ensinar ela mostra e espera ele.
+                "resumo_do_dia", "buscar_conversas",
+                "plano_tarefa", "pesquisa_profunda",
+                "propor_habilidade",
+                "propor_correcao_habilidade",
+                "arquivo_editavel", "projeto",
+                "foco_pesquisa", "organizar_topicos"
             )
         ) {
             setUnderstanding("Ensinando: esperando você fazer o passo")
@@ -3155,6 +3634,32 @@ object PhoneControl {
                     )
                 }
                 "criar_agente" -> createAgent(context, args)
+                "tarefa_segundo_plano" -> backgroundTaskTool(
+                    context, args, iniciativa = false
+                )
+                "registrar_iniciativa" -> backgroundTaskTool(
+                    context, args, iniciativa = true
+                )
+                "resumo_do_dia" -> dailySummaryTool()
+                "propor_habilidade" -> skillProposalTool(
+                    context, args, correcao = false
+                )
+                "propor_correcao_habilidade" -> skillProposalTool(
+                    context, args, correcao = true
+                )
+                "plano_tarefa" -> planTool(context, args)
+                "pesquisa_profunda" -> deepResearchTool(
+                    context, args
+                )
+                "buscar_conversas" -> searchConversationsTool(args)
+                "arquivo_editavel" -> editableDocTool(
+                    context, args
+                )
+                "projeto" -> projectTool(context, args)
+                "foco_pesquisa" -> researchFocusTool(
+                    context, args
+                )
+                "organizar_topicos" -> organizeTopicsTool()
                 "atualizar_aplicativo" -> updateApp(
                     context, stepId
                 )
@@ -3416,6 +3921,37 @@ object PhoneControl {
                     "Mexendo no aplicativo Chat..."
                 }
             }
+            "tarefa_segundo_plano" ->
+                "Registrando tarefa em segundo plano: " +
+                    args.optString("titulo").take(60) + "..."
+            "registrar_iniciativa" ->
+                "Registrando iniciativa: " +
+                    args.optString("titulo").take(60) + "..."
+            "resumo_do_dia" -> "Montando o resumo do dia..."
+            "propor_habilidade" -> "Propondo a habilidade " +
+                args.optString("nome") + "..."
+            "propor_correcao_habilidade" ->
+                "Propondo correção da habilidade " +
+                    args.optString("nome") + "..."
+            "plano_tarefa" -> "Montando o plano da tarefa..."
+            "pesquisa_profunda" -> "Pesquisando fundo: " +
+                args.optString("consulta").take(60) + "..."
+            "buscar_conversas" ->
+                "Procurando nas conversas antigas: " +
+                    args.optString("consulta").take(60) + "..."
+            "arquivo_editavel" -> "Salvando o arquivo \"" +
+                args.optString("titulo").take(60) + "\"..."
+            "projeto" -> when (
+                normalize(args.optString("acao")).trim()
+            ) {
+                "criar", "novo" -> "Criando o projeto " +
+                    args.optString("nome") + "..."
+                "ativar", "usar", "abrir" -> "Ativando o projeto " +
+                    args.optString("nome") + "..."
+                else -> "Listando os projetos..."
+            }
+            "foco_pesquisa" -> "Ajustando o foco da pesquisa..."
+            "organizar_topicos" -> "Organizando os tópicos..."
             else -> "Controlando o celular..."
         }
 
@@ -3809,6 +4345,942 @@ object PhoneControl {
                         "depois do Sim dele."
                 )
                 .put("detalhe", proposta)
+        )
+    }
+
+    /**
+     * Permissão por ferramenta (Lista 4, item 11): ele escolhe
+     * por ferramenta "livre", "perguntar" ou "bloqueado".
+     * Bloqueado devolve erro honesto; "perguntar" arma a
+     * pendência "permissao:<ferramenta>" e devolve
+     * precisa_confirmacao — a repetição com confirmado=true
+     * depois do sim dele observado libera. A confirmação
+     * sensível da própria ação não é pulada: ela continua no
+     * sensitiveGate/proposta dentro da ferramenta.
+     */
+    private fun toolPermissionGate(
+        context: Context,
+        name: String,
+        args: JSONObject
+    ): JSONObject? {
+        val permission = Lista4.toolPermission(context, name)
+            .trim().lowercase()
+        if (permission == "bloqueado") {
+            return result(
+                false,
+                "O comando \"$name\" está BLOQUEADO nas " +
+                    "permissões por ferramenta que ele " +
+                    "configurou. NÃO execute nem tente outro " +
+                    "caminho para fazer a mesma coisa. Diga " +
+                    "curto que está bloqueado e que ele pode " +
+                    "mudar em Configurações, nas permissões " +
+                    "das ferramentas.",
+                extra = JSONObject()
+                    .put("comando_bloqueado", true)
+                    .put("verificado", true)
+            )
+        }
+        if (permission != "perguntar") return null
+        expirePendingSensitive()
+        val key = "permissao:$name"
+        val confirmedArg = args.optBoolean("confirmado", false)
+        if (confirmedArg && userConfirmed.get()) {
+            if (pendingSensitiveKey == key) {
+                // Sim dele para esta ferramenta: consome a
+                // pendência de permissão. Se a ação também for
+                // sensível/proposta, o gate dela pede o sim
+                // dele de novo em seguida, como sempre.
+                pendingSensitiveKey = null
+                pendingSensitiveAt = 0L
+                userConfirmed.set(false)
+                return null
+            }
+            if (pendingSensitiveKey != null) {
+                // Já há pendência da própria ação (sensível ou
+                // proposta) com o sim dele: não consome aqui,
+                // quem consome é o gate da ação. Sem isto, os
+                // dois gates se alternariam para sempre.
+                return null
+            }
+        }
+        pendingSensitiveKey = key
+        pendingSensitiveAt = System.currentTimeMillis()
+        userConfirmed.set(false)
+        return result(
+            false,
+            "PERMISSÃO POR FERRAMENTA: ele configurou " +
+                "\"$name\" para perguntar antes. NÃO execute " +
+                "ainda. Pergunte falando se pode fazer (" +
+                describeAction(name, args).trimEnd('.', '…') +
+                ") e só repita a mesma ação com " +
+                "confirmado=true depois que ele disser " +
+                "sim/pode.",
+            extra = JSONObject()
+                .put("precisa_confirmacao", true)
+                .put("verificado", true)
+        )
+    }
+
+    /** Recusa padrão: nada com cara de segredo é guardado. */
+    private fun secretRefusal(what: String): JSONObject = result(
+        false,
+        "Não guardei $what: o texto parece conter senha, " +
+            "código, PIN ou chave. Não insista nem repita o " +
+            "conteúdo; peça para ele tirar o segredo.",
+        extra = JSONObject().put("verificado", true)
+    )
+
+    /**
+     * Tarefa em segundo plano (item 2) e iniciativa (item 1):
+     * registra a tarefa pendente na fila e chama quem executa
+     * de verdade (callback da tela principal). Iniciativa vai
+     * marcada no detalhe, nunca com prefixo no título.
+     */
+    private fun backgroundTaskTool(
+        context: Context,
+        args: JSONObject,
+        iniciativa: Boolean
+    ): JSONObject {
+        val titulo = args.optString("titulo").trim()
+        val detalhe = args.optString("detalhe").trim()
+            .ifBlank { titulo }
+        if (titulo.isBlank()) {
+            return result(
+                false,
+                "Faltou o título da tarefa. Monte título e " +
+                    "detalhe completos e chame de novo.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (LearningDiary.looksLikeSecret("$titulo $detalhe")) {
+            return secretRefusal("a tarefa")
+        }
+        val detailStored =
+            if (iniciativa) "[iniciativa] $detalhe" else detalhe
+        val registered = Lista4.addBgTask(
+            context, titulo, detailStored
+        ) ?: return secretRefusal("a tarefa")
+        var started = false
+        val callback = onBackgroundTask
+        if (callback != null) {
+            try {
+                callback.invoke(titulo, detailStored)
+                started = true
+            } catch (_: Exception) {
+            }
+        }
+        val kind =
+            if (iniciativa) "Iniciativa" else "Tarefa"
+        return result(
+            true,
+            if (started) {
+                "$kind registrada e rodando em segundo " +
+                    "plano: \"$titulo\". Diga curto que vai " +
+                    "fazer e avisar quando terminar, e " +
+                    "continue a conversa normalmente. NÃO " +
+                    "afirme que terminou antes do aviso do " +
+                    "aplicativo."
+            } else {
+                "$kind registrada como pendente: " +
+                    "\"$titulo\". A execução em segundo " +
+                    "plano ainda não está ligada nesta tela, " +
+                    "então ela ficou na fila para ser feita " +
+                    "e ele ser avisado. Diga isso com " +
+                    "honestidade, sem afirmar que já está " +
+                    "rodando nem que terminou."
+            },
+            extra = JSONObject()
+                .put("verificado", true)
+                .put(
+                    "origem",
+                    "$kind registrada na fila de segundo " +
+                        "plano do aplicativo Chat."
+                )
+                .put("tarefa_id", registered.id)
+                .put("detalhe", "$titulo\n$detalhe")
+        )
+    }
+
+    /** Resumo do dia (item 3), montado pela tela principal. */
+    private fun dailySummaryTool(): JSONObject {
+        val callback = onDailySummary ?: return result(
+            false,
+            "O resumo do dia ainda não está ligado nesta " +
+                "tela do aplicativo. Diga isso com " +
+                "honestidade e ofereça resumir o que está " +
+                "nesta conversa.",
+            extra = JSONObject().put("verificado", true)
+        )
+        val text = try {
+            callback.invoke().trim()
+        } catch (e: Exception) {
+            return result(
+                false,
+                "Não consegui montar o resumo do dia: " +
+                    (e.message ?: "erro") +
+                    ". Conte com honestidade e não invente.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (text.isBlank()) {
+            return result(
+                false,
+                "O resumo do dia voltou vazio: não há nada " +
+                    "registrado para resumir. Diga isso sem " +
+                    "inventar combinado nem pendência.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        return result(
+            true,
+            "Resumo do dia (conte curto, nesta ordem):\n" +
+                text.take(4000),
+            extra = JSONObject()
+                .put("verificado", true)
+                .put(
+                    "origem",
+                    "Resumo montado pelo aplicativo Chat " +
+                        "a partir do que ficou registrado."
+                )
+                .put("detalhe", text.take(3000))
+        )
+    }
+
+    /**
+     * Propor habilidade / correção (item 5): mesmo padrão do
+     * criar_agente — proposta mostrada, só salva depois do
+     * "Sim" dele observado, exatamente o que foi proposto.
+     * Quem salva é o callback da tela principal (duplicado é
+     * decisão dele, devolvendo mensagem "Erro: ...").
+     */
+    private fun skillProposalTool(
+        context: Context,
+        args: JSONObject,
+        correcao: Boolean
+    ): JSONObject {
+        val nome = args.optString("nome").trim()
+        val conteudo = args.optString("conteudo").trim()
+        val confirmado = args.optBoolean("confirmado", false)
+        if (nome.isBlank() || conteudo.isBlank()) {
+            return result(
+                false,
+                "Faltou nome ou conteúdo da habilidade. " +
+                    "Monte a proposta completa e chame de novo.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (LearningDiary.looksLikeSecret("$nome $conteudo")) {
+            return secretRefusal("a habilidade")
+        }
+        val proposta = (if (correcao) {
+            "Correção da habilidade: $nome"
+        } else {
+            "Habilidade nova: $nome"
+        }) + "\nConteúdo: $conteudo"
+        val key = (if (correcao) {
+            "propor_correcao_habilidade:"
+        } else {
+            "propor_habilidade:"
+        }) + nome.lowercase()
+        if (!confirmado) {
+            pendingSkillProposal = JSONObject()
+                .put("nome", nome)
+                .put("conteudo", conteudo)
+                .put("correcao", correcao)
+            pendingSensitiveKey = key
+            pendingSensitiveAt = System.currentTimeMillis()
+            userConfirmed.set(false)
+            return result(
+                false,
+                "PROPOSTA DE HABILIDADE (ainda não salva):\n" +
+                    proposta +
+                    "\nConte a proposta para ele conferir e " +
+                    "pergunte se pode salvar. Só repita com " +
+                    "confirmado=true depois que ele disser " +
+                    "sim/pode.",
+                extra = JSONObject()
+                    .put("precisa_confirmacao", true)
+                    .put("proposta", proposta)
+                    .put("verificado", true)
+                    .put(
+                        "falar",
+                        (if (correcao) {
+                            "Montei a correção da habilidade "
+                        } else {
+                            "Montei a habilidade "
+                        }) + "$nome: " + conteudo.take(800) +
+                            " Posso salvar?"
+                    )
+                    .put(
+                        "origem",
+                        "Proposta de habilidade aguardando " +
+                            "o Sim dele; nada foi salvo ainda."
+                    )
+                    .put("detalhe", proposta)
+            )
+        }
+        val pendente = pendingSkillProposal
+        expirePendingSensitive()
+        if (pendente == null ||
+            !pendente.optString("nome").equals(nome, true) ||
+            pendente.optBoolean("correcao", false) != correcao ||
+            pendingSensitiveKey != key ||
+            !userConfirmed.get()
+        ) {
+            // Sem proposta conferida + Sim observado, não
+            // salva: volta para a proposta, como o agente.
+            return skillProposalTool(
+                context,
+                JSONObject(args.toString())
+                    .put("confirmado", false),
+                correcao
+            )
+        }
+        pendingSkillProposal = null
+        pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
+        userConfirmed.set(false)
+        val callback = if (correcao) {
+            onCorrectSkill ?: onSaveSkill
+        } else {
+            onSaveSkill
+        } ?: return result(
+            false,
+            "Ainda não consigo salvar habilidade: o " +
+                "aplicativo não ligou esse salvamento nesta " +
+                "tela. Nada foi salvo; diga isso com " +
+                "honestidade.",
+            extra = JSONObject()
+                .put("verificado", true)
+                .put("detalhe", proposta)
+        )
+        val message = try {
+            callback.invoke(
+                pendente.optString("nome"),
+                pendente.optString("conteudo")
+            ).trim()
+        } catch (e: Exception) {
+            "Erro: " + (e.message ?: "falha ao salvar")
+        }
+        val ok = message.isNotBlank() &&
+            !message.startsWith("Erro", ignoreCase = true)
+        return result(
+            ok,
+            if (ok) {
+                "$message Confirme curto para ele."
+            } else {
+                message.ifBlank {
+                    "Não consegui salvar a habilidade."
+                } + " Nada foi dado como salvo; conte com " +
+                    "honestidade e não insista igual."
+            },
+            extra = JSONObject()
+                .put("verificado", ok)
+                .put(
+                    "origem",
+                    if (ok) {
+                        "Habilidade salva no aplicativo, " +
+                            "depois do Sim dele."
+                    } else {
+                        "Habilidade não salva."
+                    }
+                )
+                .put("detalhe", proposta)
+        )
+    }
+
+    /**
+     * Plano da tarefa (item 9): salva os passos numerados
+     * para ele aprovar/tirar na tela. Não executa nada.
+     */
+    private fun planTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        val array = args.optJSONArray("passos")
+        val rawSteps = if (array != null) {
+            (0 until array.length()).map {
+                array.optString(it)
+            }
+        } else {
+            args.optString("passos").split(Regex("[;\\n]"))
+        }
+        val steps = rawSteps
+            .map {
+                it.replace(Regex("^\\s*\\d+[.)-]\\s*"), "")
+                    .trim().take(200)
+            }
+            .filter { it.isNotBlank() }
+            .take(12)
+        if (steps.isEmpty()) {
+            return result(
+                false,
+                "Faltaram os passos do plano. Monte os " +
+                    "passos separados por ; e chame de novo.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (LearningDiary.looksLikeSecret(
+                steps.joinToString(" ")
+            )
+        ) {
+            return secretRefusal("o plano")
+        }
+        Lista4.savePlan(context, steps)
+        val numbered = steps.mapIndexed { index, step ->
+            "${index + 1}. $step"
+        }.joinToString("\n")
+        return result(
+            true,
+            "Plano montado (nada executado ainda):\n" +
+                numbered +
+                "\nMostre os passos para ele aprovar ou " +
+                "tirar passo na tela/falando, e só comece " +
+                "depois da aprovação dele.",
+            extra = JSONObject()
+                .put("verificado", true)
+                .put(
+                    "origem",
+                    "Plano salvo no aplicativo Chat, " +
+                        "aguardando a aprovação dele."
+                )
+                .put("detalhe", numbered)
+        )
+    }
+
+    /**
+     * Pesquisa profunda (item 7): primeiro plano curto +
+     * precisa_confirmacao; com o sim dele, várias consultas
+     * derivadas no WebSearch e fontes numeradas para citar.
+     * A chavinha confirmar_pesquisa continua respeitada: sem
+     * sim observado, nada é pesquisado.
+     */
+    private fun deepResearchTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        val consulta = args.optString("consulta").trim()
+        val confirmado = args.optBoolean("confirmado", false)
+        if (consulta.isBlank()) {
+            return result(
+                false,
+                "Faltou o que pesquisar. Pergunte a " +
+                    "consulta e chame de novo.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (LearningDiary.looksLikeSecret(consulta)) {
+            return secretRefusal("a pesquisa")
+        }
+        val key = "pesquisa_profunda:" +
+            consulta.lowercase().take(80)
+        expirePendingSensitive()
+        val approved = confirmado &&
+            pendingResearchQuery.equals(consulta, true) &&
+            pendingSensitiveKey == key &&
+            userConfirmed.get()
+        if (!approved) {
+            pendingResearchQuery = consulta
+            pendingSensitiveKey = key
+            pendingSensitiveAt = System.currentTimeMillis()
+            userConfirmed.set(false)
+            val plano = "1. Pesquisar \"$consulta\" e " +
+                "variações (fontes e comparação).\n" +
+                "2. Juntar as fontes sem repetir.\n" +
+                "3. Responder citando as fontes [1], [2]..."
+            val confirmToggle = CommandToggles.isOn(
+                context, "confirmar_pesquisa"
+            )
+            return result(
+                false,
+                "PLANO DE PESQUISA PROFUNDA (nada " +
+                    "pesquisado ainda):\n" + plano +
+                    (if (confirmToggle) {
+                        "\n(Ele ligou confirmar antes de " +
+                            "pesquisar nas chavinhas.)"
+                    } else {
+                        ""
+                    }) +
+                    "\nConte o plano curto para ele e só " +
+                    "repita pesquisa_profunda com " +
+                    "confirmado=true depois que ele disser " +
+                    "sim/pode.",
+                extra = JSONObject()
+                    .put("precisa_confirmacao", true)
+                    .put("proposta", plano)
+                    .put("verificado", true)
+                    .put(
+                        "falar",
+                        "Vou pesquisar fundo sobre " +
+                            "$consulta: pesquiso a consulta " +
+                            "e variações, junto as fontes " +
+                            "sem repetir e respondo citando " +
+                            "as fontes. Posso pesquisar?"
+                    )
+                    .put(
+                        "origem",
+                        "Plano de pesquisa aguardando o " +
+                            "Sim dele; nada foi pesquisado."
+                    )
+                    .put("detalhe", plano)
+            )
+        }
+        pendingResearchQuery = null
+        pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
+        userConfirmed.set(false)
+        val focusTerm = when (
+            Lista4.researchFocus(context).trim().lowercase()
+        ) {
+            "videos" -> "vídeo"
+            "precos" -> "preço"
+            "noticias" -> "notícias"
+            else -> null
+        }
+        val queries = mutableListOf(
+            consulta,
+            "$consulta fontes",
+            "$consulta comparação"
+        )
+        if (focusTerm != null) queries.add("$consulta $focusTerm")
+        val byUrl = LinkedHashMap<String, com.cysarnujon.chat.net.WebResult>()
+        val errors = mutableListOf<String>()
+        for (query in queries) {
+            try {
+                for (found in WebSearch.search(query, 5)) {
+                    if (found.url !in byUrl) {
+                        byUrl[found.url] = found
+                    }
+                }
+            } catch (e: Exception) {
+                errors.add(e.message ?: "erro")
+            }
+            if (byUrl.size >= 12) break
+        }
+        val sources = byUrl.values.take(12)
+        if (sources.isEmpty()) {
+            return result(
+                false,
+                "A pesquisa profunda não devolveu fonte " +
+                    "nenhuma agora" +
+                    (errors.firstOrNull()?.let { " ($it)" }
+                        ?: "") +
+                    ". Conte com honestidade, sem inventar " +
+                    "resposta, e ofereça tentar de novo.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        val formatted = sources.mapIndexed { index, source ->
+            "[${index + 1}] ${source.title} — ${source.url}" +
+                if (source.snippet.isNotBlank()) {
+                    "\n" + source.snippet.take(300)
+                } else {
+                    ""
+                }
+        }.joinToString("\n")
+        return result(
+            true,
+            "Fontes da pesquisa profunda sobre " +
+                "\"$consulta\" (responda citando [n] e não " +
+                "afirme além do que as fontes dizem):\n" +
+                formatted.take(6500),
+            extra = JSONObject()
+                .put("verificado", true)
+                .put(
+                    "origem",
+                    "Pesquisa na internet feita pelo " +
+                        "aplicativo, com fontes numeradas."
+                )
+                .put("detalhe", formatted.take(3000))
+        )
+    }
+
+    /**
+     * Buscar em conversas antigas (item 16), via callback da
+     * tela principal (trechos com data).
+     */
+    private fun searchConversationsTool(
+        args: JSONObject
+    ): JSONObject {
+        val consulta = args.optString("consulta").trim()
+        if (consulta.isBlank()) {
+            return result(
+                false,
+                "Faltou o que procurar nas conversas " +
+                    "antigas. Pergunte o assunto.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        val callback = onSearchConversations ?: return result(
+            false,
+            "A busca em conversas antigas ainda não está " +
+                "ligada nesta tela do aplicativo. Diga " +
+                "isso com honestidade, sem inventar o que " +
+                "foi falado antes.",
+            extra = JSONObject().put("verificado", true)
+        )
+        val text = try {
+            callback.invoke(consulta).trim()
+        } catch (e: Exception) {
+            return result(
+                false,
+                "A busca em conversas antigas falhou: " +
+                    (e.message ?: "erro") +
+                    ". Conte com honestidade.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (text.isBlank()) {
+            return result(
+                false,
+                "Não achei nada nas conversas antigas " +
+                    "sobre \"$consulta\". Diga isso sem " +
+                    "inventar combinado nem fala antiga.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        return result(
+            true,
+            "Trechos de conversas antigas sobre " +
+                "\"$consulta\" (responda com base neles, " +
+                "citando a data de cada trecho):\n" +
+                text.take(6000),
+            extra = JSONObject()
+                .put("verificado", true)
+                .put(
+                    "origem",
+                    "Veio das conversas antigas guardadas " +
+                        "no aplicativo Chat."
+                )
+                .put("detalhe", text.take(3000))
+        )
+    }
+
+    /** Arquivo editável com versões (item 12). */
+    private fun editableDocTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        val titulo = args.optString("titulo").trim()
+        val conteudo = args.optString("conteudo").trim()
+        val id = args.optString("id").trim()
+        if (titulo.isBlank() || conteudo.isBlank()) {
+            return result(
+                false,
+                "Faltou título ou conteúdo do arquivo. " +
+                    "Monte os dois e chame de novo.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (LearningDiary.looksLikeSecret("$titulo $conteudo")) {
+            return secretRefusal("o arquivo")
+        }
+        val saved = Lista4.saveDoc(context, titulo, conteudo, id)
+            ?: return result(
+                false,
+                "Não consegui salvar o arquivo \"$titulo\": " +
+                    "id não encontrado, limite de arquivos " +
+                    "ou texto parecendo segredo. Nada foi " +
+                    "salvo; conte com honestidade.",
+                extra = JSONObject().put("verificado", true)
+            )
+        return result(
+            true,
+            "Arquivo editável \"$titulo\" salvo (id " +
+                "${saved.id}, ${saved.versions.size} " +
+                "versão/versões). Diga curto que guardou; " +
+                "para editar depois, use o mesmo id, que " +
+                "vira versão nova sem apagar a anterior.",
+            extra = JSONObject()
+                .put("verificado", true)
+                .put("id", saved.id)
+                .put("versoes", saved.versions.size)
+                .put(
+                    "origem",
+                    "Arquivo editável guardado no " +
+                        "aplicativo Chat, com versões."
+                )
+                .put("detalhe", conteudo.take(2000))
+        )
+    }
+
+    /**
+     * Projetos por assunto (item 8): listar, ativar ou criar
+     * direto (não é ação sensível), sem segredo e sem
+     * sobrescrever projeto existente sem ele saber.
+     */
+    private fun projectTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        val acao = normalize(args.optString("acao")).trim()
+            .ifBlank { "listar" }
+        val nome = args.optString("nome").trim()
+        val instrucoes = args.optString("instrucoes").trim()
+        val memoria = args.optString("memoria").trim()
+        val projects = Lista4.projects(context)
+        return when (acao) {
+            "listar", "lista" -> {
+                if (projects.isEmpty()) {
+                    result(
+                        true,
+                        "Nenhum projeto ainda. Se ele " +
+                            "quiser, crie um com projeto " +
+                            "acao=criar, nome, instrucoes " +
+                            "e memoria.",
+                        extra = JSONObject()
+                            .put("verificado", true)
+                    )
+                } else {
+                    val activeId =
+                        Lista4.activeProjectId(context)
+                    val lines = projects.joinToString("\n") {
+                        "- " + it.name +
+                            (if (it.id == activeId) {
+                                " (ativo)"
+                            } else {
+                                ""
+                            }) +
+                            if (it.instructions.isNotBlank()) {
+                                ": " +
+                                    it.instructions.take(80)
+                            } else {
+                                ""
+                            }
+                    }
+                    result(
+                        true,
+                        "Projetos dele:\n$lines\nConte os " +
+                            "nomes e qual está ativo.",
+                        extra = JSONObject()
+                            .put("verificado", true)
+                            .put(
+                                "origem",
+                                "Projetos guardados no " +
+                                    "aplicativo Chat."
+                            )
+                            .put("detalhe", lines)
+                    )
+                }
+            }
+            "criar", "novo" -> {
+                if (nome.isBlank()) {
+                    return result(
+                        false,
+                        "Faltou o nome do projeto novo.",
+                        extra = JSONObject()
+                            .put("verificado", true)
+                    )
+                }
+                if (LearningDiary.looksLikeSecret(
+                        "$nome $instrucoes $memoria"
+                    )
+                ) {
+                    return secretRefusal("o projeto")
+                }
+                val existing = projects.firstOrNull {
+                    it.name.equals(nome, ignoreCase = true)
+                }
+                if (existing != null) {
+                    return result(
+                        false,
+                        "Já existe um projeto chamado " +
+                            "\"${existing.name}\"; não " +
+                            "sobrescrevi nada. Para usar " +
+                            "ele, projeto acao=ativar; para " +
+                            "outro, escolha outro nome.",
+                        extra = JSONObject()
+                            .put("verificado", true)
+                    )
+                }
+                val created = Lista4.saveProject(
+                    context, nome, instrucoes, memoria
+                ) ?: return result(
+                    false,
+                    "Não consegui criar o projeto " +
+                        "\"$nome\": limite de projetos ou " +
+                        "texto parecendo segredo. Nada foi " +
+                        "criado; conte com honestidade.",
+                    extra = JSONObject().put("verificado", true)
+                )
+                Lista4.setActiveProjectId(context, created.id)
+                result(
+                    true,
+                    "Projeto \"$nome\" criado e já ativo. " +
+                        "Diga curto que criou e que as " +
+                        "instruções/memória dele valem " +
+                        "neste projeto.",
+                    extra = JSONObject()
+                        .put("verificado", true)
+                        .put(
+                            "origem",
+                            "Projeto criado no aplicativo Chat."
+                        )
+                        .put(
+                            "detalhe",
+                            "$nome\n$instrucoes\n$memoria"
+                        )
+                )
+            }
+            "ativar", "usar", "abrir" -> {
+                if (nome.isBlank()) {
+                    return result(
+                        false,
+                        "Faltou o nome do projeto para ativar.",
+                        extra = JSONObject()
+                            .put("verificado", true)
+                    )
+                }
+                val found = projects.firstOrNull {
+                    it.name.equals(nome, ignoreCase = true)
+                } ?: return result(
+                    false,
+                    "Não achei projeto chamado \"$nome\"." +
+                        if (projects.isEmpty()) {
+                            " Ainda não há projeto nenhum."
+                        } else {
+                            " Os que existem: " +
+                                projects.joinToString(", ") {
+                                    it.name
+                                } + "."
+                        } +
+                        " Pergunte qual ele quer, sem " +
+                        "inventar projeto.",
+                    extra = JSONObject().put("verificado", true)
+                )
+                Lista4.setActiveProjectId(context, found.id)
+                result(
+                    true,
+                    "Projeto \"${found.name}\" ativado." +
+                        if (found.instructions.isNotBlank()) {
+                            " Instruções dele: " +
+                                found.instructions.take(600)
+                        } else {
+                            ""
+                        } +
+                        if (found.memory.isNotBlank()) {
+                            " Memória dele: " +
+                                found.memory.take(600)
+                        } else {
+                            ""
+                        } +
+                        " Diga curto que ativou e siga " +
+                        "essas instruções neste projeto.",
+                    extra = JSONObject()
+                        .put("verificado", true)
+                        .put(
+                            "origem",
+                            "Projeto ativado no aplicativo Chat."
+                        )
+                        .put(
+                            "detalhe",
+                            found.name + "\n" +
+                                found.instructions + "\n" +
+                                found.memory
+                        )
+                )
+            }
+            else -> result(
+                false,
+                "Ação de projeto desconhecida: \"$acao\". " +
+                    "Use listar, ativar ou criar.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+    }
+
+    /** Foco da pesquisa por tipo (item 15). */
+    private fun researchFocusTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        val raw = normalize(args.optString("foco")).trim()
+        val canonical = when (raw) {
+            "videos", "video" -> "videos"
+            "precos", "preco" -> "precos"
+            "noticias", "noticia" -> "noticias"
+            "simples" -> "simples"
+            "nenhum", "nenhuma", "desligar", "tirar" -> "nenhum"
+            else -> return result(
+                false,
+                "Foco de pesquisa desconhecido: " +
+                    "\"${args.optString("foco")}\". Use " +
+                    "videos, precos, noticias, simples " +
+                    "ou nenhum.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        // Na Lista4, sem foco é "" (nenhum não é valor dela).
+        Lista4.setResearchFocus(
+            context,
+            if (canonical == "nenhum") "" else canonical
+        )
+        val label = when (canonical) {
+            "videos" -> "vídeos"
+            "precos" -> "preços"
+            "noticias" -> "notícias"
+            "simples" -> "pesquisa simples"
+            else -> "nenhum foco"
+        }
+        return result(
+            true,
+            "Foco da pesquisa ajustado para $label. " +
+                "Diga curto e use esse foco nas próximas " +
+                "pesquisas dele.",
+            extra = JSONObject()
+                .put("verificado", true)
+                .put("foco", canonical)
+                .put(
+                    "origem",
+                    "Foco de pesquisa guardado no " +
+                        "aplicativo Chat."
+                )
+        )
+    }
+
+    /**
+     * Organizar tópicos (item 17): quem roda o organizador é
+     * a tela principal, via callback.
+     */
+    private fun organizeTopicsTool(): JSONObject {
+        val callback = onOrganizeTopics ?: return result(
+            false,
+            "A organização de tópicos ainda não está " +
+                "ligada nesta tela do aplicativo. Diga " +
+                "isso com honestidade.",
+            extra = JSONObject().put("verificado", true)
+        )
+        val text = try {
+            callback.invoke().trim()
+        } catch (e: Exception) {
+            return result(
+                false,
+                "A organização de tópicos falhou: " +
+                    (e.message ?: "erro") +
+                    ". Conte com honestidade.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (text.isBlank()) {
+            return result(
+                false,
+                "A organização de tópicos voltou sem " +
+                    "resposta. Não afirme que organizou.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        return result(
+            true,
+            text.take(2000) +
+                " Conte curto para ele, sem afirmar além " +
+                "do que o aplicativo confirmou.",
+            extra = JSONObject()
+                .put("verificado", true)
+                .put(
+                    "origem",
+                    "Organização de tópicos do aplicativo Chat."
+                )
+                .put("detalhe", text.take(2000))
         )
     }
 

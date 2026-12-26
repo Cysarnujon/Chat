@@ -116,6 +116,7 @@ import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.HistoryToggleOff
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MoreVert
@@ -291,6 +292,13 @@ import com.cysarnujon.chat.control.PhoneControl
 import com.cysarnujon.chat.control.PhoneControlService
 import com.cysarnujon.chat.control.ScreenMarkers
 import com.cysarnujon.chat.control.JoystickOverlay
+import com.cysarnujon.chat.control.Lista4
+import com.cysarnujon.chat.ui.DocumentosSection
+import com.cysarnujon.chat.ui.EquipeSection
+import com.cysarnujon.chat.ui.IniciativaSection
+import com.cysarnujon.chat.ui.PermissoesSection
+import com.cysarnujon.chat.ui.ProjetosSection
+import com.cysarnujon.chat.ui.TopicosSection
 import com.cysarnujon.chat.control.ScreenVision
 import com.cysarnujon.chat.control.TvControl
 import com.cysarnujon.chat.control.TrevorEmail
@@ -299,6 +307,7 @@ import com.cysarnujon.chat.voice.CallModes
 import com.cysarnujon.chat.voice.WakeWordService
 import com.cysarnujon.chat.voice.CallForegroundService
 import com.cysarnujon.chat.voice.GeminiLiveCall
+import com.cysarnujon.chat.voice.LiveCamera
 import com.cysarnujon.chat.voice.PcmPlayer
 import com.cysarnujon.chat.voice.VoiceRecognizer
 import com.cysarnujon.chat.voice.WavRecorder
@@ -766,6 +775,13 @@ fun ChatApp() {
     var pendingAgentCreate by remember {
         mutableStateOf<String?>(null)
     }
+    // Lista 4: proposta genérica por texto (habilidade,
+    // pesquisa profunda) aguardando Sim/Não: nome + args.
+    var pendingLista4Text by remember {
+        mutableStateOf<Pair<String, String>?>(null)
+    }
+    // Lista 4, item 13: câmera ao vivo na chamada.
+    var liveCameraOn by remember { mutableStateOf(false) }
     // E-mail para o Trevor aguardando o sim dele (v2.8).
     var pendingTrevorEmail by remember {
         mutableStateOf<Pair<String, String>?>(null)
@@ -893,6 +909,261 @@ fun ChatApp() {
         userAgents = AgentTeam.userAgents(context)
     }
 
+    // ---------- Lista 4 (v3.20) ----------
+    fun dailySummaryText(): String {
+        val today = java.text.SimpleDateFormat(
+            "dd/MM/yyyy", java.util.Locale("pt", "BR")
+        ).format(java.util.Date())
+        val recent = conversations
+            .sortedByDescending { it.updatedAt }.take(5)
+        val tasks = Lista4.bgTasks(context)
+        val sb = StringBuilder()
+        sb.append("Resumo do dia ").append(today).append(":")
+        val diary = LearningDiary.list(context).take(5)
+        if (diary.isNotEmpty()) {
+            sb.append("\nCombinado/aprendido: ")
+            sb.append(diary.joinToString("; ") { it.text })
+        }
+        val pending = tasks.filter {
+            it.status == "pendente" || it.status == "fazendo"
+        }
+        sb.append("\nPendente: ")
+        sb.append(
+            if (pending.isEmpty()) "nada em segundo plano."
+            else pending.joinToString("; ") { it.title }
+        )
+        val done = tasks.filter { it.status == "pronta" }
+            .take(5)
+        if (done.isNotEmpty()) {
+            sb.append("\nJá adiantei: ")
+            sb.append(done.joinToString("; ") { it.title })
+        }
+        if (recent.isNotEmpty()) {
+            sb.append("\nConversas recentes: ")
+            sb.append(recent.joinToString("; ") { it.title })
+        }
+        val plan = Lista4.plan(context)
+        if (plan.isNotEmpty()) {
+            sb.append("\nPlano: ")
+            sb.append(plan.mapIndexed { i, step ->
+                (i + 1).toString() + ". " + step.text +
+                    if (step.done) " (feito)" else ""
+            }.joinToString("; "))
+        }
+        return sb.toString()
+    }
+
+    fun postAssistantNote(text: String) {
+        val conv = ensureConversation()
+        conv.messages.add(
+            ChatMessage(role = "assistant", text = text)
+        )
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+        if (appInBackground) {
+            notifyReplyDone(context, conv.title)
+        }
+    }
+
+    fun runBackgroundTask(title: String, detail: String) {
+        val task = Lista4.addBgTask(context, title, detail)
+            ?: return
+        scope.launch {
+            Lista4.updateBgTask(context, task.id, "fazendo")
+            val outcome = withContext(Dispatchers.IO) {
+                AgentTeam.callAgent(
+                    context,
+                    allAgents().firstOrNull()?.name ?: "Conversa",
+                    "Tarefa em segundo plano pedida por ele: " +
+                        title + "\nDetalhe: " + detail +
+                        "\nFaça o que der só pensando/" +
+                        "escrevendo (você não tem ferramentas) " +
+                        "e devolva o resultado pronto, curto " +
+                        "e honesto sobre o que não deu."
+                )
+            }
+            if (outcome.ok) {
+                Lista4.updateBgTask(
+                    context, task.id, "pronta", outcome.message
+                )
+                postAssistantNote(
+                    "Terminei em segundo plano: " + title +
+                        "\n\n" + outcome.message
+                )
+            } else {
+                Lista4.updateBgTask(
+                    context, task.id, "erro", outcome.message
+                )
+                postAssistantNote(
+                    "Não consegui terminar em segundo " +
+                        "plano: " + title + "\n" +
+                        outcome.message
+                )
+            }
+        }
+    }
+
+    fun organizeTopicsNow(): String {
+        val pending = Lista4.pendingTopicMessages(context)
+        if (pending.isEmpty()) {
+            return "Nada novo pra organizar nos tópicos."
+        }
+        scope.launch {
+            val batch = pending.take(40)
+            val outcome = withContext(Dispatchers.IO) {
+                AgentTeam.callAgent(
+                    context,
+                    allAgents().firstOrNull()?.name ?: "Conversa",
+                    "Você é o agente organizador de tópicos. " +
+                        "Organize as mensagens abaixo por " +
+                        "hierarquia Assunto/Subassunto. " +
+                        "Responda SÓ com linhas no formato " +
+                        "Assunto/Subassunto | resumo curto | " +
+                        "trecho da mensagem. Uma linha por " +
+                        "mensagem, sem texto fora disso.\n\n" +
+                        batch.joinToString("\n")
+                )
+            }
+            if (outcome.ok) {
+                var count = 0
+                outcome.message.lines().forEach { line ->
+                    val parts = line.split("|")
+                        .map { it.trim() }
+                    if (parts.size >= 2 &&
+                        parts[0].contains("/")
+                    ) {
+                        val existing = Lista4.topics(context)
+                            .firstOrNull { it.path == parts[0] }
+                        Lista4.saveTopic(
+                            context, parts[0], parts[1],
+                            (existing?.messageRefs ?: emptyList()) +
+                                listOfNotNull(
+                                    parts.getOrNull(2)
+                                )
+                        )
+                        count++
+                    }
+                }
+                if (count > 0) {
+                    Lista4.clearPendingTopicMessages(context)
+                    Lista4.addTopicsOrganized(context, count)
+                }
+            }
+        }
+        return "Organizando " + pending.size +
+            " mensagens nos tópicos em segundo plano."
+    }
+
+    LaunchedEffect(Unit) {
+        PhoneControl.onBackgroundTask = { title, detail ->
+            scope.launch { runBackgroundTask(title, detail) }
+        }
+        PhoneControl.onDailySummary = { dailySummaryText() }
+        PhoneControl.onSaveSkill = { name, content ->
+            if (allSkills().any {
+                    it.name.equals(name, ignoreCase = true)
+                }
+            ) {
+                "Erro: já existe habilidade com esse nome."
+            } else {
+                val skill = Skill(
+                    id = "app:" + name.lowercase() + ":" +
+                        System.currentTimeMillis(),
+                    name = name, content = content
+                )
+                appSkills = appSkills + skill
+                activeSkillIds = activeSkillIds + skill.id
+                scope.launch {
+                    store.setSkills(skillsToJson(appSkills))
+                    store.setActiveSkills(
+                        stringSetToJson(activeSkillIds)
+                    )
+                }
+                "Habilidade \"" + name +
+                    "\" guardada e ligada."
+            }
+        }
+        PhoneControl.onCorrectSkill = { name, content ->
+            val old = appSkills.firstOrNull {
+                it.name.equals(name, ignoreCase = true)
+            }
+            if (old == null) {
+                "Erro: não achei habilidade com esse nome " +
+                    "no aplicativo."
+            } else {
+                appSkills = appSkills.map {
+                    if (it.id == old.id) {
+                        it.copy(content = content)
+                    } else it
+                }
+                scope.launch {
+                    store.setSkills(skillsToJson(appSkills))
+                }
+                "Habilidade \"" + name + "\" corrigida."
+            }
+        }
+        PhoneControl.onSearchConversations = { query ->
+            val q = normalizeForSearch(query)
+            val hits = mutableListOf<String>()
+            conversations.forEach { conv ->
+                conv.messages.forEach { msg ->
+                    if (hits.size < 8 &&
+                        normalizeForSearch(msg.text)
+                            .contains(q)
+                    ) {
+                        val date = java.text.SimpleDateFormat(
+                            "dd/MM/yyyy",
+                            java.util.Locale("pt", "BR")
+                        ).format(java.util.Date(msg.createdAt))
+                        hits.add(
+                            date + " (" + conv.title + "): " +
+                                msg.text.take(220)
+                        )
+                    }
+                }
+            }
+            if (hits.isEmpty()) {
+                "Não achei nada nas conversas antigas " +
+                    "sobre \"" + query + "\"."
+            } else hits.joinToString("\n")
+        }
+        PhoneControl.onOrganizeTopics = { organizeTopicsNow() }
+        // Resumo do dia + iniciativa ao abrir (itens 1 e 3).
+        if (Lista4.dailySummaryEnabled(context) &&
+            CommandToggles.isOn(context, "resumo_dia")
+        ) {
+            val now = java.util.Calendar.getInstance()
+            val day = java.text.SimpleDateFormat(
+                "yyyy-MM-dd", java.util.Locale.US
+            ).format(now.time)
+            if (now.get(java.util.Calendar.HOUR_OF_DAY) >=
+                Lista4.dailySummaryHour(context) &&
+                Lista4.lastDailySummaryDay(context) != day
+            ) {
+                Lista4.setLastDailySummaryDay(context, day)
+                postAssistantNote(dailySummaryText())
+            }
+        }
+        if (Lista4.initiativeEnabled(context) &&
+            CommandToggles.isOn(context, "iniciativa")
+        ) {
+            val stuck = Lista4.bgTasks(context).filter {
+                it.status == "pendente"
+            }
+            stuck.take(2).forEach { task ->
+                Lista4.deleteBgTask(context, task.id)
+                runBackgroundTask(task.title, task.detail)
+            }
+            if (Lista4.pendingTopicMessages(context)
+                    .size >= 10 &&
+                CommandToggles.isOn(context, "topicos_auto")
+            ) {
+                organizeTopicsNow()
+            }
+        }
+    }
+
     /** Habilidades do app + das notas (nome repetido: a do app ganha "(app)"). */
     fun allSkills(): List<Skill> {
         val noteNames = noteSkills.map { it.name.lowercase() }.toSet()
@@ -939,7 +1210,10 @@ fun ChatApp() {
             "executar: escrever/digitar na TV é digitar na " +
             "busca dela, não é ver a tela da TV; conferir " +
             "o resultado antes de dizer que fez."
-        return listOf(base, diary, aprender)
+        return listOf(
+            base, diary, aprender,
+            Lista4.projectContext(context)
+        )
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
     }
@@ -1525,7 +1799,34 @@ fun ChatApp() {
         }
         sending = true
         streamingText = ""
-        val history = conv.messages.toList()
+        // Compactação (item 14): conversa longa manda resumo
+        // das decisões + últimas mensagens, sem perder o fio.
+        val fullHistory = conv.messages.toList()
+        val history = if (fullHistory.size > 40) {
+            val older = fullHistory.dropLast(24)
+            val summary = Lista4.compactSummary(
+                context, conv.id
+            ).ifBlank {
+                older.filter {
+                    it.role == "user" || it.role == "assistant"
+                }.joinToString("\n") {
+                    (if (it.role == "user") "Você: "
+                    else "IA: ") + it.text.take(160)
+                }.takeLast(3500).also {
+                    Lista4.setCompactSummary(
+                        context, conv.id, it
+                    )
+                }
+            }
+            listOf(
+                ChatMessage(
+                    role = "user",
+                    text = "[Resumo compactado do começo " +
+                        "desta conversa, decisões e " +
+                        "combinados]\n" + summary
+                )
+            ) + fullHistory.takeLast(24)
+        } else fullHistory
         val foldersSnapshot = conv.folders.toList().let { attached ->
             if (!conv.temporary && saveFolderEnabled && saveFolderUri.isNotBlank() &&
                 attached.none { it.uri == saveFolderUri }
@@ -1594,6 +1895,28 @@ fun ChatApp() {
                 persistConversations()
             }
             fun finish(firstText: String) {
+                // Tópicos (item 17): junta mensagens e
+                // organiza em lote, sem gastar cota a cada uma.
+                if (!conv.temporary &&
+                    CommandToggles.isOn(context, "topicos_auto")
+                ) {
+                    history.lastOrNull { it.role == "user" }
+                        ?.text?.let {
+                            Lista4.queueTopicMessage(
+                                context, "Você: " + it
+                            )
+                        }
+                    if (firstText.isNotBlank()) {
+                        Lista4.queueTopicMessage(
+                            context, "IA: " + firstText
+                        )
+                    }
+                    if (Lista4.pendingTopicMessages(context)
+                            .size >= 12
+                    ) {
+                        organizeTopicsNow()
+                    }
+                }
                 sending = false
                 streamingText = ""
                 if (firstText.isNotEmpty()) {
@@ -1713,7 +2036,25 @@ fun ChatApp() {
                 "{\"agente\":\"Código\",\"tarefa\":" +
                 "\"...\"}}}. Nomes: chamar_agente " +
                 "{agente, tarefa}, criar_agente {nome, " +
-                "descricao, instrucoes}. O aplicativo executa " +
+                "descricao, instrucoes}, " +
+                "tarefa_segundo_plano {titulo, detalhe}, " +
+                "registrar_iniciativa {titulo, detalhe}, " +
+                "resumo_do_dia {}, propor_habilidade " +
+                "{nome, conteudo}, " +
+                "propor_correcao_habilidade {nome, " +
+                "conteudo}, plano_tarefa {passos}, " +
+                "pesquisa_profunda {consulta}, " +
+                "buscar_conversas {consulta}, " +
+                "arquivo_editavel {titulo, conteudo}, " +
+                "projeto {acao, nome, instrucoes, " +
+                "memoria}, foco_pesquisa {foco}, " +
+                "organizar_topicos {}. Tarefa longa: " +
+                "segundo plano e avisar; antes de tarefa " +
+                "longa de vários passos: plano_tarefa e " +
+                "esperar aprovação; sequência que acertou: " +
+                "propor_habilidade; pergunta sobre " +
+                "conversa antiga: buscar_conversas. " +
+                "O aplicativo executa " +
                 "e te devolve o resultado; aí responda normal " +
                 "juntando o que voltou, ou peça a próxima " +
                 "ação. Criar agente: o aplicativo mostra a " +
@@ -1721,9 +2062,22 @@ fun ChatApp() {
                 "diga que salvou antes da confirmação. Se " +
                 "não precisar de agente, responda normal, " +
                 "sem JSON."
+            val focusContext = when (
+                Lista4.researchFocus(context)
+            ) {
+                "videos" -> "Foco de pesquisa dele: só " +
+                    "vídeos, com links de vídeo."
+                "precos" -> "Foco de pesquisa dele: " +
+                    "comparar preços, com valores e lojas."
+                "noticias" -> "Foco de pesquisa dele: " +
+                    "notícias recentes, com datas."
+                "simples" -> "Explique de forma bem simples, " +
+                    "passo a passo."
+                else -> ""
+            }
             val attemptContext = listOf(
                 extraWebContext, notebookContext, tvContext,
-                agentContext
+                agentContext, focusContext
             ).filter { it.isNotBlank() }.joinToString("\n\n")
             // Visão do notebook no texto (v3.10): a imagem
             // atual da tela dele entra na requisição quando
@@ -1761,11 +2115,60 @@ fun ChatApp() {
                     }
                 }
             }
+            // Modelo certo por tarefa + pensar mais (item 6):
+            // só dentro dos modelos do provedor que ele já
+            // escolheu; o padrão dele não muda.
+            val routedModel = run {
+                if (!Lista4.modelRouting(context) &&
+                    !Lista4.thinkMore(context)
+                ) {
+                    effectiveModel
+                } else {
+                    val lastText = textHistory
+                        .lastOrNull { it.role == "user" }
+                        ?.text.orEmpty().lowercase()
+                    val hasImage = textHistory.any { msg ->
+                        msg.attachments.any { it.isImage }
+                    }
+                    val hard = Lista4.thinkMore(context) ||
+                        lastText.length > 280 ||
+                        Regex(
+                            "explica|analisa|compara|planeja|" +
+                                "codigo|código|por que|porque"
+                        ).containsMatchIn(lastText)
+                    val models = provider.models
+                    when {
+                        hasImage -> models.firstOrNull {
+                            Regex(
+                                "vision|-vl|vl-|gemini|gpt-4o|" +
+                                    "pixtral|llava"
+                            ).containsMatchIn(it.lowercase())
+                        } ?: effectiveModel
+                        hard -> models.firstOrNull {
+                            Regex(
+                                "ultra|pro|reason|think|kimi|" +
+                                    "deepseek|qwen.*max|550b|120b"
+                            ).containsMatchIn(it.lowercase())
+                        } ?: effectiveModel
+                        else -> models.firstOrNull {
+                            Regex(
+                                "flash|mini|light|fast|turbo|" +
+                                    "8b|7b|small"
+                            ).containsMatchIn(it.lowercase())
+                        } ?: effectiveModel
+                    }
+                }
+            }
             var (finalText, errorText, errorCode) =
-                runAttempt(provider, effectiveModel, textHistory, folderContext, attemptContext)
-            var via: String? = null
+                runAttempt(provider, routedModel, textHistory, folderContext, attemptContext)
+            var via: String? = if (
+                routedModel != effectiveModel
+            ) {
+                provider.name + " · " + routedModel +
+                    " (modelo certo pra tarefa)"
+            } else null
             var activeProvider = provider
-            var activeModel = effectiveModel
+            var activeModel = routedModel
             val notebookActions = mutableListOf<String>()
             // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
             if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
@@ -1831,7 +2234,20 @@ fun ChatApp() {
                             (tvIntent &&
                                 name in TvControl.toolNames) ||
                             name == "chamar_agente" ||
-                            name == "criar_agente"
+                            name == "criar_agente" ||
+                            name in setOf(
+                                "tarefa_segundo_plano",
+                                "registrar_iniciativa",
+                                "resumo_do_dia",
+                                "propor_habilidade",
+                                "propor_correcao_habilidade",
+                                "plano_tarefa",
+                                "pesquisa_profunda",
+                                "buscar_conversas",
+                                "arquivo_editavel", "projeto",
+                                "foco_pesquisa",
+                                "organizar_topicos"
+                            )
                     if (!allowedHere) {
                         break
                     }
@@ -1866,6 +2282,26 @@ fun ChatApp() {
                                 "embaixo. Se quiser mudar " +
                                 "algo, toque Não e me diga " +
                                 "o que ajustar."
+                        } else if (name in setOf(
+                                "propor_habilidade",
+                                "propor_correcao_habilidade",
+                                "pesquisa_profunda"
+                            )
+                        ) {
+                            pendingLista4Text =
+                                name to args.toString()
+                            pendingChoiceLabel =
+                                "Confirmar?"
+                            finalText = result
+                                .optString("proposta")
+                                .ifBlank {
+                                    result.optString("falar")
+                                }
+                                .ifBlank {
+                                    result.optString("mensagem")
+                                } +
+                                "\n\nToque em Sim ou Não " +
+                                "aqui embaixo."
                         } else {
                             pendingNotebookText =
                                 name to args.toString()
@@ -2167,6 +2603,27 @@ fun ChatApp() {
         generateResponse(conv)
     }
 
+    /** Refazer daqui (item 9): nova conversa a partir
+     * desta mensagem, sem apagar o resto da original. */
+    fun branchFromMessage(msg: ChatMessage) {
+        val conv = activeConversation() ?: return
+        val idx = conv.messages.indexOfFirst { it.id == msg.id }
+        if (idx < 0) return
+        val branched = Conversation(
+            title = conv.title + " (refazer daqui)",
+            messages = conv.messages.take(idx + 1)
+                .map { it.copy() }.toMutableList(),
+            folders = conv.folders.toMutableList(),
+            themeId = conv.themeId
+        )
+        conversations.add(0, branched)
+        activeConversationId = branched.id
+        messagesVersion++
+        persistConversations()
+        toast("Nova conversa a partir daqui. " +
+            "A original ficou guardada.")
+    }
+
     /** Editar e reenviar: corta a conversa da mensagem em diante e envia a nova versão. */
     fun editAndResend(msg: ChatMessage, newText: String) {
         val conv = activeConversation() ?: return
@@ -2227,6 +2684,56 @@ fun ChatApp() {
             pendingVoiceAction = action
             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
+    }
+
+    // Câmera ao vivo na chamada (item 13): ele liga, aponta
+    // pro ambiente e ela enxerga; sem gravar nada.
+    val cameraPermissionLauncher =
+        rememberLauncherForActivityResult(
+            ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) toggleLiveCamera()
+            else toast("Permissão de câmera negada.")
+        }
+    fun toggleLiveCamera() {
+        if (liveCameraOn) {
+            LiveCamera.stop()
+            liveCameraOn = false
+            return
+        }
+        if (!callUsesLive) {
+            toast(
+                "A câmera ao vivo funciona na chamada " +
+                    "ao vivo (Gemini)."
+            )
+            return
+        }
+        if (!LiveCamera.hasPermission(context)) {
+            cameraPermissionLauncher.launch(
+                Manifest.permission.CAMERA
+            )
+            return
+        }
+        liveCameraOn = true
+        LiveCamera.start(
+            context,
+            onFrame = { frame ->
+                liveCall?.sendVideoFrame(frame)
+            },
+            onError = { message ->
+                scope.launch {
+                    liveCameraOn = false
+                    toast(message)
+                }
+            }
+        )
+        liveCall?.sendTextContext(
+            "[Mensagem do aplicativo: ele ligou a câmera " +
+                "ao vivo e está apontando pro ambiente. " +
+                "Você enxerga os quadros; converse sobre " +
+                "o que está vendo quando ele perguntar.]",
+            turnComplete = false
+        )
     }
 
     // Resposta falada: TTS do Gemini na voz escolhida (Configurações ->
@@ -4568,6 +5075,57 @@ fun ChatApp() {
             pendingSearchQuery = ""
             return
         }
+        // Lista 4 por texto: proposta aguardando Sim/Não.
+        val pendingL4 = pendingLista4Text
+        if (pendingL4 != null && !callActive) {
+            pendingLista4Text = null
+            if (!yes) {
+                PhoneControl.cancelSkillProposal()
+                postAssistantNote(
+                    "Não fiz. Me diga o que ajustar."
+                )
+                return
+            }
+            PhoneControl.noteUserSpeech("sim")
+            scope.launch {
+                val args = try {
+                    org.json.JSONObject(pendingL4.second)
+                        .put("confirmado", true)
+                } catch (_: Exception) {
+                    org.json.JSONObject()
+                        .put("confirmado", true)
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(
+                        context, pendingL4.first, args
+                    )
+                }
+                val actions = pendingCallActions.toList()
+                pendingCallActions.clear()
+                val conv = ensureConversation()
+                conv.messages.add(
+                    ChatMessage(
+                        role = "assistant",
+                        text = result.optString("mensagem")
+                            .ifBlank {
+                                result.optString("falar")
+                            }
+                            .ifBlank {
+                                if (result.optBoolean(
+                                        "ok", false
+                                    )
+                                ) "Feito, com a sua confirmação."
+                                else "Não consegui fazer."
+                            },
+                        actions = actions
+                    )
+                )
+                conv.updatedAt = System.currentTimeMillis()
+                messagesVersion++
+                persistConversations()
+            }
+            return
+        }
         // Notebook por texto (v3.8): Sim executa uma vez,
         // conferido pelo aplicativo; Não não executa.
         val pendingNotebook = pendingNotebookText
@@ -5113,6 +5671,10 @@ fun ChatApp() {
     }
 
     fun endCall() {
+        if (liveCameraOn) {
+            LiveCamera.stop()
+            liveCameraOn = false
+        }
         // Última fala dele não se perde ao desligar
         // (v3.18.1): entra na conversa antes de encerrar.
         if (callUsesLive && liveUserSpeechPending) {
@@ -6371,6 +6933,7 @@ fun ChatApp() {
                             fontScale = fontScale,
                             onEditMessage = { msg -> editingMsg = msg },
                             onRegenerateMessage = { msg -> regenerateMessage(msg) },
+                            onBranchMessage = { msg -> branchFromMessage(msg) },
                             onDeleteMessage = { msg -> deletingMsg = msg },
                             bubbleStyle = bubbleStyle,
                             showAvatars = showAvatars,
@@ -6646,6 +7209,27 @@ fun ChatApp() {
                                     Spacer(Modifier.width(6.dp))
                                 }
                                 IconButton(
+                                    onClick = { toggleLiveCamera() },
+                                    modifier = Modifier.size(36.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.PhotoCamera,
+                                        contentDescription =
+                                            if (liveCameraOn) {
+                                                "Desligar câmera"
+                                            } else {
+                                                "Mostrar a câmera"
+                                            },
+                                        tint = if (liveCameraOn) {
+                                            MaterialTheme
+                                                .colorScheme.primary
+                                        } else {
+                                            MaterialTheme
+                                                .colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                                IconButton(
                                     onClick = { callScreenVisible = false },
                                     modifier = Modifier.size(36.dp)
                                 ) {
@@ -6707,6 +7291,8 @@ fun ChatApp() {
                                 pendingCommonControl != null ||
                                 pendingTrevorEmail != null)) ||
                         pendingNotebookText != null ||
+                        pendingAgentCreate != null ||
+                        pendingLista4Text != null ||
                         pendingSearchAction != null
                     ) {
                         Row(
@@ -6723,6 +7309,64 @@ fun ChatApp() {
                             )
                             Button(onClick = { answerChoice(true) }) { Text("Sim") }
                             OutlinedButton(onClick = { answerChoice(false) }) { Text("Não") }
+                        }
+                    }
+
+                    // Próximos passos tocáveis (item 15)
+                    val lastAssistant = messages
+                        .lastOrNull { it.role == "assistant" }
+                    if (!sending && !callActive &&
+                        lastAssistant != null &&
+                        lastAssistant.text.isNotBlank()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .horizontalScroll(
+                                    rememberScrollState()
+                                )
+                                .padding(
+                                    horizontal = 14.dp,
+                                    vertical = 2.dp
+                                ),
+                            horizontalArrangement =
+                                Arrangement.spacedBy(6.dp)
+                        ) {
+                            Lista4.nextStepsFor(
+                                lastAssistant.text
+                            ).forEach { step ->
+                                FilterChip(
+                                    selected = false,
+                                    onClick = {
+                                        sendMessage(
+                                            step, emptyList()
+                                        )
+                                    },
+                                    label = { Text(step) }
+                                )
+                            }
+                            listOf(
+                                "Só vídeos" to "videos",
+                                "Comparar preços" to "precos",
+                                "Notícias" to "noticias"
+                            ).forEach { (label, focus) ->
+                                FilterChip(
+                                    selected = Lista4
+                                        .researchFocus(context) ==
+                                        focus,
+                                    onClick = {
+                                        Lista4.setResearchFocus(
+                                            context,
+                                            if (Lista4
+                                                    .researchFocus(
+                                                        context
+                                                    ) == focus
+                                            ) "" else focus
+                                        )
+                                        messagesVersion++
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
                         }
                     }
 
@@ -6984,6 +7628,18 @@ fun ChatApp() {
                     backupExport = { buildBackupJson() },
                     onRestoreBackup = { json -> restoreBackup(json) },
                     brainSection = brainSection,
+                    agents = allAgents(),
+                    onDailySummaryNow = {
+                        postAssistantNote(dailySummaryText())
+                    },
+                    toolNames = PhoneControl
+                        .toolDeclarations(context).let { arr ->
+                            (0 until arr.length()).mapNotNull {
+                                arr.optJSONObject(it)
+                                    ?.optString("name")
+                                    ?.takeIf { n -> n.isNotBlank() }
+                            }
+                        },
                     accentColor = accentColor,
                     onAccentColorChange = { value ->
                         accentColor = value
@@ -9037,6 +9693,7 @@ private fun MessageList(
     fontScale: Float = 1f,
     onEditMessage: ((ChatMessage) -> Unit)? = null,
     onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
+    onBranchMessage: ((ChatMessage) -> Unit)? = null,
     onDeleteMessage: ((ChatMessage) -> Unit)? = null,
     onSpeakMessage: ((ChatMessage) -> Unit)? = null,
     onReactionChange: ((ChatMessage, String) -> Unit)? = null,
@@ -9072,7 +9729,7 @@ private fun MessageList(
                 msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText,
                 onSaveToFolder = onSaveToFolder, onHighlightsChange = onHighlightsChange,
                 fontScale = fontScale, onEditMessage = onEditMessage,
-                onRegenerateMessage = onRegenerateMessage, onDeleteMessage = onDeleteMessage,
+                onRegenerateMessage = onRegenerateMessage, onBranchMessage = onBranchMessage, onDeleteMessage = onDeleteMessage,
                 onSpeakMessage = onSpeakMessage, onReactionChange = onReactionChange,
                 speaking = speakingMsgId == msg.id,
                 bubbleStyle = bubbleStyle, showAvatars = showAvatars,
@@ -9213,6 +9870,7 @@ private fun MessageBubble(
     fontScale: Float = 1f,
     onEditMessage: ((ChatMessage) -> Unit)? = null,
     onRegenerateMessage: ((ChatMessage) -> Unit)? = null,
+    onBranchMessage: ((ChatMessage) -> Unit)? = null,
     onDeleteMessage: ((ChatMessage) -> Unit)? = null,
     onSpeakMessage: ((ChatMessage) -> Unit)? = null,
     onReactionChange: ((ChatMessage, String) -> Unit)? = null,
@@ -9615,6 +10273,25 @@ private fun MessageBubble(
                                         onClick = {
                                             menuOpen = false
                                             onRegenerateMessage(msg)
+                                        }
+                                    )
+                                }
+                                if (onBranchMessage != null) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text("Refazer daqui")
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Filled
+                                                    .CompareArrows,
+                                                contentDescription =
+                                                    null
+                                            )
+                                        },
+                                        onClick = {
+                                            menuOpen = false
+                                            onBranchMessage(msg)
                                         }
                                     )
                                 }
@@ -11097,7 +11774,10 @@ private fun SidebarContent(
     onPreviewVoice: (String, () -> Unit) -> Unit = { _, done -> done() },
     themeExtras: ThemeExtras = ThemeExtras(),
     onThemeExtrasChange: (ThemeExtras) -> Unit = {},
-    onConversationThemeChange: (String, String) -> Unit = { _, _ -> }
+    onConversationThemeChange: (String, String) -> Unit = { _, _ -> },
+    agents: List<AgentType> = emptyList(),
+    onDailySummaryNow: () -> Unit = {},
+    toolNames: List<String> = emptyList()
 ) {
     Column(Modifier.fillMaxHeight()) {
         // TV (v3.17): controle em tela cheia, só ele;
@@ -11174,6 +11854,12 @@ private fun SidebarContent(
                         "comandos_ativos" -> "Comandos ativos"
                         "nao_consegui" -> "Não consegui"
                         "projetos" -> "Projetos futuros"
+                        "equipe" -> "Equipe"
+                        "topicos" -> "Tópicos"
+                        "projetos_assunto" -> "Projetos"
+                        "documentos" -> "Documentos"
+                        "iniciativa" -> "Iniciativa"
+                        "permissoes" -> "Permissões"
                         "ideias" -> "Ideias"
                         "seguranca" -> "Segurança"
                         else -> "Configurações"
@@ -11497,6 +12183,33 @@ private fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("cerebro") }
                     SidebarTab(
+                        label = "Equipe", icon = Icons.Filled.Groups,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("equipe") }
+                    SidebarTab(
+                        label = "Tópicos",
+                        icon = Icons.Filled.FormatListBulleted,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("topicos") }
+                    SidebarTab(
+                        label = "Projetos", icon = Icons.Filled.Folder,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("projetos_assunto") }
+                    SidebarTab(
+                        label = "Documentos",
+                        icon = Icons.Filled.Description,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("documentos") }
+                    SidebarTab(
+                        label = "Iniciativa", icon = Icons.Filled.Bolt,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("iniciativa") }
+                    SidebarTab(
+                        label = "Permissões",
+                        icon = Icons.Filled.Security,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("permissoes") }
+                    SidebarTab(
                         label = "Voz", icon = Icons.Filled.VolumeUp,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("voz") }
@@ -11558,6 +12271,32 @@ private fun SidebarContent(
 
                 "cerebro" -> {
                     brainSection()
+                }
+
+                "equipe" -> {
+                    EquipeSection(agents = agents)
+                }
+
+                "topicos" -> {
+                    TopicosSection()
+                }
+
+                "projetos_assunto" -> {
+                    ProjetosSection()
+                }
+
+                "documentos" -> {
+                    DocumentosSection()
+                }
+
+                "iniciativa" -> {
+                    IniciativaSection(
+                        onDailySummaryNow = onDailySummaryNow
+                    )
+                }
+
+                "permissoes" -> {
+                    PermissoesSection(toolNames = toolNames)
                 }
 
                 "voz" -> {
@@ -15813,6 +16552,39 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Iniciativa, Equipe, Tópicos e mais (v3.20.0)",
+        "Lista 4 inteira: ela toma iniciativa em coisa " +
+            "combinada e tarefa parada, trabalha em " +
+            "segundo plano avisando quando termina e " +
+            "entrega o resumo do dia na hora escolhida " +
+            "(Configurações, Iniciativa). Tela Equipe " +
+            "nova: conversa com cada agente e grupo com " +
+            "todos, com as passagens da equipe. Ela " +
+            "propõe guardar a sequência que acertou como " +
+            "habilidade e corrigir a que falhou, só com " +
+            "o seu Sim. Modelo certo pra cada tarefa e " +
+            "pensar mais, sempre nos provedores " +
+            "gratuitos. Pesquisa profunda com plano e " +
+            "fontes numeradas. Projetos por assunto com " +
+            "instruções e memória próprias. Plano " +
+            "numerado antes de tarefa longa e refazer " +
+            "daqui sem apagar a conversa original. " +
+            "Memória aposenta o fato velho quando você " +
+            "corrige, com desfazer no Cérebro. Permissão " +
+            "livre, perguntar ou bloqueado por " +
+            "ferramenta. Documentos editáveis com " +
+            "versões. Câmera ao vivo na chamada: toque " +
+            "na câmera, aponte pro ambiente e ela " +
+            "enxerga, sem gravar. Conversa longa " +
+            "compactada sem perder o fio. Pesquisa por " +
+            "tipo e próximos passos tocáveis. Ela busca " +
+            "nas conversas antigas respondendo com data. " +
+            "E a aba Tópicos: um agente organizador em " +
+            "segundo plano guarda cada mensagem por " +
+            "assunto e subassunto, sempre em ordem. " +
+            "Nada do que já existia foi removido."
+    )
     Aviso(
         "Equipe de agentes e criar agente falando (v3.19.0)",
         "Ela agora trabalha com uma equipe de agentes: " +

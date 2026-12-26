@@ -193,6 +193,30 @@ object CommandToggles {
             "ei_chat", "\"Ei, Chat\" sempre ouvindo",
             "Chamar ela por voz fora do aplicativo (tela ligada)",
             "Capacidades", defaultOn = false
+        ),
+        Toggle(
+            "iniciativa", "Iniciativa dela",
+            "Ela começa sozinha o que ficou combinado " +
+                "e avisa quando terminar",
+            "Iniciativa"
+        ),
+        Toggle(
+            "segundo_plano", "Tarefas em segundo plano",
+            "Ela faz tarefa longa sem travar a conversa " +
+                "e avisa quando terminar",
+            "Iniciativa"
+        ),
+        Toggle(
+            "resumo_dia", "Resumo do dia",
+            "Resumo do que foi combinado, do pendente " +
+                "e do que já avançou",
+            "Iniciativa"
+        ),
+        Toggle(
+            "topicos_auto", "Organizar tópicos",
+            "Organizar as conversas por assunto " +
+                "automaticamente",
+            "Iniciativa"
         )
     )
 
@@ -267,6 +291,16 @@ object CommandToggles {
         "atalho" -> "atalhos"
         "criar_lembrete", "anotar_ideia" -> "lembretes_ideias"
         "mandar_email_trevor" -> "email_trevor"
+        // Lista 4 (v3.20): grupo Iniciativa. As demais
+        // ferramentas novas (propor habilidade, plano,
+        // buscar conversas, arquivo, projeto, foco) ficam
+        // sem chavinha: a permissão por ferramenta (item 11)
+        // é quem governa cada uma.
+        "registrar_iniciativa" -> "iniciativa"
+        "tarefa_segundo_plano" -> "segundo_plano"
+        "resumo_do_dia" -> "resumo_dia"
+        "organizar_topicos" -> "topicos_auto"
+        "pesquisa_profunda" -> "busca_internet_chamada"
         else -> null
     }
 

@@ -94,6 +94,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.20" to "Ganho da chamada em 1,5 na voz ao vivo; voz do aparelho já estava no máximo do Android (1,0). Ouvir mensagem também em 1,5.",
         "v3.23.19" to "Chamada no fone de ouvido, volume só no botão: multiplicador e ganho em 1,0.",
         "v3.23.18" to "Voz do aparelho na chamada mais baixa: metade do volume anterior.",
         "v3.23.17" to "Ganho da voz pela metade nos dois caminhos, na chamada e ao ouvir mensagem.",
@@ -232,6 +233,20 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Ganho da chamada em 1,5 (v3.23.20)",
+        "Teste pedido por você: no fone de " +
+            "ouvido o volume ficou baixo, então o " +
+            "ganho subiu de 1,0 para 1,5 na voz " +
+            "ao vivo do Gemini, e ouvir mensagem " +
+            "também ficou em 1,5. A voz do " +
+            "aparelho já estava em 1,0, que é o " +
+            "máximo que o Android aceita nela, " +
+            "então nela quem manda continua sendo " +
+            "só o botão do celular. Multiplicador " +
+            "continua 1,0 e a chamada continua no " +
+            "fone de ouvido."
+    )
     Aviso(
         "Chamada no fone de ouvido, volume só no botão (v3.23.19)",
         "Teste pedido por você: a chamada sai " +

@@ -138,10 +138,11 @@ class PcmPlayer(
     companion object {
         /**
          * Ganho da voz da IA fora da chamada (mídia).
-         * v3.23.17: 0,5, metade do 1,0 anterior, a pedido
-         * do usuário. Vale também para ouvir mensagem.
+         * v3.23.20: 1,5, a pedido do usuário (teste no
+         * fone de ouvido ficou baixo em 1,0). Vale
+         * também para ouvir mensagem.
          */
-        private const val GAIN = 1.0
+        private const val GAIN = 1.5
 
         /**
          * Ganho na chamada ao vivo (v3.18): a saída de
@@ -151,10 +152,11 @@ class PcmPlayer(
          * era 2,0 (v3.16) e 1,35 (v3.15). O clip suave
          * tanh de amplifyPcm16 segura o pico.
          */
-        // v3.23.17: 0,5, metade do 1,0 anterior, a pedido
-        // do usuário. O multiplicador da chamada (0,25)
-        // continua valendo por cima, e o botão dele manda.
-        private const val COMMUNICATION_GAIN = 1.0
+        // v3.23.20: 1,5, a pedido do usuário. O
+        // multiplicador da chamada continua 1,0, a
+        // chamada continua no fone de ouvido e o
+        // botão dele continua mandando.
+        private const val COMMUNICATION_GAIN = 1.5
 
         /** Escala PCM 16-bit little-endian linearmente (ganho < 1). */
         fun scalePcm16(pcm: ByteArray, gain: Double): ByteArray {

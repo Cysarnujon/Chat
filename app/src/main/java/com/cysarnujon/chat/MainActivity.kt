@@ -694,6 +694,15 @@ fun ChatApp() {
 
     // Voz
     var callActive by remember { mutableStateOf(false) }
+    // Organizador de tópicos (v3.22.1): um por vez, sem
+    // redisparar em paralelo nem disputar o provedor com a
+    // chamada. O estado durável fica na Lista4.
+    var topicsOrganizerRunning by remember {
+        mutableStateOf(false)
+    }
+    var topicsOrganizerWaiting by remember {
+        mutableStateOf(false)
+    }
     // Tela da chamada visível (v2.9): voltar minimiza para a
     // conversa com a chamada continuando, sem sair do aplicativo.
     var callScreenVisible by remember { mutableStateOf(false) }
@@ -1406,55 +1415,308 @@ fun ChatApp() {
         }
     }
 
-    fun organizeTopicsNow(): String {
-        val pending = Lista4.pendingTopicMessages(context)
-        if (pending.isEmpty()) {
-            return "Nada novo pra organizar nos tópicos."
+    fun topicsOrganizerTime(at: Long): String =
+        if (at <= 0L) "" else java.text.SimpleDateFormat(
+            "HH:mm", java.util.Locale("pt", "BR")
+        ).format(java.util.Date(at))
+
+    /** Status real do organizador, sem lançar trabalho novo. */
+    fun topicsOrganizerStatusText(): String {
+        val pending = Lista4.pendingTopicMessages(context).size
+        val state = Lista4.topicsOrganizerState(context)
+        val now = System.currentTimeMillis()
+        val running = topicsOrganizerRunning ||
+            (state.status == "rodando" &&
+                now - state.startedAt < 15 * 60_000L)
+        return when {
+            running ->
+                "Ainda estou organizando os tópicos" +
+                    (if (state.startedAt > 0L) {
+                        " (começou às " +
+                            topicsOrganizerTime(state.startedAt) +
+                            ")"
+                    } else "") +
+                    ". Faltam " + pending +
+                    " mensagens na fila. Não lancei de novo."
+            callActive && pending > 0 ->
+                "A organização dos tópicos está pausada " +
+                    "durante a chamada, para não disputar o " +
+                    "provedor com a ligação. Faltam " + pending +
+                    " mensagens; ela continua quando você " +
+                    "desligar."
+            state.status == "erro" && pending > 0 ->
+                "A última organização dos tópicos falhou" +
+                    (if (state.finishedAt > 0L) {
+                        " às " +
+                            topicsOrganizerTime(state.finishedAt)
+                    } else "") + ": " +
+                    state.message.ifBlank { "erro sem detalhe" } +
+                    ". Faltam " + pending + " mensagens" +
+                    (if (state.nextRetryAt > now) {
+                        "; tento de novo depois das " +
+                            topicsOrganizerTime(state.nextRetryAt)
+                    } else "") +
+                    ". O erro está no Não consegui."
+            pending == 0 && state.status == "pronto" ->
+                "Já organizei os tópicos" +
+                    (if (state.finishedAt > 0L) {
+                        " às " +
+                            topicsOrganizerTime(state.finishedAt)
+                    } else "") + ". " + state.message +
+                    " Nada novo na fila."
+            pending == 0 ->
+                "Nada novo pra organizar nos tópicos."
+            else ->
+                "Faltam " + pending + " mensagens pra " +
+                    "organizar nos tópicos. Ainda não comecei " +
+                    "esta leva."
         }
+    }
+
+    /**
+     * Espera a chamada acabar e/ou o cooldown passar e retoma o
+     * organizador uma vez. Um esperador só.
+     */
+    fun scheduleTopicsOrganizerRetry(manual: Boolean) {
+        if (topicsOrganizerWaiting) return
+        topicsOrganizerWaiting = true
         scope.launch {
-            val batch = pending.take(40)
-            val outcome = withContext(Dispatchers.IO) {
-                AgentTeam.callAgent(
-                    context,
-                    allAgents().firstOrNull()?.name ?: "Conversa",
-                    "Você é o agente organizador de tópicos. " +
-                        "Organize as mensagens abaixo por " +
-                        "hierarquia Assunto/Subassunto. " +
-                        "Responda SÓ com linhas no formato " +
-                        "Assunto/Subassunto | resumo curto | " +
-                        "trecho da mensagem. Uma linha por " +
-                        "mensagem, sem texto fora disso.\n\n" +
-                        batch.joinToString("\n")
-                )
-            }
-            if (outcome.ok) {
-                var count = 0
-                outcome.message.lines().forEach { line ->
-                    val parts = line.split("|")
-                        .map { it.trim() }
-                    if (parts.size >= 2 &&
-                        parts[0].contains("/")
-                    ) {
-                        val existing = Lista4.topics(context)
-                            .firstOrNull { it.path == parts[0] }
-                        Lista4.saveTopic(
-                            context, parts[0], parts[1],
-                            (existing?.messageRefs ?: emptyList()) +
-                                listOfNotNull(
-                                    parts.getOrNull(2)
-                                )
-                        )
-                        count++
+            try {
+                while (true) {
+                    val now = System.currentTimeMillis()
+                    val state =
+                        Lista4.topicsOrganizerState(context)
+                    when {
+                        callActive ->
+                            kotlinx.coroutines.delay(15_000)
+                        state.nextRetryAt > now ->
+                            kotlinx.coroutines.delay(
+                                (state.nextRetryAt - now)
+                                    .coerceIn(1_000L, 60_000L)
+                            )
+                        else -> break
                     }
                 }
-                if (count > 0) {
-                    Lista4.clearPendingTopicMessages(context)
-                    Lista4.addTopicsOrganized(context, count)
+                if (Lista4.pendingTopicMessages(context)
+                        .isNotEmpty() &&
+                    (manual || CommandToggles.isOn(
+                        context, "topicos_auto"
+                    ))
+                ) {
+                    organizeTopicsNow(manual)
                 }
+            } finally {
+                topicsOrganizerWaiting = false
             }
         }
-        return "Organizando " + pending.size +
-            " mensagens nos tópicos em segundo plano."
+    }
+
+    /**
+     * Organiza os tópicos em segundo plano (v3.22.1): um por
+     * vez, pausado durante a chamada, com status guardado,
+     * aviso ao terminar/falhar, erro no Não consegui e
+     * cooldown com teto de tentativas seguidas. [manual] é o
+     * pedido direto dele (pode furar o cooldown, nunca a
+     * trava nem a pausa da chamada).
+     */
+    fun organizeTopicsNow(manual: Boolean = false): String {
+        val pending = Lista4.pendingTopicMessages(context)
+        if (pending.isEmpty()) {
+            return topicsOrganizerStatusText()
+        }
+        if (topicsOrganizerRunning) {
+            return topicsOrganizerStatusText()
+        }
+        if (callActive) {
+            scheduleTopicsOrganizerRetry(manual)
+            return topicsOrganizerStatusText()
+        }
+        val now = System.currentTimeMillis()
+        var state = Lista4.topicsOrganizerState(context)
+        if (!manual && state.nextRetryAt > now) {
+            scheduleTopicsOrganizerRetry(false)
+            return topicsOrganizerStatusText()
+        }
+        if (state.attempts >= 3 && state.nextRetryAt <= now) {
+            // Teto de tentativas seguidas já cumprido com a
+            // espera longa: zera e tenta de novo, sem ficar
+            // preso pra sempre.
+            state = state.copy(attempts = 0)
+            Lista4.saveTopicsOrganizerState(context, state)
+        }
+        topicsOrganizerRunning = true
+        Lista4.saveTopicsOrganizerState(
+            context,
+            state.copy(
+                status = "rodando",
+                startedAt = now,
+                message = ""
+            )
+        )
+        scope.launch {
+            var totalOrganized = 0
+            var batches = 0
+            var failure: String? = null
+            try {
+                while (batches < 3) {
+                    if (callActive) break
+                    val batch = Lista4
+                        .pendingTopicMessages(context)
+                        .take(40)
+                    if (batch.isEmpty()) break
+                    batches++
+                    val outcome = withContext(Dispatchers.IO) {
+                        AgentTeam.callAgent(
+                            context,
+                            allAgents().firstOrNull()?.name
+                                ?: "Conversa",
+                            "Você é o agente organizador de " +
+                                "tópicos. Organize as mensagens " +
+                                "abaixo por hierarquia " +
+                                "Assunto/Subassunto. Responda SÓ " +
+                                "com linhas no formato " +
+                                "Assunto/Subassunto | resumo " +
+                                "curto | trecho da mensagem. Uma " +
+                                "linha por mensagem, sem texto " +
+                                "fora disso.\n\n" +
+                                batch.joinToString("\n")
+                        )
+                    }
+                    if (!outcome.ok) {
+                        failure = outcome.message
+                        break
+                    }
+                    var count = 0
+                    outcome.message.lines().forEach { line ->
+                        val parts = line.split("|")
+                            .map { it.trim() }
+                        if (parts.size >= 2 &&
+                            parts[0].contains("/")
+                        ) {
+                            val existing = Lista4
+                                .topics(context)
+                                .firstOrNull {
+                                    it.path == parts[0]
+                                }
+                            Lista4.saveTopic(
+                                context, parts[0], parts[1],
+                                (existing?.messageRefs
+                                    ?: emptyList()) +
+                                    listOfNotNull(
+                                        parts.getOrNull(2)
+                                    )
+                            )
+                            count++
+                        }
+                    }
+                    if (count == 0) {
+                        failure = "o modelo respondeu fora " +
+                            "do formato esperado" +
+                            (if (outcome.via.isNotBlank()) {
+                                " (" + outcome.via + ")"
+                            } else "") + ": " +
+                            outcome.message.take(300)
+                        break
+                    }
+                    Lista4.removePendingTopicMessages(
+                        context, batch
+                    )
+                    Lista4.addTopicsOrganized(context, count)
+                    totalOrganized += count
+                    if (Lista4.pendingTopicMessages(context)
+                            .size < 12
+                    ) break
+                }
+            } catch (e: Exception) {
+                failure = e.message ?: "erro ao organizar"
+            } finally {
+                topicsOrganizerRunning = false
+            }
+            val finishedAt = System.currentTimeMillis()
+            val remaining = Lista4
+                .pendingTopicMessages(context).size
+            val current = Lista4.topicsOrganizerState(context)
+            val fail = failure
+            if (fail == null && totalOrganized > 0) {
+                val doneText = "Organizei " + totalOrganized +
+                    " assunto(s) nos tópicos." +
+                    (if (remaining > 0) {
+                        " Restam " + remaining +
+                            " mensagens na fila."
+                    } else "")
+                Lista4.saveTopicsOrganizerState(
+                    context,
+                    current.copy(
+                        status = "pronto",
+                        finishedAt = finishedAt,
+                        message = doneText,
+                        attempts = 0,
+                        nextRetryAt = 0L
+                    )
+                )
+                postAssistantNote(
+                    "Terminei de organizar os tópicos: " +
+                        doneText
+                )
+                if (remaining >= 12) {
+                    // Mais fila: continua daqui a pouco, sem
+                    // emendar lote atrás de lote na cota.
+                    scope.launch {
+                        kotlinx.coroutines.delay(60_000)
+                        scheduleTopicsOrganizerRetry(manual)
+                    }
+                }
+            } else if (fail != null) {
+                val attempts = current.attempts + 1
+                val cooldownMs = when (attempts) {
+                    1 -> 2 * 60_000L
+                    2 -> 5 * 60_000L
+                    else -> 30 * 60_000L
+                }
+                Lista4.saveTopicsOrganizerState(
+                    context,
+                    current.copy(
+                        status = "erro",
+                        finishedAt = finishedAt,
+                        message = fail.take(400),
+                        attempts = attempts,
+                        nextRetryAt = finishedAt + cooldownMs
+                    )
+                )
+                FailureLog.recordDetailed(
+                    context,
+                    "Organizar os tópicos",
+                    "Não consegui organizar os tópicos: " +
+                        fail
+                )
+                postAssistantNote(
+                    "Não consegui organizar os tópicos " +
+                        "agora: " + fail.take(300) +
+                        "\nFaltam " + remaining +
+                        " mensagens; tento de novo depois " +
+                        "das " + topicsOrganizerTime(
+                            finishedAt + cooldownMs
+                        ) + ". O erro está no Não consegui."
+                )
+                scheduleTopicsOrganizerRetry(manual)
+            } else {
+                // Pausou porque a chamada começou no meio.
+                Lista4.saveTopicsOrganizerState(
+                    context,
+                    current.copy(
+                        status = "parado",
+                        finishedAt = finishedAt,
+                        message = "Pausado durante a chamada."
+                    )
+                )
+                scheduleTopicsOrganizerRetry(manual)
+            }
+        }
+        return "Comecei a organizar " + pending.size +
+            " mensagens nos tópicos em segundo plano. " +
+            "Aviso aqui quando terminar ou se falhar; " +
+            "perguntar se já organizou só consulta, sem " +
+            "lançar de novo."
     }
 
     LaunchedEffect(Unit) {
@@ -1530,7 +1792,13 @@ fun ChatApp() {
                     "sobre \"" + query + "\"."
             } else hits.joinToString("\n")
         }
-        PhoneControl.onOrganizeTopics = { organizeTopicsNow() }
+        PhoneControl.onOrganizeTopics = { acao ->
+            if (acao == "consultar") {
+                topicsOrganizerStatusText()
+            } else {
+                organizeTopicsNow(manual = true)
+            }
+        }
         // Resumo do dia + iniciativa ao abrir (itens 1 e 3).
         if (Lista4.dailySummaryEnabled(context) &&
             CommandToggles.isOn(context, "resumo_dia")
@@ -2149,8 +2417,11 @@ fun ChatApp() {
                 "arquivo_editavel {titulo, conteudo}, " +
                 "projeto {acao, nome, instrucoes, " +
                 "memoria}, foco_pesquisa {foco}, " +
-                "organizar_topicos {}. Tarefa longa: " +
-                "segundo plano e avisar; antes de tarefa " +
+                "organizar_topicos {acao} (acao=organizar " +
+                "para organizar; acao=consultar quando ele " +
+                "perguntar se já organizou/falta muito — " +
+                "consultar NÃO lança de novo). Tarefa " +
+                "longa: segundo plano e avisar; antes de tarefa " +
                 "longa de vários passos: plano_tarefa e " +
                 "esperar aprovação; sequência que acertou: " +
                 "propor_habilidade; pergunta sobre " +
@@ -3366,8 +3637,30 @@ fun ChatApp() {
             var finalSpeech = ""
             var steps = 0
             var jsonRepairAttempts = 0
+            // v3.22.1: teto de tempo do turno e troca
+            // automática em 429 também na chamada comum,
+            // com status visível enquanto espera.
+            val turnStartedAt = System.currentTimeMillis()
+            var activeCallProvider = currentProvider()
+            var activeCallModel = currentModel()
+            val triedCallProviders = mutableSetOf(
+                activeCallProvider.id
+            )
             while (currentCallActive && gen == callGeneration && steps < 30) {
+                if (System.currentTimeMillis() -
+                    turnStartedAt > 6 * 60_000L
+                ) {
+                    finalSpeech = "Parei este turno porque " +
+                        "passou de 6 minutos esperando o " +
+                        "modelo. Me diga como quer continuar."
+                    FailureLog.recordDetailed(
+                        context, spoken, finalSpeech
+                    )
+                    break
+                }
                 steps++
+                callStatus = "Pensando... (" +
+                    activeCallProvider.name + ")"
                 var reply = ""
                 var error: String? = null
                 var visionAttached = false
@@ -3511,30 +3804,117 @@ fun ChatApp() {
                     )
                     syncNoteForCommon = ""
                 }
-                try {
-                    ChatApi.streamChat(
-                        provider = currentProvider(),
-                        apiKey = store.getKey(currentProvider().id).orEmpty(),
-                        accountId = store.getExtra(
-                            currentProvider().id
-                        ),
-                        model = currentModel(),
-                        agent = freshAgent(),
-                        history = history.toList(),
-                        webSearch = false,
-                        temperature = temperature,
-                        memoryText = memoryText,
-                        brainText = brainText(),
-                        extraWebContext = PhoneControl.commonCallInstruction(context)
-                    ).collect { event ->
-                        when (event) {
-                            is StreamEvent.Delta -> Unit
-                            is StreamEvent.Done -> reply = event.fullText
-                            is StreamEvent.Error -> error = event.messagePt
+                var errorCode = 0
+                while (true) {
+                    reply = ""
+                    error = null
+                    errorCode = 0
+                    try {
+                        val completed =
+                            kotlinx.coroutines.withTimeoutOrNull(
+                                150_000L
+                            ) {
+                                ChatApi.streamChat(
+                                    provider = activeCallProvider,
+                                    apiKey = store.getKey(
+                                        activeCallProvider.id
+                                    ).orEmpty(),
+                                    accountId = store.getExtra(
+                                        activeCallProvider.id
+                                    ),
+                                    model = activeCallModel,
+                                    agent = freshAgent(),
+                                    history = history.toList(),
+                                    webSearch = false,
+                                    temperature = temperature,
+                                    memoryText = memoryText,
+                                    brainText = brainText(),
+                                    extraWebContext =
+                                        PhoneControl
+                                            .commonCallInstruction(
+                                                context
+                                            )
+                                ).collect { event ->
+                                    when (event) {
+                                        is StreamEvent.Delta ->
+                                            Unit
+                                        is StreamEvent.Done ->
+                                            reply = event.fullText
+                                        is StreamEvent.Error -> {
+                                            error = event.messagePt
+                                            errorCode = event.code
+                                        }
+                                    }
+                                }
+                                true
+                            }
+                        if (completed == null) {
+                            error = "o " +
+                                activeCallProvider.name +
+                                " demorou mais de 2 minutos " +
+                                "e meio para responder."
                         }
+                    } catch (
+                        e: kotlinx.coroutines
+                            .CancellationException
+                    ) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message
+                            ?: "erro ao falar com o provedor"
                     }
-                } catch (e: Exception) {
-                    error = e.message ?: "erro ao falar com o provedor"
+                    // Troca automática em 429 (igual ao
+                    // texto): próximo provedor pronto, com o
+                    // modelo que ele já escolheu para ele.
+                    if (errorCode != 429 || !autoFallback ||
+                        reply.isNotBlank()
+                    ) break
+                    val candidate = PROVIDERS.firstOrNull {
+                        it.id !in triedCallProviders &&
+                            it.isReady(
+                                store.getKey(it.id),
+                                store.getExtra(it.id)
+                            )
+                    } ?: break
+                    val candidateModel =
+                        modelByProvider[candidate.id]
+                            .orEmpty().let {
+                                if (it == CUSTOM_MODEL) {
+                                    customModelByProvider[
+                                        candidate.id
+                                    ].orEmpty().trim()
+                                } else it
+                            }.ifBlank {
+                                candidate.models
+                                    .firstOrNull().orEmpty()
+                            }
+                    if (candidateModel.isBlank()) {
+                        triedCallProviders.add(candidate.id)
+                        continue
+                    }
+                    triedCallProviders.add(candidate.id)
+                    callStatus = "Limite no " +
+                        activeCallProvider.name +
+                        ", tentando " + candidate.name + "..."
+                    activeCallProvider = candidate
+                    activeCallModel = candidateModel
+                    // Reserva sem visão não recebe a imagem.
+                    val candidateSeesImage =
+                        candidate.id == "gemini" || Regex(
+                            "gemini|vision|-vl|vl-|gpt-4o|" +
+                                "claude|pixtral|llava|" +
+                                "qwen.*vl|internvl|minicpm-v"
+                        ).containsMatchIn(
+                            candidateModel.lowercase()
+                        )
+                    if (!candidateSeesImage) {
+                        history.removeAll {
+                            it.text.startsWith(
+                                "[Imagem atual da tela"
+                            )
+                        }
+                        visionAttached = false
+                    }
                 }
                 if (!currentCallActive || gen != callGeneration) {
                     ScreenVision.hideIndicator()
@@ -3563,8 +3943,8 @@ fun ChatApp() {
                 }
                 if (error != null || reply.isBlank()) {
                     finalSpeech = "Não consegui responder agora pelo " +
-                        currentProvider().name + " (" +
-                        currentModel().ifBlank { "sem modelo" } + "): " +
+                        activeCallProvider.name + " (" +
+                        activeCallModel.ifBlank { "sem modelo" } + "): " +
                         (error ?: "o modelo não respondeu.")
                     FailureLog.recordDetailed(context, spoken, finalSpeech)
                     break
@@ -3602,8 +3982,8 @@ fun ChatApp() {
                     if (looksLikeJson) {
                         FailureLog.recordDetailed(
                             context, spoken,
-                            "O modelo " + currentProvider().name +
-                                " (" + currentModel() + ") respondeu " +
+                            "O modelo " + activeCallProvider.name +
+                                " (" + activeCallModel + ") respondeu " +
                                 "fora do formato da chamada duas vezes."
                         )
                         finalSpeech = "O modelo respondeu fora do " +
@@ -16420,6 +16800,31 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Organizador de tópicos arrumado (v3.22.1)",
+        "O organizador de tópicos agora roda um por vez, " +
+            "com estado guardado: perguntar \"já organizou?\" " +
+            "só consulta e responde o estado real (rodando " +
+            "desde quando, terminou, falhou e por quê, " +
+            "quantas mensagens faltam), sem lançar a " +
+            "organização de novo. Ele pausa durante a " +
+            "chamada para não disputar o provedor com a " +
+            "ligação e continua depois que você desliga. " +
+            "Se falhar ou o modelo responder fora do " +
+            "formato, o erro aparece na conversa e entra " +
+            "no Não consegui, com espera antes de tentar " +
+            "de novo em vez de redisparar a cada mensagem. " +
+            "Quando termina, avisa na conversa. Na chamada " +
+            "comum, limite do provedor (429) agora troca " +
+            "automaticamente para o próximo provedor " +
+            "pronto, igual à conversa por texto, com o " +
+            "status mostrando quem está respondendo; cada " +
+            "resposta tem teto de espera e o turno inteiro " +
+            "tem teto de tempo, com o erro aparecendo com " +
+            "a causa. Nada foi removido: tópicos, chamada, " +
+            "celular, TV, notebook, pesquisa, memória, " +
+            "agentes e modos continuam."
+    )
     Aviso(
         "Chamada simplificada (v3.22.0)",
         "Quem atende a chamada agora é o provedor e o " +

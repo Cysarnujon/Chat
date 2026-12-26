@@ -204,7 +204,7 @@ object PhoneControl {
      * Sem callback ou texto vazio, erro honesto.
      */
     @Volatile
-    var onOrganizeTopics: (() -> String)? = null
+    var onOrganizeTopics: ((String) -> String)? = null
 
     /** Proposta de habilidade aguardando o "Sim" dele. */
     @Volatile
@@ -2231,10 +2231,18 @@ object PhoneControl {
                 tool(
                     "organizar_topicos",
                     "Organiza as conversas dele por assunto " +
-                        "(tópicos), em segundo plano. Use " +
-                        "quando ele pedir para organizar as " +
-                        "conversas/assuntos.",
-                    JSONObject()
+                        "(tópicos), em segundo plano, com " +
+                        "acao=organizar. Se ele perguntar se " +
+                        "já organizou, se terminou ou se " +
+                        "falta muito, use acao=consultar: só " +
+                        "consulta o estado real, sem lançar " +
+                        "a organização de novo.",
+                    JSONObject().put(
+                        "acao",
+                        strProp(
+                            "organizar ou consultar"
+                        )
+                    )
                 )
             )
             .put(
@@ -2424,7 +2432,10 @@ object PhoneControl {
             "antiga = buscar_conversas; comparar fontes = " +
             "pesquisa_profunda; guardar texto = arquivo_editavel; " +
             "assunto próprio = projeto; foco = foco_pesquisa; " +
-            "organizar = organizar_topicos; resumo = resumo_do_dia. " +
+            "organizar = organizar_topicos {acao=organizar}; " +
+            "\"já organizou?\" = organizar_topicos " +
+            "{acao=consultar} (só consulta, não relança); " +
+            "resumo = resumo_do_dia. " +
             "Ferramenta em perguntar: o aplicativo pede o Sim."
 
     /**
@@ -2579,7 +2590,7 @@ object PhoneControl {
             "propor_correcao_habilidade {nome,conteudo,confirmado}; plano_tarefa {passos}; " +
             "pesquisa_profunda {consulta,confirmado}; buscar_conversas {consulta}; " +
             "arquivo_editavel {titulo,conteudo,id}; projeto {acao,nome,instrucoes,memoria}; " +
-            "foco_pesquisa {foco}; organizar_topicos {}; pedir_permissao {}. " +
+            "foco_pesquisa {foco}; organizar_topicos {acao}; pedir_permissao {}. " +
             "navegar_app destinos: conversa, barra_lateral, fechar_barra, nova_conversa, " +
             "configuracoes, provedores, personalizacao, pasta, cerebro, voz, controle, " +
             "comandos, comandos_ativos, nao_consegui, mandar_lista_trevor, " +
@@ -3531,7 +3542,7 @@ object PhoneControl {
                 "foco_pesquisa" -> researchFocusTool(
                     context, args
                 )
-                "organizar_topicos" -> organizeTopicsTool()
+                "organizar_topicos" -> organizeTopicsTool(args)
                 "atualizar_aplicativo" -> updateApp(
                     context, stepId
                 )
@@ -3830,7 +3841,10 @@ object PhoneControl {
                 else -> "Listando os projetos..."
             }
             "foco_pesquisa" -> "Ajustando o foco da pesquisa..."
-            "organizar_topicos" -> "Organizando os tópicos..."
+            "organizar_topicos" -> if (
+                args.optString("acao") == "consultar"
+            ) "Consultando a organização dos tópicos..."
+            else "Organizando os tópicos..."
             else -> "Controlando o celular..."
         }
 
@@ -5121,7 +5135,7 @@ object PhoneControl {
      * Organizar tópicos (item 17): quem roda o organizador é
      * a tela principal, via callback.
      */
-    private fun organizeTopicsTool(): JSONObject {
+    private fun organizeTopicsTool(args: JSONObject): JSONObject {
         val callback = onOrganizeTopics ?: return result(
             false,
             "A organização de tópicos ainda não está " +
@@ -5129,8 +5143,11 @@ object PhoneControl {
                 "isso com honestidade.",
             extra = JSONObject().put("verificado", true)
         )
+        val acao = args.optString("acao")
+            .trim().lowercase()
+            .let { if (it == "consultar") it else "organizar" }
         val text = try {
-            callback.invoke().trim()
+            callback.invoke(acao).trim()
         } catch (e: Exception) {
             return result(
                 false,

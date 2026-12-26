@@ -1019,6 +1019,72 @@ object Lista4 {
             .apply()
     }
 
+    /**
+     * Estado do organizador de tópicos (v3.22.1): um só, guardado,
+     * para "já organizou?" responder com o estado real sem lançar
+     * trabalho novo. [status]: "parado", "rodando", "pronto" ou
+     * "erro". [attempts] = falhas seguidas; [nextRetryAt] = quando
+     * pode tentar de novo (cooldown, para não redisparar a cada
+     * mensagem nem disputar o provedor com a chamada).
+     */
+    data class TopicsOrganizerState(
+        val status: String = "parado",
+        val startedAt: Long = 0L,
+        val finishedAt: Long = 0L,
+        val message: String = "",
+        val attempts: Int = 0,
+        val nextRetryAt: Long = 0L
+    )
+
+    @Synchronized
+    fun topicsOrganizerState(context: Context): TopicsOrganizerState {
+        val p = prefs(context)
+        return TopicsOrganizerState(
+            status = p.getString("topics_org_status", "parado")
+                ?: "parado",
+            startedAt = p.getLong("topics_org_started", 0L),
+            finishedAt = p.getLong("topics_org_finished", 0L),
+            message = p.getString("topics_org_message", "") ?: "",
+            attempts = p.getInt("topics_org_attempts", 0)
+                .coerceAtLeast(0),
+            nextRetryAt = p.getLong("topics_org_next_retry", 0L)
+        )
+    }
+
+    @Synchronized
+    fun saveTopicsOrganizerState(
+        context: Context,
+        state: TopicsOrganizerState
+    ) {
+        prefs(context).edit()
+            .putString("topics_org_status", state.status)
+            .putLong("topics_org_started", state.startedAt)
+            .putLong("topics_org_finished", state.finishedAt)
+            .putString(
+                "topics_org_message", state.message.take(600)
+            )
+            .putInt("topics_org_attempts", state.attempts)
+            .putLong("topics_org_next_retry", state.nextRetryAt)
+            .apply()
+    }
+
+    /**
+     * Tira da fila só as mensagens do lote organizado (uma
+     * ocorrência de cada), sem apagar o que entrou depois.
+     */
+    @Synchronized
+    fun removePendingTopicMessages(
+        context: Context,
+        batch: List<String>
+    ) {
+        val pending = pendingTopicMessages(context).toMutableList()
+        batch.forEach { pending.remove(it) }
+        val arr = JSONArray()
+        pending.takeLast(MAX_PENDING_TOPIC_MSGS)
+            .forEach { arr.put(it) }
+        saveArray(context, "pending_topic_messages", arr)
+    }
+
     // ---------- plano numerado ----------
 
     /** Plano atual, na ordem dos passos. */

@@ -51,6 +51,12 @@ data class ChatMessage(
     val reaction: String = "",
     /** Ações executadas ligadas a esta resposta (v3.6), expansível. */
     val actions: List<String> = emptyList(),
+    /**
+     * Estado final das execuções desta resposta (v3.23.27):
+     * "Terminou", "Parou por erro: ..." ou "Esperando sua
+     * confirmação". Vazio quando não houve execução.
+     */
+    val execStatus: String = "",
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -104,7 +110,10 @@ fun conversationsToJson(list: List<Conversation>): String {
             }
             if (m.reaction.isNotBlank()) mo.put("reaction", m.reaction)
             if (m.actions.isNotEmpty()) {
-                mo.put("actions", JSONArray(m.actions.take(30)))
+                mo.put("actions", JSONArray(m.actions.take(200)))
+            }
+            if (m.execStatus.isNotBlank()) {
+                mo.put("execStatus", m.execStatus)
             }
             if (m.highlights.isNotEmpty()) {
                 val hs = JSONArray()
@@ -184,6 +193,7 @@ fun conversationsFromJson(json: String?): MutableList<Conversation> {
                         audioDurationMs = mo.optLong("audioDurationMs", 0),
                         hiddenTranscript = mo.optString("hiddenTranscript").ifBlank { null },
                         reaction = mo.optString("reaction"),
+                        execStatus = mo.optString("execStatus"),
                         actions = run {
                             val aa = mo.optJSONArray("actions") ?: JSONArray()
                             (0 until aa.length()).map { aa.optString(it) }

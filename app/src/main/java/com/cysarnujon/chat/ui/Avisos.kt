@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.27" to "Execuções claras e sem limite: ela continua até terminar, sem teto de 12 ações; bloco com cerca de 5 itens, rolagem dentro dele e opção de expandir; detalhe de cada execução ao tocar, em tempo real e depois; sinal de Terminou, Parou por erro ou Esperando sua confirmação. GitHub: leitura por partes, busca com trecho e recusa que ensina o trecho certo.",
         "v3.23.26" to "Resgate do JSON de ação: aspa ou chave a mais ou a menos no fim não quebra mais a ação nem aparece cru na conversa; ela conserta a pontuação, tenta de novo sozinha 1 vez e só então avisa. Aba nas Configurações é código da tela, não arquivo .md.",
         "v3.23.25" to "Ela cria arquivo novo pelo GitHub: na mesma proposta, marcado como novo, conteúdo inteiro para você conferir antes do Sim; no máximo 4 por proposta, nunca sobrescreve arquivo que já existe.",
         "v3.23.24" to "Execuções ao vivo na conversa: todos os processos dela um embaixo do outro, fazendo, feito, não consegui e esperando sua confirmação; rodinha também na chamada.",
@@ -289,6 +290,42 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Execuções claras e sem limite (v3.23.27)",
+        "Sem teto de 12 ações por resposta: " +
+            "ela continua até terminar, e o " +
+            "botão de parar continua valendo. " +
+            "Se a mesma proposta for recusada " +
+            "2 vezes seguidas, ela para com " +
+            "aviso claro em vez de ficar em " +
+            "volta. O bloco de execuções não " +
+            "fica grande: mostra cerca de 5 " +
+            "itens por vez, com rolagem dentro " +
+            "dele e opção de expandir para ver " +
+            "tudo; o item que está fazendo " +
+            "fica sempre visível. Vale para o " +
+            "cartão ao vivo e para a lista " +
+            "Executou N ações. Qualquer " +
+            "execução, GitHub, celular, TV, " +
+            "notebook, busca, agentes ou " +
+            "memória, mostra em tempo real o " +
+            "que ela está pensando, buscando e " +
+            "lendo; tocando em cada ação, abre " +
+            "o detalhe guardado, sem segredo. " +
+            "Quando acaba, fica a linha de " +
+            "estado: Terminou, Parou por erro " +
+            "com o motivo, ou Esperando sua " +
+            "confirmação. JSON cru não " +
+            "aparece, nem o antigo salvo. No " +
+            "GitHub, ela lê arquivo grande por " +
+            "partes, a busca devolve as linhas " +
+            "achadas com contexto e número da " +
+            "linha, e a recusa da proposta " +
+            "mostra as linhas mais parecidas " +
+            "para ela copiar o trecho certo. " +
+            "Envio continua só com o seu Sim, " +
+            "travas iguais."
+    )
     Aviso(
         "Resgate do JSON de ação (v3.23.26)",
         "Na conversa por texto, a ação dela " +

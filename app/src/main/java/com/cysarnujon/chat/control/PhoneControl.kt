@@ -101,9 +101,14 @@ object PhoneControl {
     @Volatile
     var onUnderstandingChange: ((String) -> Unit)? = null
 
-    /** Ação executada (v3.6): entra expansível na conversa. */
+    /**
+     * Ação executada (v3.6): entra expansível na conversa,
+     * com o detalhe guardado para ele tocar e ver o que
+     * ela pediu, leu, buscou, achou ou o motivo do erro
+     * (v3.23.27). Detalhe sem segredo.
+     */
     @Volatile
-    var onActionLog: ((String) -> Unit)? = null
+    var onActionLog: ((String, String) -> Unit)? = null
 
     /** Confirmação sensível pendente (v3.6): botões Sim/Não. */
     @Volatile
@@ -2226,9 +2231,14 @@ object PhoneControl {
                         "no GitHub (repositório " +
                         "Cysarnujon/Chat), só leitura: " +
                         "acao=listar lista arquivos de uma " +
-                        "pasta; acao=ler lê 1 arquivo; " +
-                        "acao=buscar procura um nome/trecho " +
-                        "no código; acao=status vê se a " +
+                        "pasta; acao=ler lê 1 arquivo, por " +
+                        "partes em arquivo grande com " +
+                        "linha_inicio e " +
+                        "quantidade_linhas; acao=buscar " +
+                        "procura um nome/trecho no código " +
+                        "e devolve as linhas achadas com " +
+                        "contexto e número da linha; " +
+                        "acao=status vê se a " +
                         "compilação da Actions deu certo, " +
                         "falhou ou ainda está rodando, com " +
                         "a última versão publicada. Use " +
@@ -2257,6 +2267,22 @@ object PhoneControl {
                             strProp(
                                 "Nome/trecho para buscar " +
                                     "no código"
+                            )
+                        )
+                        .put(
+                            "linha_inicio",
+                            numProp(
+                                "Em acao=ler de arquivo " +
+                                    "grande: linha onde " +
+                                    "começar a leitura"
+                            )
+                        )
+                        .put(
+                            "quantidade_linhas",
+                            numProp(
+                                "Em acao=ler por partes: " +
+                                    "quantas linhas ler " +
+                                    "(ex.: 200)"
                             )
                         ),
                     listOf("acao")
@@ -2558,7 +2584,11 @@ object PhoneControl {
             "Configurações, na seção GitHub; nunca diga " +
             "que não tem acesso sem antes usar github_ler " +
             "e ouvir a resposta dela. Corrigir o aplicativo: " +
-            "github_ler para listar/buscar/ler o código, " +
+            "github_ler para listar/buscar/ler o código " +
+            "(arquivo grande: buscar devolve as linhas " +
+            "com número, ler por partes com linha_inicio " +
+            "e quantidade_linhas; nunca invente trecho " +
+            "que não viu), " +
             "github_propor_correcao mostrando o que muda " +
             "(arquivo novo: item com novo=true e conteudo " +
             "inteiro, no máximo 4 por proposta e 20.000 " +
@@ -2732,7 +2762,8 @@ object PhoneControl {
             "propor_correcao_habilidade {nome,conteudo,confirmado}; plano_tarefa {passos}; " +
             "pesquisa_profunda {consulta,confirmado}; buscar_conversas {consulta}; " +
             "foco_pesquisa {foco}; organizar_topicos {acao}; " +
-            "github_ler {acao,caminho,consulta}; " +
+            "github_ler {acao,caminho,consulta," +
+            "linha_inicio,quantidade_linhas}; " +
             "github_propor_correcao {resumo,mensagem_commit,alteracoes}; " +
             "github_enviar_correcao {confirmado}; pedir_permissao {}. " +
             "navegar_app destinos: conversa, barra_lateral, fechar_barra, nova_conversa, " +
@@ -3058,7 +3089,12 @@ object PhoneControl {
                                         "Não consegui: " +
                                             "instalar a v" +
                                             release.version
-                                    }
+                                    },
+                                    "Versão anterior: " +
+                                        "$installed\n" +
+                                        "Versão nova: " +
+                                        "${release.version}\n" +
+                                        message
                                 )
                             } catch (_: Exception) {
                             }
@@ -3353,7 +3389,18 @@ object PhoneControl {
                 outcome.optBoolean("ok", false) -> "Feito: $raw"
                 else -> "Não consegui: $raw"
             }
-            try { onActionLog?.invoke(entry) } catch (_: Exception) {}
+            try {
+                onActionLog?.invoke(
+                    entry,
+                    listOf(
+                        "O que ela fez: " +
+                            describeAction(name, args),
+                        stepOrigin(name, args, outcome),
+                        stepDetail(name, outcome)
+                    ).filter { it.isNotBlank() }
+                        .joinToString("\n\n")
+                )
+            } catch (_: Exception) {}
             if (outcome.optBoolean("precisa_confirmacao", false)) {
                 try { onConfirmationNeeded?.invoke(raw) } catch (_: Exception) {}
             }

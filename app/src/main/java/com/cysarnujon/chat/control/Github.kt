@@ -408,28 +408,87 @@ object GithubTools {
             false, "Não consegui ler $path.",
             JSONObject().put("verificado", true)
         )
+        // Leitura por partes (v3.23.27): arquivo grande não
+        // é parede. linha_inicio/quantidade_linhas pedem o
+        // pedaço certo; sem isso, os primeiros 30.000
+        // caracteres, avisando o total e como continuar.
+        val allLines = file.text.split("\n")
+        val totalLines = allLines.size
+        val startLine = listOf(
+            "linha_inicio", "inicio_linha", "linha",
+            "comecar_na_linha"
+        ).firstNotNullOfOrNull { key ->
+            args.optInt(key, 0).takeIf { it > 0 }
+        }
+        val lineCount = listOf(
+            "quantidade_linhas", "linhas", "quantidade"
+        ).firstNotNullOfOrNull { key ->
+            args.optInt(key, 0).takeIf { it > 0 }
+        } ?: 200
         val maxChars = 30_000
+        if (startLine != null) {
+            val from = (startLine - 1).coerceIn(0, totalLines)
+            val to = (from + lineCount).coerceAtMost(totalLines)
+            var shown = allLines.subList(from, to)
+                .mapIndexed { i, line ->
+                    "${from + i + 1}: $line"
+                }.joinToString("\n")
+            var shownTo = to
+            if (shown.length > maxChars) {
+                shown = shown.take(maxChars)
+                shownTo = from + shown.count { it == '\n' } + 1
+            }
+            val rest = if (shownTo < totalLines) {
+                "\n[continua: peça acao=ler caminho=" +
+                    "$path linha_inicio=${shownTo + 1} " +
+                    "quantidade_linhas=$lineCount]"
+            } else {
+                "\n[fim do arquivo]"
+            }
+            return result(
+                true,
+                "Arquivo ${file.path} (linhas " +
+                    "${from + 1} a $shownTo de " +
+                    "$totalLines linhas, " +
+                    "${file.text.length} caracteres):\n" +
+                    shown + rest,
+                JSONObject()
+                    .put("detalhe", shown.take(6000))
+                    .put("caminho", file.path)
+                    .put("total_linhas", totalLines)
+            )
+        }
         val shown = file.text.take(maxChars)
         val truncated = file.text.length > maxChars
+        val shownLines = shown.count { it == '\n' } + 1
         return result(
             true,
             "Arquivo ${file.path} " +
-                "(${file.text.length} caracteres" +
+                "(${file.text.length} caracteres, " +
+                "$totalLines linhas" +
                 (if (truncated) {
-                    ", mostrando os primeiros $maxChars"
+                    ", mostrando o começo até a " +
+                        "linha $shownLines"
                 } else {
                     ""
                 }) + "):\n$shown" +
                 if (truncated) {
-                    "\n[arquivo cortado nesta leitura; " +
-                        "busque o trecho certo antes de " +
-                        "propor correção]"
+                    "\n[arquivo cortado nesta leitura: " +
+                        "ele tem $totalLines linhas. " +
+                        "Para ver o resto, peça acao=ler " +
+                        "caminho=$path " +
+                        "linha_inicio=${shownLines + 1} " +
+                        "quantidade_linhas=200, ou " +
+                        "acao=buscar com o nome/trecho " +
+                        "para achar a linha certa. " +
+                        "Não invente trecho que não viu.]"
                 } else {
                     ""
                 },
             JSONObject()
                 .put("detalhe", shown.take(6000))
                 .put("caminho", file.path)
+                .put("total_linhas", totalLines)
         )
     }
 
@@ -468,20 +527,71 @@ object GithubTools {
                 JSONObject().put("detalhe", "Sem resultado.")
             )
         }
-        val lines = mutableListOf<String>()
+        // Busca com trecho (v3.23.27): devolve as linhas
+        // achadas com contexto e número da linha, para ela
+        // copiar o trecho exato sem ler o arquivo inteiro.
+        val paths = mutableListOf<String>()
         for (i in 0 until items.length()) {
             val item = items.optJSONObject(i) ?: continue
-            lines.add(item.optString("path"))
+            val path = item.optString("path")
+            if (path.isNotBlank() && path !in paths) {
+                paths.add(path)
+            }
         }
+        val blocks = mutableListOf<String>()
+        var budget = 12_000
+        for (path in paths.take(5)) {
+            if (budget <= 0) break
+            val (file, _) = fetchFile(token, path)
+            if (file == null) {
+                blocks.add("$path (não consegui abrir)")
+                continue
+            }
+            val fileLines = file.text.split("\n")
+            val hits = fileLines.indices.filter { i ->
+                fileLines[i].contains(query, ignoreCase = true)
+            }.take(3)
+            if (hits.isEmpty()) {
+                blocks.add(
+                    "$path (achado pelo GitHub, mas a " +
+                        "linha exata não veio; leia por " +
+                        "partes com linha_inicio)"
+                )
+                continue
+            }
+            val sb = StringBuilder()
+            sb.append(path).append(" (")
+                .append(fileLines.size).append(" linhas)")
+            for (hit in hits) {
+                sb.append("\n-- linha ").append(hit + 1)
+                    .append(" --")
+                val from = (hit - 2).coerceAtLeast(0)
+                val to = (hit + 2)
+                    .coerceAtMost(fileLines.lastIndex)
+                for (i in from..to) {
+                    sb.append("\n").append(i + 1)
+                        .append(": ").append(fileLines[i])
+                }
+            }
+            val block = sb.toString().take(budget)
+            budget -= block.length
+            blocks.add(block)
+        }
+        val extra = if (paths.size > 5) {
+            "\nE mais ${paths.size - 5} arquivos: " +
+                paths.drop(5).joinToString(", ")
+        } else {
+            ""
+        }
+        val body = "Achei \"$query\" com trecho:\n" +
+            blocks.joinToString("\n\n") + extra +
+            "\nCopie o trecho exato daqui ou leia o " +
+            "arquivo por partes (acao=ler com " +
+            "linha_inicio perto da linha achada) " +
+            "antes de propor. Não invente trecho."
         return result(
-            true,
-            "Achei \"$query\" nestes arquivos:\n" +
-                lines.joinToString("\n") +
-                "\nLeia o arquivo certo com acao=ler " +
-                "antes de propor correção.",
-            JSONObject().put(
-                "detalhe", lines.joinToString("\n")
-            )
+            true, body,
+            JSONObject().put("detalhe", body.take(6000))
         )
     }
 
@@ -832,21 +942,87 @@ object GithubTools {
                 val occurrences = current
                     .split(oldPart).size - 1
                 if (occurrences != 1) {
+                    // Recusa que ensina (v3.23.27):
+                    // motivo exato, com as linhas
+                    // certas para ela copiar.
+                    val fileLines = current.split("\n")
+                    val teaching = if (occurrences == 0) {
+                        val wanted = oldPart.lines()
+                            .map { it.trim() }
+                            .filter { it.length >= 4 }
+                        val scored = fileLines.indices
+                            .map { i ->
+                                val line = fileLines[i].trim()
+                                val score = wanted.count { w ->
+                                    line.isNotBlank() &&
+                                        (line.contains(w) ||
+                                            w.contains(line))
+                                }
+                                i to score
+                            }
+                            .filter { it.second > 0 }
+                            .sortedByDescending { it.second }
+                            .take(5)
+                        if (scored.isEmpty()) {
+                            "não foi achado no arquivo " +
+                                "de hoje, e nenhuma linha " +
+                                "parecida apareceu. Busque " +
+                                "com acao=buscar ou leia " +
+                                "por partes com " +
+                                "linha_inicio; não invente " +
+                                "trecho que não viu."
+                        } else {
+                            "não foi achado no arquivo " +
+                                "de hoje. Linhas mais " +
+                                "parecidas (copie o trecho " +
+                                "exato daqui, com as " +
+                                "linhas ao redor):\n" +
+                                scored.joinToString("\n") {
+                                    (i, _) ->
+                                    val from = (i - 1)
+                                        .coerceAtLeast(0)
+                                    val to = (i + 1)
+                                        .coerceAtMost(
+                                            fileLines.lastIndex
+                                        )
+                                    (from..to).joinToString(
+                                        "\n"
+                                    ) { j ->
+                                        "${j + 1}: " +
+                                            fileLines[j]
+                                    }
+                                }
+                        }
+                    } else {
+                        val starts = mutableListOf<Int>()
+                        var idx = current.indexOf(oldPart)
+                        while (idx >= 0) {
+                            starts.add(
+                                current.take(idx)
+                                    .count { it == '\n' } + 1
+                            )
+                            idx = current.indexOf(
+                                oldPart, idx + 1
+                            )
+                        }
+                        "aparece $occurrences vezes, " +
+                            "começando nas linhas " +
+                            starts.joinToString(", ") +
+                            "; inclua mais linhas ao " +
+                            "redor para ser 1 trecho só."
+                    }
                     return result(
                         false,
                         "O trecho atual em $path " +
-                            if (occurrences == 0) {
-                                "não foi achado no arquivo " +
-                                    "de hoje. Leia o arquivo " +
-                                    "de novo e copie o trecho " +
-                                    "exato."
-                            } else {
-                                "aparece $occurrences vezes; " +
-                                    "inclua mais linhas ao " +
-                                    "redor para ser 1 trecho só."
-                            } +
+                            teaching +
                             " Nada foi enviado.",
-                        JSONObject().put("verificado", true)
+                        JSONObject()
+                            .put("verificado", true)
+                            .put(
+                                "detalhe",
+                                "Trecho recusado em " +
+                                    "$path: " + teaching
+                            )
                     )
                 }
                 byPath[path] = current.replace(oldPart, newPart)

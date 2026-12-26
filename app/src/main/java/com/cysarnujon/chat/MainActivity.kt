@@ -627,6 +627,17 @@ private fun stripJsonFence(text: String): String {
     return t
 }
 
+/** Separador título/detalhe da ação guardada (v3.23.27). */
+private const val ACTION_DETAIL_SEP = "\u0001DETALHE\u0001"
+
+/** Título da ação guardada, sem o detalhe. */
+private fun actionTitleOf(entry: String): String =
+    entry.substringBefore(ACTION_DETAIL_SEP)
+
+/** Detalhe guardado da ação, para abrir ao tocar. */
+private fun actionDetailOf(entry: String): String =
+    entry.substringAfter(ACTION_DETAIL_SEP, "")
+
 /** O texto tenta ser uma ação em JSON (mesmo que inválida)? */
 private fun attemptedActionJson(text: String): Boolean {
     val t = stripJsonFence(text)
@@ -1067,11 +1078,19 @@ fun ChatApp() {
         PhoneControl.onUnderstandingChange = { line ->
             scope.launch { understandingLine = line }
         }
-        PhoneControl.onActionLog = { entry ->
+        PhoneControl.onActionLog = { entry, detail ->
             scope.launch {
-                if (entry !in pendingCallActions) {
-                    pendingCallActions.add(entry)
-                }
+                // Detalhe guardado junto da ação
+                // (v3.23.27), separado por marcador
+                // raro; a tela abre ao tocar. Sem
+                // segredo: limpo e cortado aqui.
+                val cleanDetail = ActionSteps
+                    .sanitizeDetail(detail).take(1400)
+                pendingCallActions.add(
+                    if (cleanDetail.isBlank()) entry
+                    else entry + ACTION_DETAIL_SEP +
+                        cleanDetail
+                )
                 // Ela te chama (v3.6): erro em segundo plano
                 // avisa sem ele precisar perguntar; modo
                 // quieta/vídeo/espera = aviso silencioso.
@@ -2539,13 +2558,15 @@ fun ChatApp() {
 
             fun appendAssistant(
                 text: String, via: String?,
-                actions: List<String> = emptyList()
+                actions: List<String> = emptyList(),
+                execStatus: String = ""
             ) {
                 conv.messages.add(
                     ChatMessage(
                         role = "assistant",
                         text = extractLearnings(text),
-                        via = via, actions = actions
+                        via = via, actions = actions,
+                        execStatus = execStatus
                     )
                 )
                 conv.updatedAt = System.currentTimeMillis()
@@ -2711,8 +2732,14 @@ fun ChatApp() {
                 "para organizar; acao=consultar quando ele " +
                 "perguntar se já organizou/falta muito — " +
                 "consultar NÃO lança de novo), " +
-                "github_ler {acao, caminho, consulta} " +
-                "(acao=listar|ler|buscar|status), " +
+                "github_ler {acao, caminho, consulta, " +
+                "linha_inicio, quantidade_linhas} " +
+                "(acao=listar|ler|buscar|status; " +
+                "arquivo grande: buscar devolve as " +
+                "linhas com número e contexto, ler " +
+                "por partes com linha_inicio e " +
+                "quantidade_linhas; nunca invente " +
+                "trecho que não viu), " +
                 "github_propor_correcao {resumo, " +
                 "mensagem_commit, alteracoes}, " +
                 "github_enviar_correcao {confirmado}. " +
@@ -2906,6 +2933,7 @@ fun ChatApp() {
                 }
             }
 
+            var loopStoppedReason = ""
             if (errorText == null) {
                 var loopHistory = textHistory
                 var steps = 0
@@ -2916,7 +2944,13 @@ fun ChatApp() {
                 // novo, aviso claro e registro no Não
                 // consegui.
                 var actionRetryUsed = false
-                while (steps < 12) {
+                // Sem limite de ações (v3.23.27, pedido
+                // dele): continua até terminar. Trava
+                // contra volta: mesma proposta recusada
+                // 2 vezes seguidas para com aviso claro.
+                var refusedProposalStreak = 0
+                var lastRefusedProposal = ""
+                while (true) {
                     val action = extractActionJson(finalText)
                     if (action == null) {
                         if (!attemptedActionJson(finalText)) {
@@ -3046,6 +3080,42 @@ fun ChatApp() {
                         pendingCallActions.toList()
                     )
                     pendingCallActions.clear()
+                    if (name == "github_propor_correcao" &&
+                        !result.optBoolean(
+                            "precisa_confirmacao", false
+                        )
+                    ) {
+                        val proposalKey = args.toString()
+                        if (proposalKey ==
+                            lastRefusedProposal
+                        ) {
+                            refusedProposalStreak++
+                        } else {
+                            lastRefusedProposal =
+                                proposalKey
+                            refusedProposalStreak = 1
+                        }
+                        if (refusedProposalStreak >= 2) {
+                            loopStoppedReason =
+                                "a mesma proposta foi " +
+                                    "recusada 2 vezes " +
+                                    "seguidas: " +
+                                    result.optString(
+                                        "mensagem"
+                                    ).take(220)
+                            finalText = "Parei: " +
+                                loopStoppedReason +
+                                "\nNada foi enviado. " +
+                                "Me diga como quer " +
+                                "continuar."
+                            break
+                        }
+                    } else if (
+                        name == "github_propor_correcao"
+                    ) {
+                        refusedProposalStreak = 0
+                        lastRefusedProposal = ""
+                    }
                     if (result.optBoolean(
                             "precisa_confirmacao", false
                         )
@@ -3170,10 +3240,36 @@ fun ChatApp() {
                 }
             }
 
+            // JSON de ação nunca vira texto salvo
+            // (v3.23.27): se sobrou ação não executada,
+            // a conversa mostra aviso claro.
+            if (attemptedActionJson(finalText)) {
+                finalText = "Ação não executada."
+                if (loopStoppedReason.isBlank()) {
+                    loopStoppedReason =
+                        "a ação não foi executada"
+                }
+            }
+            val execStatus = when {
+                pendingChoiceLabel.isNotBlank() ||
+                    pendingLista4Text != null ||
+                    pendingAgentCreate != null ||
+                    pendingNotebookText != null ->
+                    "Esperando sua confirmação"
+                loopStoppedReason.isNotBlank() ->
+                    "Parou por erro: " + loopStoppedReason
+                errorText != null &&
+                    notebookActions.isNotEmpty() ->
+                    "Parou por erro: " +
+                        errorText.take(220)
+                notebookActions.isNotEmpty() -> "Terminou"
+                else -> ""
+            }
             when {
                 finalText.isNotEmpty() -> {
                     appendAssistant(
-                        finalText, via, notebookActions
+                        finalText, via, notebookActions,
+                        execStatus
                     )
                     if (errorText != null) addErrorMessage(errorText)
                     finish(finalText)
@@ -3181,10 +3277,27 @@ fun ChatApp() {
                 errorText != null -> {
                     sending = false
                     streamingText = ""
+                    if (notebookActions.isNotEmpty()) {
+                        appendAssistant(
+                            "Parou por erro: " +
+                                errorText.take(220),
+                            via, notebookActions,
+                            "Parou por erro: " +
+                                errorText.take(220)
+                        )
+                    }
                     addErrorMessage(errorText)
                     onAssistantDone?.invoke("")
                 }
-                else -> finish("")
+                else -> {
+                    if (notebookActions.isNotEmpty()) {
+                        appendAssistant(
+                            "Terminou.", via,
+                            notebookActions, "Terminou"
+                        )
+                    }
+                    finish("")
+                }
             }
         }
     }
@@ -10650,13 +10763,33 @@ private fun MessageList(
                         userAvatarUri = userAvatarUri, aiAvatarUri = aiAvatarUri
                     )
                 }
-                // Execuções ao vivo (v3.23.24): todos os
-                // processos desta resposta, um embaixo do
-                // outro, para ele saber se está fazendo, se
-                // parou esperando ele ou se já terminou.
-                // Só neste item da resposta chegando, sem
-                // mexer nos balões das mensagens.
+                // Execuções ao vivo (v3.23.24/27): todos
+                // os processos desta resposta, geral para
+                // qualquer execução. Bloco compacto:
+                // cerca de 5 itens, rolagem dentro dele,
+                // expandir para ver tudo, item atual
+                // sempre visível e detalhe aberto na
+                // hora; tocar em outro item abre o dele.
                 if (liveSteps.isNotEmpty()) {
+                    var liveExpandedAll by remember {
+                        mutableStateOf(false)
+                    }
+                    var liveOpenStep by remember {
+                        mutableStateOf(-1L)
+                    }
+                    val liveScroll = rememberScrollState()
+                    val lastStep = liveSteps.lastOrNull()
+                    LaunchedEffect(
+                        lastStep?.id, liveSteps.size,
+                        lastStep?.status
+                    ) {
+                        if (lastStep != null) {
+                            liveOpenStep = lastStep.id
+                        }
+                        if (!liveExpandedAll) {
+                            liveScroll.animateScrollTo(100000)
+                        }
+                    }
                     Spacer(Modifier.height(6.dp))
                     Surface(
                         shape = RoundedCornerShape(16.dp),
@@ -10668,122 +10801,219 @@ private fun MessageList(
                         Column(
                             Modifier.padding(
                                 horizontal = 12.dp, vertical = 8.dp
-                            ),
-                            verticalArrangement =
-                                Arrangement.spacedBy(5.dp)
+                            )
                         ) {
-                            liveSteps.forEach { step ->
-                                Row(
-                                    verticalAlignment =
-                                        Alignment.CenterVertically
-                                ) {
-                                    when (step.status) {
-                                        ActionSteps.Status.FAZENDO ->
-                                            CircularProgressIndicator(
-                                                modifier =
-                                                    Modifier.size(15.dp),
-                                                strokeWidth = 2.dp
+                            Column(
+                                Modifier
+                                    .then(
+                                        if (liveExpandedAll) {
+                                            Modifier
+                                        } else {
+                                            Modifier.heightIn(
+                                                max = 190.dp
                                             )
-                                        ActionSteps.Status.FEITO ->
-                                            Icon(
-                                                Icons.Filled.Check,
-                                                contentDescription =
-                                                    "Feito",
-                                                tint = Color(0xFF4ADE80),
-                                                modifier =
-                                                    Modifier.size(16.dp)
+                                        }
+                                    )
+                                    .verticalScroll(liveScroll),
+                                verticalArrangement =
+                                    Arrangement.spacedBy(5.dp)
+                            ) {
+                                liveSteps.forEach { step ->
+                                    Column {
+                                        Row(
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(
+                                                    RoundedCornerShape(8.dp)
+                                                )
+                                                .clickable {
+                                                    liveOpenStep =
+                                                        if (liveOpenStep == step.id) -1L
+                                                        else step.id
+                                                }
+                                                .padding(vertical = 2.dp)
+                                        ) {
+                                            when (step.status) {
+                                                ActionSteps.Status.FAZENDO ->
+                                                    CircularProgressIndicator(
+                                                        modifier =
+                                                            Modifier.size(15.dp),
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                ActionSteps.Status.FEITO ->
+                                                    Icon(
+                                                        Icons.Filled.Check,
+                                                        contentDescription =
+                                                            "Feito",
+                                                        tint = Color(0xFF4ADE80),
+                                                        modifier =
+                                                            Modifier.size(16.dp)
+                                                    )
+                                                ActionSteps.Status
+                                                    .NAO_CONSEGUI ->
+                                                    Icon(
+                                                        Icons.Filled.Close,
+                                                        contentDescription =
+                                                            "Não consegui",
+                                                        tint = MaterialTheme
+                                                            .colorScheme.error,
+                                                        modifier =
+                                                            Modifier.size(16.dp)
+                                                    )
+                                                ActionSteps.Status
+                                                    .CONFIRMACAO ->
+                                                    Box(
+                                                        Modifier
+                                                            .size(15.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                MaterialTheme
+                                                                    .colorScheme
+                                                                    .primary
+                                                            )
+                                                    )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                when (step.status) {
+                                                    ActionSteps.Status
+                                                        .FAZENDO ->
+                                                        "Fazendo: " +
+                                                            step.title
+                                                    ActionSteps.Status
+                                                        .NAO_CONSEGUI ->
+                                                        "Não consegui: " +
+                                                            step.title
+                                                                .removeSuffix(
+                                                                    "..."
+                                                                )
+                                                    ActionSteps.Status
+                                                        .CONFIRMACAO ->
+                                                        "Esperando sua " +
+                                                            "confirmação: " +
+                                                            step.title
+                                                                .removeSuffix(
+                                                                    "..."
+                                                                )
+                                                    ActionSteps.Status
+                                                        .FEITO ->
+                                                        step.title
+                                                            .removeSuffix("...")
+                                                },
+                                                style = MaterialTheme
+                                                    .typography.bodyMedium
+                                                    .copy(fontSize = 13.sp),
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
                                             )
-                                        ActionSteps.Status
-                                            .NAO_CONSEGUI ->
                                             Icon(
-                                                Icons.Filled.Close,
+                                                if (liveOpenStep == step.id) {
+                                                    Icons.Filled.KeyboardArrowUp
+                                                } else {
+                                                    Icons.Filled.KeyboardArrowDown
+                                                },
                                                 contentDescription =
-                                                    "Não consegui",
+                                                    "Ver detalhe da ação",
+                                                modifier = Modifier.size(16.dp),
                                                 tint = MaterialTheme
-                                                    .colorScheme.error,
-                                                modifier =
-                                                    Modifier.size(16.dp)
+                                                    .colorScheme
+                                                    .onSurfaceVariant
                                             )
-                                        ActionSteps.Status
-                                            .CONFIRMACAO ->
-                                            Box(
-                                                Modifier
-                                                    .size(15.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        MaterialTheme
-                                                            .colorScheme
-                                                            .primary
+                                        }
+                                        if (liveOpenStep == step.id) {
+                                            val detailText = listOf(
+                                                step.origin,
+                                                step.detail
+                                            ).filter {
+                                                it.isNotBlank()
+                                            }.joinToString("\n\n")
+                                                .ifBlank {
+                                                    when (step.status) {
+                                                        ActionSteps.Status.FAZENDO ->
+                                                            "Executando agora: " +
+                                                                step.title
+                                                        ActionSteps.Status.CONFIRMACAO ->
+                                                            "Parou esperando " +
+                                                                "sua confirmação."
+                                                        else ->
+                                                            "Sem detalhe " +
+                                                                "guardado desta ação."
+                                                    }
+                                                }
+                                            Text(
+                                                detailText,
+                                                style = MaterialTheme
+                                                    .typography.bodyMedium
+                                                    .copy(fontSize = 12.sp),
+                                                color = MaterialTheme
+                                                    .colorScheme
+                                                    .onSurfaceVariant,
+                                                modifier = Modifier
+                                                    .padding(
+                                                        start = 23.dp,
+                                                        top = 2.dp,
+                                                        bottom = 4.dp
                                                     )
                                             )
+                                        }
                                     }
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        when (step.status) {
-                                            ActionSteps.Status
-                                                .FAZENDO ->
-                                                "Fazendo: " +
-                                                    step.title
-                                            ActionSteps.Status
-                                                .NAO_CONSEGUI ->
-                                                "Não consegui: " +
-                                                    step.title
-                                                        .removeSuffix(
-                                                            "..."
-                                                        )
-                                            ActionSteps.Status
-                                                .CONFIRMACAO ->
-                                                "Esperando sua " +
-                                                    "confirmação: " +
-                                                    step.title
-                                                        .removeSuffix(
-                                                            "..."
-                                                        )
-                                            ActionSteps.Status
-                                                .FEITO ->
-                                                step.title
-                                                    .removeSuffix("...")
-                                        },
-                                        style = MaterialTheme
-                                            .typography.bodyMedium
-                                            .copy(fontSize = 13.sp),
-                                        color = MaterialTheme
-                                            .colorScheme
-                                            .onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                }
+                                if (liveSteps.none {
+                                        it.status ==
+                                            ActionSteps.Status.FAZENDO ||
+                                            it.status ==
+                                            ActionSteps.Status.CONFIRMACAO
+                                    }
+                                ) {
+                                    Row(
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(15.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            "Pensando no próximo passo...",
+                                            style = MaterialTheme
+                                                .typography.bodyMedium
+                                                .copy(fontSize = 13.sp),
+                                            color = MaterialTheme
+                                                .colorScheme
+                                                .onSurfaceVariant
+                                        )
+                                    }
                                 }
                             }
-                            // Entre uma ação e outra, ela ainda
-                            // não terminou: o cartão continua e
-                            // diz que está pensando no próximo
-                            // passo, sem parecer travado.
-                            if (liveSteps.none {
-                                    it.status ==
-                                        ActionSteps.Status.FAZENDO ||
-                                        it.status ==
-                                        ActionSteps.Status.CONFIRMACAO
-                                }
-                            ) {
-                                Row(
-                                    verticalAlignment =
-                                        Alignment.CenterVertically
-                                ) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(15.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        "Pensando no próximo passo...",
-                                        style = MaterialTheme
-                                            .typography.bodyMedium
-                                            .copy(fontSize = 13.sp),
-                                        color = MaterialTheme
-                                            .colorScheme
-                                            .onSurfaceVariant
-                                    )
-                                }
+                            if (liveSteps.size > 5) {
+                                Text(
+                                    if (liveExpandedAll) {
+                                        "Recolher bloco"
+                                    } else {
+                                        "Expandir para ver tudo " +
+                                            "(${liveSteps.size} itens)"
+                                    },
+                                    style = MaterialTheme
+                                        .typography.bodyMedium
+                                        .copy(fontSize = 13.sp),
+                                    color = MaterialTheme
+                                        .colorScheme.primary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            liveExpandedAll =
+                                                !liveExpandedAll
+                                        }
+                                        .padding(
+                                            vertical = 4.dp,
+                                            horizontal = 2.dp
+                                        )
+                                )
                             }
                         }
                     }
@@ -10903,6 +11133,15 @@ private fun MessageBubble(
 ) {
     val isUser = msg.role == "user"
     val isError = msg.role == "error"
+    // JSON de ação salvo antigo (v3.23.27): nunca cru na
+    // tela; o dado guardado não é apagado.
+    val displayText = if (!isUser && !isError &&
+        attemptedActionJson(msg.text)
+    ) {
+        "Ação não executada."
+    } else {
+        msg.text
+    }
     val authorLabel = if (isUser) "Você" else "IA"
     val canQuote = onQuoteMessage != null && !isError && msg.text.isNotBlank()
 
@@ -11158,7 +11397,7 @@ private fun MessageBubble(
                             modifier = Modifier.align(Alignment.Start)
                         )
                     }
-                    if (msg.text.isNotEmpty()) {
+                    if (displayText.isNotEmpty()) {
                         val codeBg = MaterialTheme.colorScheme.surfaceVariant
                         // Texto selecionável: segurar e selecionar abre o menu
                         // Copiar / Citar trecho / Selecionar tudo.
@@ -11176,17 +11415,17 @@ private fun MessageBubble(
                                     // este balão. No streaming (sem
                                     // callbacks) formata direto.
                                     text = remember(
-                                        msg.id, msg.text, msg.highlights, codeBg
+                                        msg.id, displayText, msg.highlights, codeBg
                                     ) {
                                         if (onQuoteMessage != null) {
                                             cachedBubbleText(
-                                                msg.id, msg.text,
+                                                msg.id, displayText,
                                                 msg.highlights, codeBg
                                             )
                                         } else {
                                             applyHighlights(
                                                 markdownToAnnotated(
-                                                    msg.text, codeBg
+                                                    displayText, codeBg
                                                 ),
                                                 msg.highlights
                                             )
@@ -11209,40 +11448,178 @@ private fun MessageBubble(
                             color = LocalContentColor.current.copy(alpha = 0.65f)
                         )
                     }
-                    // Ações na conversa (v3.6): recolhidas,
-                    // abre para ver o que ela fez.
-                    if (msg.actions.isNotEmpty()) {
-                        var actionsOpen by remember(msg.id) { mutableStateOf(false) }
-                        Spacer(Modifier.height(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.align(Alignment.Start)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { actionsOpen = !actionsOpen }
-                                .padding(vertical = 3.dp, horizontal = 2.dp)
-                        ) {
-                            Text(
-                                if (msg.actions.size == 1) "Executou 1 ação"
-                                else "Executou ${msg.actions.size} ações",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                                color = LocalContentColor.current.copy(alpha = 0.75f)
-                            )
-                            Icon(
-                                if (actionsOpen) Icons.Filled.KeyboardArrowUp
-                                else Icons.Filled.KeyboardArrowDown,
-                                contentDescription = if (actionsOpen) "Recolher ações" else "Ver ações",
-                                modifier = Modifier.size(17.dp),
-                                tint = LocalContentColor.current.copy(alpha = 0.75f)
-                            )
+                    // Ações na conversa (v3.6/3.23.27):
+                    // recolhidas; abrindo, bloco compacto
+                    // com cerca de 5 itens, rolagem dentro
+                    // dele, expandir para ver tudo e
+                    // detalhe de cada ação ao tocar.
+                    if (msg.actions.isNotEmpty() ||
+                        msg.execStatus.isNotBlank()
+                    ) {
+                        var actionsOpen by remember(msg.id) {
+                            mutableStateOf(false)
                         }
-                        if (actionsOpen) {
-                            msg.actions.forEach { action ->
+                        var actionsExpandedAll by remember(msg.id) {
+                            mutableStateOf(false)
+                        }
+                        var openActionIndex by remember(msg.id) {
+                            mutableStateOf(-1)
+                        }
+                        val actionsScroll = rememberScrollState()
+                        Spacer(Modifier.height(4.dp))
+                        if (msg.actions.isNotEmpty()) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.align(Alignment.Start)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { actionsOpen = !actionsOpen }
+                                    .padding(vertical = 3.dp, horizontal = 2.dp)
+                            ) {
                                 Text(
-                                    "• $action",
+                                    if (msg.actions.size == 1) "Executou 1 ação"
+                                    else "Executou ${msg.actions.size} ações",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                                    color = LocalContentColor.current.copy(alpha = 0.85f),
-                                    modifier = Modifier.align(Alignment.Start)
-                                        .padding(start = 8.dp, top = 2.dp)
+                                    color = LocalContentColor.current.copy(alpha = 0.75f)
+                                )
+                                Icon(
+                                    if (actionsOpen) Icons.Filled.KeyboardArrowUp
+                                    else Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = if (actionsOpen) "Recolher ações" else "Ver ações",
+                                    modifier = Modifier.size(17.dp),
+                                    tint = LocalContentColor.current.copy(alpha = 0.75f)
+                                )
+                            }
+                        }
+                        if (actionsOpen && msg.actions.isNotEmpty()) {
+                            Column(
+                                Modifier
+                                    .align(Alignment.Start)
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (actionsExpandedAll) {
+                                            Modifier
+                                        } else {
+                                            Modifier.heightIn(max = 190.dp)
+                                        }
+                                    )
+                                    .verticalScroll(actionsScroll)
+                                    .padding(start = 8.dp, top = 2.dp)
+                            ) {
+                                msg.actions.forEachIndexed { index, action ->
+                                    val detail = actionDetailOf(action)
+                                    Column {
+                                        Row(
+                                            verticalAlignment =
+                                                Alignment.CenterVertically,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    openActionIndex =
+                                                        if (openActionIndex == index) -1
+                                                        else index
+                                                }
+                                                .padding(vertical = 2.dp)
+                                        ) {
+                                            Text(
+                                                "• " + actionTitleOf(action),
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                                color = LocalContentColor.current.copy(alpha = 0.85f),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Icon(
+                                                if (openActionIndex == index) {
+                                                    Icons.Filled.KeyboardArrowUp
+                                                } else {
+                                                    Icons.Filled.KeyboardArrowDown
+                                                },
+                                                contentDescription =
+                                                    "Ver detalhe da ação",
+                                                modifier = Modifier.size(16.dp),
+                                                tint = LocalContentColor.current.copy(alpha = 0.7f)
+                                            )
+                                        }
+                                        if (openActionIndex == index) {
+                                            Text(
+                                                detail.ifBlank {
+                                                    "Sem detalhe guardado " +
+                                                        "desta ação."
+                                                },
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 12.sp),
+                                                color = LocalContentColor.current.copy(alpha = 0.75f),
+                                                modifier = Modifier.padding(
+                                                    start = 14.dp,
+                                                    top = 2.dp,
+                                                    bottom = 4.dp
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (msg.actions.size > 5) {
+                                Text(
+                                    if (actionsExpandedAll) {
+                                        "Recolher bloco"
+                                    } else {
+                                        "Expandir para ver tudo " +
+                                            "(${msg.actions.size} itens)"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.Start)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            actionsExpandedAll =
+                                                !actionsExpandedAll
+                                        }
+                                        .padding(
+                                            vertical = 4.dp,
+                                            horizontal = 2.dp
+                                        )
+                                )
+                            }
+                        }
+                        // Linha de estado final (v3.23.27):
+                        // sempre claro se terminou, parou
+                        // por erro ou espera confirmação.
+                        if (msg.execStatus.isNotBlank()) {
+                            val statusColor = when {
+                                msg.execStatus.startsWith(
+                                    "Parou por erro"
+                                ) -> MaterialTheme.colorScheme.error
+                                msg.execStatus.startsWith(
+                                    "Esperando"
+                                ) -> MaterialTheme.colorScheme.primary
+                                else -> Color(0xFF4ADE80)
+                            }
+                            Row(
+                                verticalAlignment =
+                                    Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .align(Alignment.Start)
+                                    .padding(top = 2.dp)
+                            ) {
+                                Icon(
+                                    when {
+                                        msg.execStatus.startsWith(
+                                            "Parou por erro"
+                                        ) -> Icons.Filled.Close
+                                        msg.execStatus.startsWith(
+                                            "Esperando"
+                                        ) -> Icons.Filled.MoreVert
+                                        else -> Icons.Filled.Check
+                                    },
+                                    contentDescription = null,
+                                    tint = statusColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    msg.execStatus,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = statusColor
                                 )
                             }
                         }

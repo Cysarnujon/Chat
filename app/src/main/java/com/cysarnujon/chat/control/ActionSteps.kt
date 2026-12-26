@@ -44,7 +44,7 @@ object ActionSteps {
 
     private const val PREFS = "action_steps"
     private const val KEY = "steps_json"
-    private const val MAX = 60
+    private const val MAX = 240
 
     private val lock = Any()
     private var nextId = 1L
@@ -54,6 +54,9 @@ object ActionSteps {
     /** Avisa a tela a cada passo novo/atualizado. */
     @Volatile
     var onStep: ((Step) -> Unit)? = null
+
+    /** Limpa segredo de um detalhe antes de guardar/mostrar. */
+    fun sanitizeDetail(text: String): String = sanitize(text)
 
     private fun sanitize(text: String): String = text
         .replace(
@@ -153,6 +156,7 @@ object ActionSteps {
             val last = steps.lastOrNull()
             if (last != null && last.side == side &&
                 last.title == cleanTitle &&
+                last.status == Status.FAZENDO &&
                 now - last.atMs < 15_000L
             ) {
                 step = last.copy(

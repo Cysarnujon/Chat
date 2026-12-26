@@ -627,6 +627,13 @@ fun GithubSection(
     val saved = !store.getKey("github").isNullOrBlank()
     var tokenInput by remember(saved) { mutableStateOf("") }
     var showToken by remember { mutableStateOf(false) }
+    var repoInput by remember {
+        mutableStateOf(
+            store.getExtra("github_repo")
+                ?.takeIf { it.isNotBlank() }
+                ?: "Cysarnujon/Chat"
+        )
+    }
 
     Column(Modifier.fillMaxWidth()) {
         Text(
@@ -769,5 +776,59 @@ fun GithubSection(
                 }) { Text("Remover") }
             }
         }
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "Repositório",
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Onde ela lê e propõe correções, no " +
+                "formato dono/repositorio. Padrão: " +
+                "Cysarnujon/Chat. A branch continua " +
+                "main. O token precisa alcançar o " +
+                "repositório escolhido.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        OutlinedTextField(
+            value = repoInput,
+            onValueChange = { repoInput = it },
+            placeholder = { Text("Cysarnujon/Chat") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(13.dp)
+        )
+        Spacer(Modifier.height(8.dp))
+        Button(
+            onClick = {
+                val value = repoInput.trim()
+                    .trim('/')
+                    .removeSuffix(".git")
+                if (value.isBlank() ||
+                    value.contains(" ") ||
+                    value.split("/")
+                        .any { it.isBlank() }
+                ) {
+                    Toast.makeText(
+                        context,
+                        "Escreva dono/repositorio, " +
+                            "ex.: Cysarnujon/Chat.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    store.setExtra("github_repo", value)
+                    repoInput = value
+                    Toast.makeText(
+                        context,
+                        "Repositório salvo: $value",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            },
+            colors = ButtonDefaults.buttonColors()
+        ) { Text("Salvar repositório") }
+
     }
 }

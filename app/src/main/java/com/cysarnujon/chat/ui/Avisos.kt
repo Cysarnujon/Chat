@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.29" to "Limitações do grupo 1 tiradas: sem teto de alterações nem de arquivos novos por proposta, arquivo novo até 200.000 caracteres, texto e código em geral, binário novo só de anexo seu, substituir arquivo inteiro, renomear e mover, repositório escolhível em Configurações, GitHub, proposta salva no aparelho em fila sem o sim expirar, o que sai e o que entra inteiro no detalhe, listar e buscar com continuação, compilação acompanhada sozinha com aviso e trecho do erro, rede com mais espera e nova tentativa, arquivo grande lido pelo caminho certo. Proteções iguais: sim antes de enviar, nunca sobrescrever como novo, nunca apagar função, workflows e segredo bloqueados.",
         "v3.23.28" to "Sim que destrava: botão, sim digitado e sim falado executam a ação guardada 1 vez; texto interno de permissão nunca aparece na conversa, vira pergunta com Sim e Não. Ação em texto solto é resgatada. Modelo escolhido no seletor é respeitado, sem rebaixar para modelo leve. Pedir gerar outra versão vai para correção pelo GitHub, não para o atalho de atualizar.",
         "v3.23.27" to "Execuções claras e sem limite: ela continua até terminar, sem teto de 12 ações; bloco com cerca de 5 itens, rolagem dentro dele e opção de expandir; detalhe de cada execução ao tocar, em tempo real e depois; sinal de Terminou, Parou por erro ou Esperando sua confirmação. GitHub: leitura por partes, busca com trecho e recusa que ensina o trecho certo.",
         "v3.23.26" to "Resgate do JSON de ação: aspa ou chave a mais ou a menos no fim não quebra mais a ação nem aparece cru na conversa; ela conserta a pontuação, tenta de novo sozinha 1 vez e só então avisa. Aba nas Configurações é código da tela, não arquivo .md.",
@@ -290,6 +291,50 @@ fun AvisosSection(
         }
         return
     }
+
+    Aviso(
+        "Limitações tiradas (v3.23.29)",
+        "Do jeito que você pediu: sem teto " +
+            "de alterações nem de arquivos novos " +
+            "por proposta; arquivo novo de texto " +
+            "até 200.000 caracteres, com o " +
+            "conteúdo inteiro para você conferir; " +
+            "texto e código em geral, não só 11 " +
+            "tipos; arquivo binário novo só vindo " +
+            "de anexo seu, com nome e tamanho " +
+            "mostrados antes do Sim, nunca " +
+            "inventado; substituir arquivo " +
+            "inteiro e renomear ou mover arquivo " +
+            "entram na proposta; repositório " +
+            "escolhível em Configurações, " +
+            "GitHub, padrão Cysarnujon/Chat, " +
+            "branch main; proposta salva no " +
+            "aparelho, em fila aguardando o seu " +
+            "Sim, sem expirar e sobrevivendo a " +
+            "fechar e abrir; o que sai e o que " +
+            "entra inteiro no detalhe, sem corte " +
+            "de 1.200 caracteres; listar, buscar " +
+            "e detalhe com continuação, sem " +
+            "corte silencioso; compilação " +
+            "acompanhada sozinha até terminar, " +
+            "com aviso do resultado e trecho do " +
+            "registro onde falhou; espera de " +
+            "rede de 30 e 120 segundos, com 1 " +
+            "nova tentativa automática; arquivo " +
+            "grande lido pelo caminho de " +
+            "arquivos grandes do GitHub. " +
+            "Proteções iguais: envio só com o " +
+            "seu Sim, nunca sobrescrever arquivo " +
+            "existente como novo, nunca apagar " +
+            "função, trecho ou arquivo, " +
+            ".github/workflows bloqueado, " +
+            "segredo ou token no conteúdo " +
+            "bloqueado, token só no aparelho e " +
+            "fora do backup, conferência de que " +
+            "o arquivo não mudou entre a " +
+            "proposta e o envio, envio direto " +
+            "na main em 1 commit."
+    )
 
     Aviso(
         "Sim que destrava e modelo respeitado (v3.23.28)",

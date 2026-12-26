@@ -289,6 +289,7 @@ import com.cysarnujon.chat.control.AgentTeam
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
 import com.cysarnujon.chat.control.FailureLog
+import com.cysarnujon.chat.control.GithubTools
 import com.cysarnujon.chat.control.Notebook
 import com.cysarnujon.chat.control.PhoneControl
 import com.cysarnujon.chat.control.PhoneControlService
@@ -1777,6 +1778,36 @@ fun ChatApp() {
         }
     }
 
+    /**
+     * Próxima proposta da fila do GitHub (v3.23.29):
+     * apresenta para o Sim/Não dele, 1 por vez.
+     */
+    fun presentNextGithubProposal(): Boolean {
+        GithubTools.touch(context)
+        val text = GithubTools.nextProposalText()
+            ?: return false
+        PhoneControl.armGithubProposal()
+        pendingLista4Text =
+            "github_propor_correcao" to "{}"
+        pendingChoiceLabel = "Confirmar?"
+        val conv = ensureConversation()
+        conv.messages.add(
+            ChatMessage(
+                role = "assistant",
+                text = "Próxima proposta da fila, " +
+                    "guardada neste aparelho:\n\n" +
+                    text +
+                    "\n\nToque em Sim ou Não " +
+                    "aqui embaixo.",
+                execStatus = "Esperando sua confirmação"
+            )
+        )
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+        return true
+    }
+
     fun runBackgroundTask(title: String, detail: String) {
         // A ferramenta já registrou a tarefa pendente: usa
         // ela mesma, sem duplicar na fila.
@@ -2892,7 +2923,9 @@ fun ChatApp() {
                 "subida de número). " +
                 "GitHub do próprio Chat: você TEM acesso " +
                 "pelo aplicativo ao repositório " +
-                "Cysarnujon/Chat quando o token está salvo " +
+                "escolhido em Configurações, GitHub " +
+                "(padrão Cysarnujon/Chat) quando o " +
+                "token está salvo " +
                 "em Configurações, na seção GitHub; nunca " +
                 "diga que não tem acesso sem antes usar " +
                 "github_ler. Corrigir o aplicativo: leia o " +
@@ -2900,10 +2933,17 @@ fun ChatApp() {
                 "(alteracoes é lista JSON: correção é " +
                 "caminho, trecho_atual exato e " +
                 "trecho_novo; arquivo novo é caminho, " +
-                "novo=true e conteudo inteiro, no máximo " +
-                "4 por proposta e 20.000 caracteres cada, " +
+                "novo=true e conteudo inteiro, sem " +
+                "teto de alterações nem de arquivos " +
+                "novos, até 200.000 caracteres cada, " +
                 "nunca sobrescrevendo arquivo que já " +
-                "existe; versão " +
+                "existe; substituir inteiro é " +
+                "substituir_inteiro=true e conteudo; " +
+                "renomear/mover é renomear_para; " +
+                "binário novo só de anexo dele é " +
+                "anexo com o nome do anexo; proposta " +
+                "salva no aparelho, em fila, sem o " +
+                "sim expirar; versão " +
                 "nova inclui subir versionCode/" +
                 "versionName e Avisos/Versões na mesma " +
                 "proposta). Aba, seção, tela ou botão " +
@@ -2917,9 +2957,14 @@ fun ChatApp() {
                 "arquivo ou documento; arquivo na raiz " +
                 "não cria aba nenhuma. Espere o sim " +
                 "dele na tela e o " +
-                "aplicativo envia; depois acompanhe com " +
-                "github_ler acao=status e conte sucesso " +
-                "com a versão ou a falha com o erro. " +
+                "aplicativo envia e acompanha a " +
+                "compilação sozinho até terminar, " +
+                "avisando por notificação; " +
+                "github_ler acao=status mostra " +
+                "sucesso com a versão ou a falha " +
+                "com o trecho do erro, e " +
+                "acao=proposta mostra a próxima " +
+                "da fila. " +
                 "Nunca .github/workflows, nunca apagar " +
                 "função, nunca pedir/mostrar token. Tarefa " +
                 "longa: segundo plano e avisar; antes de tarefa " +
@@ -3493,6 +3538,29 @@ fun ChatApp() {
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
+        // Binário para o GitHub só de anexo dele
+        // (v3.23.29): registra os anexos desta
+        // mensagem para a proposta usar exatamente
+        // o que ele mandou, nunca binário inventado.
+        if (attachments.isNotEmpty()) {
+            GithubTools.registerAttachments(
+                attachments.mapNotNull { att ->
+                    val b64 = att.dataUrl
+                        ?.substringAfter("base64,", "")
+                        ?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    val size = try {
+                        Base64.decode(b64, Base64.DEFAULT)
+                            .size.toLong()
+                    } catch (_: Exception) {
+                        return@mapNotNull null
+                    }
+                    GithubTools.RegisteredAttachment(
+                        att.name, att.mimeType, b64, size
+                    )
+                }
+            )
+        }
 
         // Sim/Não digitado destrava a pendência (v3.23.28):
         // vale igual ao botão e à fala. A mensagem dele
@@ -5961,6 +6029,12 @@ fun ChatApp() {
             if (!yes) {
                 PhoneControl.cancelSkillProposal()
                 PhoneControl.cancelGithubProposal()
+                if (pendingL4.first ==
+                    "github_propor_correcao" &&
+                    presentNextGithubProposal()
+                ) {
+                    return
+                }
                 postAssistantNote(
                     "Não fiz. Me diga o que ajustar."
                 )
@@ -6014,6 +6088,11 @@ fun ChatApp() {
                 conv.updatedAt = System.currentTimeMillis()
                 messagesVersion++
                 persistConversations()
+                if (pendingL4.first ==
+                    "github_propor_correcao"
+                ) {
+                    presentNextGithubProposal()
+                }
             }
             return
         }
@@ -13676,7 +13755,21 @@ private fun readAttachment(context: android.content.Context, uri: Uri): Attachme
                     textContent = String(bytes, Charsets.UTF_8).take(60_000)
                 )
             }
-            else -> Attachment(name = name, mimeType = mime)
+            // Binário (v3.23.29): guarda os bytes
+            // para ele poder mandar como arquivo
+            // novo pelo GitHub, exatamente o anexo.
+            else -> if (bytes.size > 20_000_000) {
+                null
+            } else {
+                Attachment(
+                    name = name,
+                    mimeType = mime,
+                    dataUrl = "data:$mime;base64," +
+                        Base64.encodeToString(
+                            bytes, Base64.NO_WRAP
+                        )
+                )
+            }
         }
     } catch (_: Exception) {
         null

@@ -3,6 +3,7 @@ package com.cysarnujon.chat.control
 import android.content.Context
 import android.util.Base64
 import com.cysarnujon.chat.LearningDiary
+import com.cysarnujon.chat.notifyCallEvent
 import com.cysarnujon.chat.data.Store
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -10,9 +11,12 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.IOException
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipInputStream
 
 /**
  * Lista 5 (v3.23.23): ela trabalha no próprio aplicativo pelo
@@ -29,8 +33,12 @@ import java.util.concurrent.TimeUnit
  * - trecho novo em branco é recusado (não apagar função);
  * - arquivo novo (v3.23.25) entra na mesma proposta, marcado
  *   como novo, com conteúdo inteiro mostrado antes do Sim:
- *   no máximo 4 por proposta, até 20.000 caracteres cada,
- *   nunca sobrescreve arquivo que já existe;
+ *   sem teto de alterações/arquivos novos, até 200.000
+ *   caracteres por arquivo novo de texto, nunca sobrescreve
+ *   arquivo que já existe como novo; binário só de anexo dele;
+ *   substituir inteiro e renomear/mover entram na proposta;
+ *   propostas ficam salvas no aparelho, em fila, sem o Sim
+ *   expirar; repositório escolhível em Configurações.
  * - texto com cara de segredo é recusado;
  * - envio é 1 commit só (blobs + árvore + commit + ref), para
  *   a Actions compilar a correção inteira de uma vez.
@@ -49,26 +57,139 @@ object GithubTools {
     )
 
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
-    /** Proposta guardada, exatamente como mostrada a ele. */
-    @Volatile
-    private var pendingProposal: JSONObject? = null
+    // Repositório escolhível (v3.23.29): padrão
+    // Cysarnujon/Chat, campo em Configurações, GitHub.
+    @Volatile private var currentOwner: String = OWNER
+    @Volatile private var currentRepo: String = REPO
+    private fun repoSlug(): String = "$currentOwner/$currentRepo"
 
-    @Volatile
-    private var pendingKey: String? = null
-
-    fun pendingProposalKey(): String? = pendingKey
-
-    fun hasPendingProposal(): Boolean = pendingProposal != null
-
-    fun cancelPendingProposal() {
-        pendingProposal = null
-        pendingKey = null
+    private fun resolveRepo(context: Context) {
+        val raw = try {
+            Store(context).getExtra("github_repo")
+                ?.trim().orEmpty()
+        } catch (_: Exception) { "" }
+        val parts = raw.trim('/').split("/")
+            .filter { it.isNotBlank() }
+        when {
+            parts.size >= 2 -> {
+                currentOwner = parts[parts.size - 2]
+                currentRepo = parts.last()
+                    .removeSuffix(".git")
+            }
+            parts.size == 1 -> {
+                currentOwner = OWNER
+                currentRepo = parts[0].removeSuffix(".git")
+            }
+            else -> { currentOwner = OWNER; currentRepo = REPO }
+        }
     }
+
+    /**
+     * Fila de propostas (v3.23.29): salva no aparelho,
+     * sobrevive a fechar e abrir. A primeira da fila é a
+     * que aguarda o Sim dele; as outras esperam a vez.
+     * Sem token nem segredo no arquivo.
+     */
+    @Volatile
+    private var proposalQueue: MutableList<JSONObject> =
+        mutableListOf()
+    @Volatile private var queueLoaded = false
+    @Volatile private var appContext: Context? = null
+
+    @Synchronized
+    fun touch(context: Context) {
+        appContext = context.applicationContext
+        resolveRepo(context)
+        if (queueLoaded) return
+        queueLoaded = true
+        try {
+            val file = File(
+                context.filesDir, "github_propostas.json"
+            )
+            if (file.exists()) {
+                val array = JSONArray(file.readText())
+                for (i in 0 until array.length()) {
+                    array.optJSONObject(i)?.let {
+                        proposalQueue.add(it)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    @Synchronized
+    private fun persistQueue() {
+        val ctx = appContext ?: return
+        try {
+            val array = JSONArray()
+            proposalQueue.forEach { array.put(it) }
+            File(ctx.filesDir, "github_propostas.json")
+                .writeText(array.toString())
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun pendingProposal(): JSONObject? =
+        proposalQueue.firstOrNull()
+
+    fun pendingProposalKey(): String? =
+        pendingProposal()?.optString("chave")
+            ?.takeIf { it.isNotBlank() }
+
+    fun hasPendingProposal(): Boolean =
+        proposalQueue.isNotEmpty()
+
+    fun proposalQueueSize(): Int = proposalQueue.size
+
+    /** Texto da próxima proposta da fila, para mostrar. */
+    fun nextProposalText(): String? =
+        pendingProposal()?.optString("proposta")
+            ?.takeIf { it.isNotBlank() }
+
+    /** Não dele: descarta só a primeira da fila. */
+    @Synchronized
+    fun cancelPendingProposal() {
+        if (proposalQueue.isNotEmpty()) {
+            proposalQueue.removeAt(0)
+            persistQueue()
+        }
+    }
+
+    /**
+     * Anexos dele registrados pela tela (v3.23.29):
+     * binário novo no GitHub só sai daqui, do que ele
+     * anexou de verdade. Ela não inventa binário.
+     */
+    class RegisteredAttachment(
+        val name: String,
+        val mimeType: String,
+        val base64: String,
+        val sizeBytes: Long
+    )
+
+    @Volatile
+    private var registeredAttachments:
+        List<RegisteredAttachment> = emptyList()
+
+    fun registerAttachments(
+        items: List<RegisteredAttachment>
+    ) {
+        if (items.isNotEmpty()) {
+            registeredAttachments =
+                (items + registeredAttachments)
+                    .distinctBy { it.name + it.sizeBytes }
+                    .take(20)
+        }
+    }
+
+    fun attachmentNames(): List<String> =
+        registeredAttachments.map { it.name }
 
     private fun result(
         ok: Boolean,
@@ -80,7 +201,7 @@ object GithubTools {
         .put("verificado", ok)
         .put(
             "origem",
-            "Veio do GitHub, repositório $OWNER/$REPO."
+            "Veio do GitHub, repositório ${repoSlug()}."
         )
 
     private fun noToken(): JSONObject = result(
@@ -137,12 +258,22 @@ object GithubTools {
         } else {
             builder.method(method, null)
         }
-        client.newCall(builder.build()).execute().use { response ->
-            return HttpResult(
-                response.code,
-                response.body?.string().orEmpty()
-            )
+        val built = builder.build()
+        var lastError: IOException? = null
+        // 1 nova tentativa automática em falha de rede.
+        repeat(2) {
+            try {
+                client.newCall(built).execute().use { response ->
+                    return HttpResult(
+                        response.code,
+                        response.body?.string().orEmpty()
+                    )
+                }
+            } catch (e: IOException) {
+                lastError = e
+            }
         }
+        throw lastError ?: IOException("erro de rede")
     }
 
     private fun httpError(action: String, http: HttpResult): JSONObject {
@@ -187,7 +318,10 @@ object GithubTools {
     private fun cleanPath(raw: String): String =
         raw.trim().trim('/').replace("\\", "/")
 
-    private fun pathProblem(path: String): String? {
+    private fun pathProblem(
+        path: String,
+        binary: Boolean = false
+    ): String? {
         val clean = cleanPath(path)
         if (clean.isBlank()) return "Faltou o caminho do arquivo."
         if (clean.contains("..") || clean.startsWith("/") ||
@@ -201,14 +335,37 @@ object GithubTools {
             return "Nunca mexo em .github/workflows. " +
                 "Essa parte fica fora da correção."
         }
-        val allowed = listOf(
-            ".kt", ".kts", ".md", ".xml", ".json",
-            ".properties", ".txt", ".gradle", ".yml",
-            ".yaml", ".pro"
+        if (binary) return null
+        val base = clean.substringAfterLast("/").lowercase()
+        val noExtensionOk = setOf(
+            "license", "licence", "notice", "authors",
+            "contributors", "makefile", "dockerfile",
+            "gradlew", "readme", "changelog", "copying",
+            ".gitignore", ".gitattributes", ".editorconfig",
+            ".dockerignore", ".npmrc", ".env.example"
         )
-        if (allowed.none { clean.lowercase().endsWith(it) }) {
-            return "Só corrijo arquivo de código/texto " +
-                "conhecido; este caminho ficou fora: $clean"
+        if (base in noExtensionOk || base.startsWith(".")) {
+            return null
+        }
+        val allowed = listOf(
+            ".kt", ".kts", ".md", ".markdown", ".xml",
+            ".json", ".json5", ".properties", ".txt",
+            ".gradle", ".yml", ".yaml", ".pro", ".java",
+            ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx",
+            ".jsx", ".html", ".htm", ".css", ".scss",
+            ".sass", ".less", ".sh", ".bash", ".zsh",
+            ".svg", ".toml", ".ini", ".cfg", ".conf",
+            ".csv", ".tsv", ".sql", ".c", ".h", ".cpp",
+            ".hpp", ".cs", ".go", ".rs", ".rb", ".php",
+            ".swift", ".dart", ".lua", ".pl", ".r",
+            ".scala", ".groovy", ".vue", ".svelte",
+            ".lock", ".gitignore", ".gitattributes",
+            ".editorconfig", ".dockerignore", ".env.example"
+        )
+        if (allowed.none { base.endsWith(it) }) {
+            return "Este caminho não é arquivo de " +
+                "texto/código conhecido; para binário, " +
+                "use anexo dele: $clean"
         }
         return null
     }
@@ -224,7 +381,7 @@ object GithubTools {
     ): Pair<Boolean?, JSONObject?> {
         val http = request(
             token, "GET",
-            "/repos/$OWNER/$REPO/contents/" +
+            "/repos/${repoSlug()}/contents/" +
                 encodePath(path) + "?ref=$BRANCH"
         )
         return when {
@@ -251,6 +408,7 @@ object GithubTools {
 
     /** Leitura: listar, ler, buscar ou status das Actions. */
     fun read(context: Context, args: JSONObject): JSONObject {
+        touch(context)
         val token = token(context) ?: return noToken()
         val action = args.optString("acao").trim().lowercase()
             .ifBlank { "listar" }
@@ -261,10 +419,12 @@ object GithubTools {
                 "buscar" -> searchCode(token, args)
                 "status", "status_actions", "actions" ->
                     actionsStatus(token)
+                "proposta", "proposta_pendente", "fila" ->
+                    pendingProposalResult()
                 else -> result(
                     false,
                     "Ação do GitHub desconhecida: $action. " +
-                        "Use listar, ler, buscar ou status.",
+                        "Use listar, ler, buscar, status ou proposta.",
                     JSONObject().put("verificado", true)
                 )
             }
@@ -288,7 +448,7 @@ object GithubTools {
             "/" + encodePath(path)
         val http = request(
             token, "GET",
-            "/repos/$OWNER/$REPO/contents$suffix?ref=$BRANCH"
+            "/repos/${repoSlug()}/contents$suffix?ref=$BRANCH"
         )
         if (http.code !in 200..299) {
             return httpError("listar arquivos", http)
@@ -322,17 +482,29 @@ object GithubTools {
             )
         }
         val where = path.ifBlank { "raiz do repositório" }
+        val start = (args.optInt("inicio", 1) - 1)
+            .coerceIn(0, lines.size)
+        val count = args.optInt("quantidade", 120)
+            .takeIf { it > 0 } ?: 120
+        val shown = lines.drop(start).take(count)
+        val nextStart = start + shown.size
+        val continuation = if (nextStart < lines.size) {
+            "\n[continua: peça acao=listar " +
+                "caminho=$path inicio=${nextStart + 1} " +
+                "quantidade=$count; faltam " +
+                "${lines.size - nextStart} itens]"
+        } else {
+            ""
+        }
         return result(
             true,
-            "Arquivos em $where (${lines.size}):\n" +
-                lines.take(120).joinToString("\n") +
-                if (lines.size > 120) {
-                    "\n... e mais ${lines.size - 120}."
-                } else {
-                    ""
-                },
+            "Arquivos em $where (${lines.size} no " +
+                "total, mostrando ${start + 1} a " +
+                "$nextStart):\n" +
+                shown.joinToString("\n") + continuation,
             JSONObject().put(
-                "detalhe", lines.joinToString("\n")
+                "detalhe",
+                shown.joinToString("\n") + continuation
             )
         )
     }
@@ -343,13 +515,70 @@ object GithubTools {
         val text: String
     )
 
+
+    private class FileMeta(
+        val sha: String,
+        val size: Long,
+        val type: String
+    )
+
+    private fun fetchMeta(
+        token: String,
+        path: String
+    ): Pair<FileMeta?, JSONObject?> {
+        val http = request(
+            token, "GET",
+            "/repos/${repoSlug()}/contents/" +
+                encodePath(path) + "?ref=$BRANCH"
+        )
+        if (http.code == 404) return null to null
+        if (http.code !in 200..299) {
+            return null to httpError("conferir $path", http)
+        }
+        val obj = try {
+            JSONObject(http.body)
+        } catch (_: Exception) {
+            return null to result(
+                false, "$path não é 1 arquivo só.",
+                JSONObject().put("verificado", true)
+            )
+        }
+        return FileMeta(
+            obj.optString("sha"),
+            obj.optLong("size"),
+            obj.optString("type")
+        ) to null
+    }
+
+    /** Arquivo grande: conteúdo pelo blob (v3.23.29). */
+    private fun fetchBlobBytes(
+        token: String,
+        sha: String
+    ): ByteArray? {
+        if (sha.isBlank()) return null
+        val http = request(
+            token, "GET",
+            "/repos/${repoSlug()}/git/blobs/$sha"
+        )
+        if (http.code !in 200..299) return null
+        val obj = JSONObject(http.body)
+        val encoded = obj.optString("content")
+            .replace("\n", "")
+        if (encoded.isBlank()) return null
+        return try {
+            Base64.decode(encoded, Base64.DEFAULT)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     private fun fetchFile(
         token: String,
         path: String
     ): Pair<FileContent?, JSONObject?> {
         val http = request(
             token, "GET",
-            "/repos/$OWNER/$REPO/contents/" +
+            "/repos/${repoSlug()}/contents/" +
                 encodePath(path) + "?ref=$BRANCH"
         )
         if (http.code !in 200..299) {
@@ -366,16 +595,22 @@ object GithubTools {
         }
         val encoded = obj.optString("content")
             .replace("\n", "")
-        if (encoded.isBlank()) {
-            return null to result(
-                false,
-                "O GitHub não devolveu o conteúdo de " +
-                    "$path (arquivo grande demais para " +
-                    "esta leitura). Não invente o conteúdo.",
-                JSONObject().put("verificado", true)
-            )
+        // Arquivo grande (v3.23.29): a leitura comum vem
+        // sem conteúdo; busca pelo blob, caminho de
+        // arquivos grandes do GitHub.
+        val bytes = if (encoded.isBlank()) {
+            fetchBlobBytes(token, obj.optString("sha"))
+                ?: return null to result(
+                    false,
+                    "O GitHub não devolveu o conteúdo " +
+                        "de $path nem pelo caminho de " +
+                        "arquivo grande. Não invente " +
+                        "o conteúdo.",
+                    JSONObject().put("verificado", true)
+                )
+        } else {
+            Base64.decode(encoded, Base64.DEFAULT)
         }
-        val bytes = Base64.decode(encoded, Base64.DEFAULT)
         if (bytes.any { it == 0.toByte() }) {
             return null to result(
                 false,
@@ -453,7 +688,7 @@ object GithubTools {
                     "${file.text.length} caracteres):\n" +
                     shown + rest,
                 JSONObject()
-                    .put("detalhe", shown.take(6000))
+                    .put("detalhe", shown)
                     .put("caminho", file.path)
                     .put("total_linhas", totalLines)
             )
@@ -486,7 +721,7 @@ object GithubTools {
                     ""
                 },
             JSONObject()
-                .put("detalhe", shown.take(6000))
+                .put("detalhe", shown)
                 .put("caminho", file.path)
                 .put("total_linhas", totalLines)
         )
@@ -507,16 +742,20 @@ object GithubTools {
             )
         }
         val q = URLEncoder.encode(
-            "$query repo:$OWNER/$REPO", "UTF-8"
+            "$query repo:${repoSlug()}", "UTF-8"
         )
+        val page = args.optInt("pagina", 1)
+            .takeIf { it > 0 } ?: 1
         val http = request(
             token, "GET",
-            "/search/code?q=$q&per_page=20"
+            "/search/code?q=$q&per_page=100&page=$page"
         )
         if (http.code !in 200..299) {
             return httpError("buscar no código", http)
         }
-        val items = JSONObject(http.body)
+        val searchObj = JSONObject(http.body)
+        val totalFound = searchObj.optInt("total_count", 0)
+        val items = searchObj
             .optJSONArray("items") ?: JSONArray()
         if (items.length() == 0) {
             return result(
@@ -539,8 +778,15 @@ object GithubTools {
             }
         }
         val blocks = mutableListOf<String>()
-        var budget = 12_000
-        for (path in paths.take(5)) {
+        var budget = 60_000
+        val startFile = (args.optInt("inicio_arquivo", 1) - 1)
+            .coerceIn(0, paths.size)
+        val fileCount = args.optInt(
+            "quantidade_arquivos", 5
+        ).takeIf { it > 0 } ?: 5
+        val shownPaths = paths.drop(startFile)
+            .take(fileCount)
+        for (path in shownPaths) {
             if (budget <= 0) break
             val (file, _) = fetchFile(token, path)
             if (file == null) {
@@ -577,13 +823,33 @@ object GithubTools {
             budget -= block.length
             blocks.add(block)
         }
-        val extra = if (paths.size > 5) {
-            "\nE mais ${paths.size - 5} arquivos: " +
-                paths.drop(5).joinToString(", ")
-        } else {
-            ""
+        val nextFile = startFile + shownPaths.size
+        val extra = buildString {
+            if (nextFile < paths.size) {
+                append(
+                    "\n[continua nos arquivos: peça " +
+                        "acao=buscar consulta=$query " +
+                        "pagina=$page " +
+                        "inicio_arquivo=${nextFile + 1} " +
+                        "quantidade_arquivos=$fileCount; " +
+                        "faltam ${paths.size - nextFile} " +
+                        "arquivos nesta página: " +
+                        paths.drop(nextFile)
+                            .joinToString(", ") + "]"
+                )
+            }
+            if (totalFound > page * 100) {
+                append(
+                    "\n[continua na busca: " +
+                        "$totalFound resultados no " +
+                        "total; peça acao=buscar " +
+                        "consulta=$query " +
+                        "pagina=${page + 1}]"
+                )
+            }
         }
-        val body = "Achei \"$query\" com trecho:\n" +
+        val body = "Achei \"$query\" com trecho " +
+            "($totalFound resultados, página $page):\n" +
             blocks.joinToString("\n\n") + extra +
             "\nCopie o trecho exato daqui ou leia o " +
             "arquivo por partes (acao=ler com " +
@@ -591,14 +857,224 @@ object GithubTools {
             "antes de propor. Não invente trecho."
         return result(
             true, body,
-            JSONObject().put("detalhe", body.take(6000))
+            JSONObject().put("detalhe", body)
         )
+    }
+
+
+    /** Primeira proposta da fila, para mostrar e pedir o Sim. */
+    private fun pendingProposalResult(): JSONObject {
+        val proposal = pendingProposal()
+            ?: return result(
+                true,
+                "Não há proposta de correção na fila " +
+                    "aguardando o sim dele.",
+                JSONObject().put("detalhe", "Fila vazia.")
+            )
+        val text = proposal.optString("proposta")
+        return result(
+            false,
+            "PROPOSTA NA FILA (posição 1 de " +
+                "${proposalQueue.size}, ainda não " +
+                "enviada):\n" + text +
+                "\nMostre para ele conferir e " +
+                "pergunte se pode enviar. Só depois " +
+                "do sim dele, github_enviar_correcao " +
+                "com confirmado=true.",
+            JSONObject()
+                .put("precisa_confirmacao", true)
+                .put("proposta", text)
+                .put("verificado", true)
+                .put(
+                    "falar",
+                    "Tem proposta guardada: " +
+                        proposal.optString("resumo") +
+                        ". Posso enviar para o GitHub?"
+                )
+                .put("detalhe", text)
+        )
+    }
+
+    /** Trecho do registro onde a compilação falhou. */
+    private fun failureLogExcerpt(
+        token: String,
+        runId: Long
+    ): String {
+        if (runId <= 0) return ""
+        return try {
+            val builder = Request.Builder()
+                .url(
+                    API + "/repos/${repoSlug()}" +
+                        "/actions/runs/$runId/logs"
+                )
+                .header(
+                    "Accept",
+                    "application/vnd.github+json"
+                )
+                .header("Authorization", "Bearer $token")
+                .header(
+                    "X-GitHub-Api-Version", "2022-11-28"
+                )
+                .header("User-Agent", "Chat-Android")
+            client.newCall(builder.build()).execute()
+                .use { response ->
+                    if (!response.isSuccessful) {
+                        return ""
+                    }
+                    val bytes = response.body?.bytes()
+                        ?: return ""
+                    val lines = mutableListOf<String>()
+                    ZipInputStream(
+                        bytes.inputStream()
+                    ).use { zip ->
+                        var entry = zip.nextEntry
+                        while (entry != null &&
+                            lines.size < 40
+                        ) {
+                            if (!entry.isDirectory) {
+                                val text = zip.readBytes()
+                                    .toString(Charsets.UTF_8)
+                                text.lines().forEach { line ->
+                                    val low = line.lowercase()
+                                    if (("error" in low ||
+                                            "failed" in low ||
+                                            "exception" in low) &&
+                                        lines.size < 40
+                                    ) {
+                                        lines.add(
+                                            line.trim()
+                                                .take(300)
+                                        )
+                                    }
+                                }
+                            }
+                            entry = zip.nextEntry
+                        }
+                    }
+                    lines.distinct().takeLast(20)
+                        .joinToString("\n")
+                }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
+     * Acompanha a compilação sozinha (v3.23.29): depois
+     * do envio, consulta até terminar e avisa por
+     * notificação, com a versão ou o trecho do erro.
+     */
+    private fun watchBuild(
+        context: Context,
+        token: String,
+        commitSha: String,
+        summary: String
+    ) {
+        val ctx = context.applicationContext
+        Thread {
+            try {
+                var runId = 0L
+                var conclusion = ""
+                var title = summary
+                val deadline =
+                    System.currentTimeMillis() +
+                        30 * 60_000L
+                while (System.currentTimeMillis() <
+                    deadline
+                ) {
+                    Thread.sleep(15_000L)
+                    val http = request(
+                        token, "GET",
+                        "/repos/${repoSlug()}" +
+                            "/actions/runs?branch=" +
+                            "$BRANCH&per_page=5"
+                    )
+                    if (http.code !in 200..299) continue
+                    val runs = JSONObject(http.body)
+                        .optJSONArray("workflow_runs")
+                        ?: continue
+                    for (i in 0 until runs.length()) {
+                        val run = runs.optJSONObject(i)
+                            ?: continue
+                        if (run.optString("head_sha") ==
+                            commitSha
+                        ) {
+                            runId = run.optLong("id")
+                            title = run.optString(
+                                "display_title", summary
+                            )
+                            if (run.optString("status") ==
+                                "completed"
+                            ) {
+                                conclusion = run.optString(
+                                    "conclusion"
+                                )
+                            }
+                            break
+                        }
+                    }
+                    if (conclusion.isNotBlank()) break
+                }
+                when {
+                    conclusion == "success" -> {
+                        val release = latestRelease(token)
+                        notifyCallEvent(
+                            ctx,
+                            "Compilação deu certo",
+                            title + if (release
+                                    .isNotBlank()
+                            ) {
+                                ". Versão publicada: " +
+                                    "$release. Pode " +
+                                    "atualizar e testar."
+                            } else {
+                                ". Pode atualizar " +
+                                    "e testar."
+                            }
+                        )
+                    }
+                    conclusion.isNotBlank() -> {
+                        val failed = failedSteps(
+                            token, runId
+                        )
+                        val excerpt = failureLogExcerpt(
+                            token, runId
+                        )
+                        notifyCallEvent(
+                            ctx,
+                            "Compilação falhou",
+                            title +
+                                if (failed.isNotBlank()) {
+                                    ". Onde falhou: " +
+                                        failed + "."
+                                } else {
+                                    "."
+                                } +
+                                if (excerpt.isNotBlank()) {
+                                    "\n" + excerpt
+                                        .take(800)
+                                } else {
+                                    ""
+                                }
+                        )
+                    }
+                    else -> notifyCallEvent(
+                        ctx,
+                        "Compilação demorando",
+                        "Ainda não terminou: $title. " +
+                            "Confira com github_ler " +
+                            "acao=status."
+                    )
+                }
+            } catch (_: Exception) {
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     private fun actionsStatus(token: String): JSONObject {
         val http = request(
             token, "GET",
-            "/repos/$OWNER/$REPO/actions/runs" +
+            "/repos/${repoSlug()}/actions/runs" +
                 "?branch=$BRANCH&per_page=1"
         )
         if (http.code !in 200..299) {
@@ -630,8 +1106,9 @@ object GithubTools {
             status != "completed" ->
                 "A compilação ainda está rodando " +
                     "($status): $title. Diga que está " +
-                    "compilando e consulte de novo com " +
-                    "github_ler acao=status; não afirme " +
+                    "compilando; o aplicativo acompanha " +
+                    "sozinho e avisa o resultado. " +
+                    "Não afirme " +
                     "que publicou ainda."
             conclusion == "success" -> {
                 val release = latestRelease(token)
@@ -654,10 +1131,24 @@ object GithubTools {
                     detail.append("\nOnde falhou: ")
                         .append(failed)
                 }
+                val excerpt = failureLogExcerpt(
+                    token, runId
+                )
+                if (excerpt.isNotBlank()) {
+                    detail.append(
+                        "\nTrecho do registro:\n"
+                    ).append(excerpt)
+                }
                 "A compilação falhou ($conclusion): " +
                     "$title." +
                     if (failed.isNotBlank()) {
                         " Onde falhou: $failed."
+                    } else {
+                        ""
+                    } +
+                    if (excerpt.isNotBlank()) {
+                        "\nTrecho do registro " +
+                            "onde falhou:\n" + excerpt
                     } else {
                         ""
                     } +
@@ -679,7 +1170,7 @@ object GithubTools {
         return try {
             val http = request(
                 token, "GET",
-                "/repos/$OWNER/$REPO/releases/latest"
+                "/repos/${repoSlug()}/releases/latest"
             )
             if (http.code !in 200..299) ""
             else JSONObject(http.body).optString("tag_name")
@@ -693,7 +1184,7 @@ object GithubTools {
         return try {
             val http = request(
                 token, "GET",
-                "/repos/$OWNER/$REPO/actions/runs/" +
+                "/repos/${repoSlug()}/actions/runs/" +
                     "$runId/jobs?per_page=20"
             )
             if (http.code !in 200..299) return ""
@@ -739,6 +1230,7 @@ object GithubTools {
      * proposta para ela mostrar e pedir o Sim dele.
      */
     fun propose(context: Context, args: JSONObject): JSONObject {
+        touch(context)
         val token = token(context) ?: return noToken()
         val summary = args.optString("resumo").trim()
             .ifBlank { args.optString("titulo").trim() }
@@ -769,15 +1261,24 @@ object GithubTools {
                 "com o trecho atual copiado do arquivo " +
                 "lido; arquivo novo " +
                 "[{\"caminho\":\"...\",\"novo\":true," +
-                "\"conteudo\":\"...\"}] com o conteúdo " +
-                "inteiro. Nada foi enviado.",
+                "\"conteudo\":\"...\"}]; substituir " +
+                "inteiro [{\"caminho\":\"...\"," +
+                "\"substituir_inteiro\":true," +
+                "\"conteudo\":\"...\"}]; renomear " +
+                "[{\"caminho\":\"...\"," +
+                "\"renomear_para\":\"...\"}]; binário " +
+                "de anexo [{\"caminho\":\"...\"," +
+                "\"anexo\":\"nome-do-anexo\"}]. " +
+                "Nada foi enviado.",
             JSONObject().put("verificado", true)
         )
-        if (edits.isEmpty() || edits.size > 8) {
+        if (edits.isEmpty()) {
             return result(
                 false,
-                "A correção precisa de 1 a 8 " +
-                    "alterações por vez. Nada foi enviado.",
+                "A correção precisa de pelo menos " +
+                    "1 alteração. Sem teto de " +
+                    "alterações por proposta. " +
+                    "Nada foi enviado.",
                 JSONObject().put("verificado", true)
             )
         }
@@ -787,15 +1288,289 @@ object GithubTools {
             val byPath = linkedMapOf<String, String>()
             val shaByPath = linkedMapOf<String, String>()
             val newByPath = linkedMapOf<String, String>()
+            val binaryByPath =
+                linkedMapOf<String, RegisteredAttachment>()
+            val renameByPath =
+                linkedMapOf<String, String>()
+            val wholePaths = mutableSetOf<String>()
             for (edit in edits) {
                 val path = cleanPath(
                     edit.optString("caminho")
                 )
-                pathProblem(path)?.let {
+                val renameTarget = cleanPath(
+                    edit.optString("renomear_para")
+                        .ifBlank {
+                            edit.optString("mover_para")
+                        }
+                        .ifBlank {
+                            edit.optString("destino")
+                        }
+                )
+                val isRename = renameTarget.isNotBlank()
+                val isWhole =
+                    edit.optBoolean("substituir_inteiro") ||
+                        edit.optBoolean("arquivo_inteiro") ||
+                        edit.optBoolean("substituir")
+                val attachmentName =
+                    edit.optString("anexo")
+                        .ifBlank {
+                            edit.optString("anexo_nome")
+                        }
+                        .ifBlank {
+                            if (edit.optBoolean("binario")) {
+                                path.substringAfterLast("/")
+                            } else {
+                                ""
+                            }
+                        }
+                val isAttachment =
+                    attachmentName.isNotBlank()
+                pathProblem(
+                    path,
+                    binary = isRename || isAttachment
+                )?.let {
                     return result(
                         false, it + " Nada foi enviado.",
                         JSONObject().put("verificado", true)
                     )
+                }
+                if (path in wholePaths ||
+                    path in renameByPath ||
+                    path in binaryByPath ||
+                    renameByPath.values.contains(path)
+                ) {
+                    return result(
+                        false,
+                        "$path aparece em mais de 1 " +
+                            "tipo de alteração na " +
+                            "proposta. Junte em 1 só. " +
+                            "Nada foi enviado.",
+                        JSONObject().put("verificado", true)
+                    )
+                }
+                if (isRename) {
+                    pathProblem(
+                        renameTarget, binary = true
+                    )?.let {
+                        return result(
+                            false,
+                            it + " Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    if (renameTarget == path ||
+                        renameTarget in byPath ||
+                        renameTarget in newByPath ||
+                        renameTarget in binaryByPath ||
+                        renameByPath.values
+                            .contains(renameTarget)
+                    ) {
+                        return result(
+                            false,
+                            "Renomear $path para " +
+                                "$renameTarget não " +
+                                "funciona: destino igual " +
+                                "ou repetido na " +
+                                "proposta. Nada foi " +
+                                "enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    val (meta, metaError) =
+                        fetchMeta(token, path)
+                    if (metaError != null) {
+                        return metaError
+                    }
+                    if (meta == null ||
+                        meta.type != "file"
+                    ) {
+                        return result(
+                            false,
+                            "$path não existe como " +
+                                "arquivo para renomear. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    val (destExists, destError) =
+                        pathExists(token, renameTarget)
+                    if (destError != null) {
+                        return destError
+                    }
+                    if (destExists == true) {
+                        return result(
+                            false,
+                            "$renameTarget já existe; " +
+                                "não sobrescrevo ao " +
+                                "renomear. Nada foi " +
+                                "enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    renameByPath[path] = renameTarget
+                    shaByPath[path] = meta.sha
+                    shownParts.add(
+                        "Renomear/mover: $path " +
+                            "(${meta.size} bytes) " +
+                            "para $renameTarget. " +
+                            "O conteúdo continua o " +
+                            "mesmo; só muda o caminho."
+                    )
+                    continue
+                }
+                if (isWhole) {
+                    if (path in byPath ||
+                        path in newByPath
+                    ) {
+                        return result(
+                            false,
+                            "$path já tem outra " +
+                                "alteração na proposta; " +
+                                "substituir inteiro vai " +
+                                "sozinho nesse arquivo. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    val content = edit
+                        .optString("conteudo")
+                        .ifBlank {
+                            edit.optString("trecho_novo")
+                        }
+                    if (content.isBlank()) {
+                        return result(
+                            false,
+                            "Substituir $path inteiro " +
+                                "sem conteúdo novo. " +
+                                "Não apago arquivo nem " +
+                                "função: passe o " +
+                                "conteúdo inteiro novo. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    if (looksSecret(token, content)) {
+                        return secretRefusal()
+                    }
+                    val (file, error) =
+                        fetchFile(token, path)
+                    if (error != null) return error
+                    file ?: return result(
+                        false,
+                        "Não consegui ler $path. " +
+                            "Nada foi enviado.",
+                        JSONObject().put("verificado", true)
+                    )
+                    if (file.text == content) {
+                        return result(
+                            false,
+                            "Substituir $path inteiro " +
+                                "não muda nada. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    wholePaths.add(path)
+                    byPath[path] = content
+                    shaByPath[path] = file.sha
+                    shownParts.add(
+                        "Arquivo substituído INTEIRO: " +
+                            "$path\nSai inteiro:\n" +
+                            file.text +
+                            "\nEntra inteiro:\n" +
+                            content
+                    )
+                    continue
+                }
+                if (isAttachment) {
+                    if (path in byPath ||
+                        path in newByPath
+                    ) {
+                        return result(
+                            false,
+                            "$path aparece 2 vezes " +
+                                "na proposta. Junte em " +
+                                "1 alteração só. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    val attachment =
+                        registeredAttachments
+                            .firstOrNull {
+                                it.name == attachmentName
+                            }
+                            ?: registeredAttachments
+                                .firstOrNull {
+                                    it.name.equals(
+                                        attachmentName,
+                                        ignoreCase = true
+                                    )
+                                }
+                    if (attachment == null) {
+                        return result(
+                            false,
+                            "Anexo \"$attachmentName\" " +
+                                "não está entre os " +
+                                "anexos que ele mandou " +
+                                "nesta conversa" +
+                                if (registeredAttachments
+                                        .isEmpty()
+                                ) {
+                                    ". Peça para ele " +
+                                        "anexar o arquivo " +
+                                        "na conversa; " +
+                                        "binário só sai " +
+                                        "de anexo dele, " +
+                                        "nunca inventado."
+                                } else {
+                                    ": " +
+                                        attachmentNames()
+                                            .joinToString(
+                                                ", "
+                                            ) + "."
+                                } +
+                                " Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    val (exists, existsError) =
+                        pathExists(token, path)
+                    if (existsError != null) {
+                        return existsError
+                    }
+                    if (exists == true) {
+                        return result(
+                            false,
+                            "$path já existe no " +
+                                "repositório; não " +
+                                "sobrescrevo com anexo. " +
+                                "Nada foi enviado.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    binaryByPath[path] = attachment
+                    shownParts.add(
+                        "Arquivo binário NOVO de " +
+                            "anexo dele: $path\n" +
+                            "Anexo: ${attachment.name}, " +
+                            "${attachment.sizeBytes} " +
+                            "bytes, tipo " +
+                            "${attachment.mimeType}. " +
+                            "Conteúdo é exatamente o " +
+                            "anexo que ele mandou."
+                    )
+                    continue
                 }
                 val isNew = edit.optBoolean("novo") ||
                     edit.optBoolean("arquivo_novo") ||
@@ -809,17 +1584,6 @@ object GithubTools {
                             "$path aparece 2 vezes na " +
                                 "proposta. Junte em 1 " +
                                 "alteração só. " +
-                                "Nada foi enviado.",
-                            JSONObject()
-                                .put("verificado", true)
-                        )
-                    }
-                    if (newByPath.size >= 4) {
-                        return result(
-                            false,
-                            "No máximo 4 arquivos novos " +
-                                "por proposta. Quebre em " +
-                                "propostas menores. " +
                                 "Nada foi enviado.",
                             JSONObject()
                                 .put("verificado", true)
@@ -842,13 +1606,13 @@ object GithubTools {
                                 .put("verificado", true)
                         )
                     }
-                    if (content.length > 20_000) {
+                    if (content.length > 200_000) {
                         return result(
                             false,
                             "Arquivo novo $path tem " +
                                 "${content.length} " +
                                 "caracteres; o teto é " +
-                                "20.000 por arquivo novo, " +
+                                "200.000 por arquivo novo, " +
                                 "para ele conferir o " +
                                 "conteúdo inteiro antes " +
                                 "do sim. Quebre em " +
@@ -1028,8 +1792,8 @@ object GithubTools {
                 byPath[path] = current.replace(oldPart, newPart)
                 shownParts.add(
                     "Arquivo: $path\n" +
-                        "Sai:\n" + oldPart.take(1200) +
-                        "\nEntra:\n" + newPart.take(1200)
+                        "Sai:\n" + oldPart +
+                        "\nEntra:\n" + newPart
                 )
             }
             for ((path, content) in byPath) {
@@ -1049,7 +1813,38 @@ object GithubTools {
                         .put("novo", true)
                 )
             }
-            val allPaths = byPath.keys + newByPath.keys
+            for ((path, attachment) in binaryByPath) {
+                files.put(
+                    JSONObject()
+                        .put("caminho", path)
+                        .put(
+                            "conteudo_base64",
+                            attachment.base64
+                        )
+                        .put("sha", "")
+                        .put("novo", true)
+                        .put("binario", true)
+                        .put("anexo", attachment.name)
+                        .put(
+                            "tamanho",
+                            attachment.sizeBytes
+                        )
+                )
+            }
+            for ((path, target) in renameByPath) {
+                files.put(
+                    JSONObject()
+                        .put("caminho", path)
+                        .put("destino", target)
+                        .put("sha", shaByPath[path].orEmpty())
+                        .put("renomear", true)
+                )
+            }
+            val allPaths = byPath.keys + newByPath.keys +
+                binaryByPath.keys +
+                renameByPath.entries.map {
+                    "${it.key} -> ${it.value}"
+                }
             val proposalText =
                 "Correção proposta: $summary\n" +
                     "Mensagem do commit: $commitMessage\n" +
@@ -1057,18 +1852,45 @@ object GithubTools {
                     allPaths.joinToString(", ") +
                     "\n\n" + shownParts.joinToString("\n\n")
             val key = "github_enviar_correcao:" +
-                sha256(proposalText).take(16)
-            pendingProposal = JSONObject()
+                sha256(
+                    proposalText +
+                        System.currentTimeMillis()
+                ).take(16)
+            val proposal = JSONObject()
                 .put("resumo", summary)
                 .put("mensagem_commit", commitMessage)
                 .put("arquivos", files)
                 .put("proposta", proposalText)
                 .put("chave", key)
-            pendingKey = key
+                .put("repositorio", repoSlug())
+            synchronized(this) {
+                proposalQueue.add(proposal)
+                persistQueue()
+            }
+            val position = proposalQueue.size
+            if (position > 1) {
+                return result(
+                    true,
+                    "Proposta guardada na fila, " +
+                        "posição $position, salva " +
+                        "neste aparelho. Ela só é " +
+                        "mostrada para o sim dele " +
+                        "quando chegar a vez dela; " +
+                        "não peça sim para esta " +
+                        "agora. Resumo: $summary.",
+                    JSONObject()
+                        .put("verificado", true)
+                        .put("proposta", proposalText)
+                        .put("posicao_fila", position)
+                        .put("detalhe", proposalText)
+                )
+            }
             result(
                 false,
                 "PROPOSTA DE CORREÇÃO (ainda não " +
-                    "enviada):\n" + proposalText +
+                    "enviada, guardada neste " +
+                    "aparelho, sem o sim expirar):\n" +
+                    proposalText +
                     "\nMostre a proposta para ele " +
                     "conferir e pergunte se pode enviar. " +
                     "Só depois do sim dele, chame " +
@@ -1143,8 +1965,9 @@ object GithubTools {
      * Quem chama já conferiu o Sim dele observado pelo app.
      */
     fun sendPending(context: Context): JSONObject {
+        touch(context)
         val token = token(context) ?: return noToken()
-        val proposal = pendingProposal ?: return result(
+        val proposal = pendingProposal() ?: return result(
             false,
             "Não há proposta de correção guardada. " +
                 "Primeiro leia o código, monte a " +
@@ -1153,9 +1976,23 @@ object GithubTools {
                 "do sim dele.",
             JSONObject().put("verificado", true)
         )
-        // Limpa antes da rede: a mesma proposta nunca sai 2 vezes.
-        pendingProposal = null
-        pendingKey = null
+        // Sai da fila antes da rede: a mesma proposta
+        // nunca sai 2 vezes. A próxima da fila fica
+        // guardada aguardando a vez dela.
+        synchronized(this) {
+            if (proposalQueue.firstOrNull() == proposal) {
+                proposalQueue.removeAt(0)
+                persistQueue()
+            }
+        }
+        // Repositório da proposta, mesmo se o campo
+        // mudou depois que ela foi mostrada.
+        proposal.optString("repositorio")
+            .split("/").filter { it.isNotBlank() }
+            .takeIf { it.size >= 2 }?.let {
+                currentOwner = it[it.size - 2]
+                currentRepo = it.last()
+            }
         val summary = proposal.optString("resumo")
         val message = proposal.optString("mensagem_commit")
         val files = proposal.optJSONArray("arquivos")
@@ -1166,11 +2003,63 @@ object GithubTools {
             for (i in 0 until files.length()) {
                 val file = files.optJSONObject(i) ?: continue
                 val path = file.optString("caminho")
-                pathProblem(path)?.let {
+                pathProblem(
+                    path,
+                    binary = file.optBoolean("novo") ||
+                        file.optBoolean("renomear")
+                )?.let {
                     return result(
                         false, it + " Nada foi enviado.",
                         JSONObject().put("verificado", true)
                     )
+                }
+                if (file.optBoolean("renomear")) {
+                    val target = file.optString("destino")
+                    pathProblem(target, binary = true)
+                        ?.let {
+                            return result(
+                                false,
+                                it + " Nada foi enviado.",
+                                JSONObject()
+                                    .put("verificado", true)
+                            )
+                        }
+                    val (meta, metaError) =
+                        fetchMeta(token, path)
+                    if (metaError != null) {
+                        return metaError
+                    }
+                    if (meta == null ||
+                        meta.sha != file.optString("sha")
+                    ) {
+                        return result(
+                            false,
+                            "O arquivo $path mudou ou " +
+                                "sumiu no GitHub depois " +
+                                "da proposta. Não " +
+                                "enviei: leia de novo e " +
+                                "monte outra proposta.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    val (destExists, destError) =
+                        pathExists(token, target)
+                    if (destError != null) {
+                        return destError
+                    }
+                    if (destExists == true) {
+                        return result(
+                            false,
+                            "$target apareceu no " +
+                                "GitHub depois da " +
+                                "proposta. Não enviei " +
+                                "e não sobrescrevo.",
+                            JSONObject()
+                                .put("verificado", true)
+                        )
+                    }
+                    continue
                 }
                 if (file.optBoolean("novo")) {
                     val (exists, existsError) =
@@ -1212,7 +2101,7 @@ object GithubTools {
             }
             val refHttp = request(
                 token, "GET",
-                "/repos/$OWNER/$REPO/git/ref/heads/$BRANCH"
+                "/repos/${repoSlug()}/git/ref/heads/$BRANCH"
             )
             if (refHttp.code !in 200..299) {
                 return httpError("ver a branch", refHttp)
@@ -1222,7 +2111,7 @@ object GithubTools {
                 ?.optString("sha").orEmpty()
             val commitHttp = request(
                 token, "GET",
-                "/repos/$OWNER/$REPO/git/commits/$headSha"
+                "/repos/${repoSlug()}/git/commits/$headSha"
             )
             if (commitHttp.code !in 200..299) {
                 return httpError("ver o commit atual", commitHttp)
@@ -1233,12 +2122,38 @@ object GithubTools {
             val treeItems = JSONArray()
             for (i in 0 until files.length()) {
                 val file = files.optJSONObject(i) ?: continue
-                val blobHttp = request(
-                    token, "POST",
-                    "/repos/$OWNER/$REPO/git/blobs",
-                    JSONObject()
-                        .put(
-                            "content",
+                if (file.optBoolean("renomear")) {
+                    // Mesmo blob, caminho novo; o
+                    // caminho antigo sai da árvore.
+                    // Conteúdo continua existindo.
+                    treeItems.put(
+                        JSONObject()
+                            .put(
+                                "path",
+                                file.optString("destino")
+                            )
+                            .put("mode", "100644")
+                            .put("type", "blob")
+                            .put(
+                                "sha",
+                                file.optString("sha")
+                            )
+                    )
+                    treeItems.put(
+                        JSONObject()
+                            .put(
+                                "path",
+                                file.optString("caminho")
+                            )
+                            .put("mode", "100644")
+                            .put("type", "blob")
+                            .put("sha", JSONObject.NULL)
+                    )
+                    continue
+                }
+                val contentBase64 =
+                    file.optString("conteudo_base64")
+                        .ifBlank {
                             Base64.encodeToString(
                                 file.optString("conteudo")
                                     .toByteArray(
@@ -1246,7 +2161,12 @@ object GithubTools {
                                     ),
                                 Base64.NO_WRAP
                             )
-                        )
+                        }
+                val blobHttp = request(
+                    token, "POST",
+                    "/repos/${repoSlug()}/git/blobs",
+                    JSONObject()
+                        .put("content", contentBase64)
                         .put("encoding", "base64")
                 )
                 if (blobHttp.code !in 200..299) {
@@ -1269,7 +2189,7 @@ object GithubTools {
             }
             val treeHttp = request(
                 token, "POST",
-                "/repos/$OWNER/$REPO/git/trees",
+                "/repos/${repoSlug()}/git/trees",
                 JSONObject()
                     .put("base_tree", baseTree)
                     .put("tree", treeItems)
@@ -1279,7 +2199,7 @@ object GithubTools {
             }
             val newCommitHttp = request(
                 token, "POST",
-                "/repos/$OWNER/$REPO/git/commits",
+                "/repos/${repoSlug()}/git/commits",
                 JSONObject()
                     .put("message", message)
                     .put(
@@ -1296,7 +2216,7 @@ object GithubTools {
                 .optString("sha")
             val updateHttp = request(
                 token, "PATCH",
-                "/repos/$OWNER/$REPO/git/refs/heads/$BRANCH",
+                "/repos/${repoSlug()}/git/refs/heads/$BRANCH",
                 JSONObject()
                     .put("sha", newSha)
                     .put("force", false)
@@ -1306,31 +2226,46 @@ object GithubTools {
                     "enviar a correção", updateHttp
                 )
             }
+            watchBuild(context, token, newSha, summary)
+            val nextInQueue = pendingProposal()
             result(
                 true,
                 "Correção enviada para o GitHub: " +
                     "$summary. Commit " +
                     newSha.take(12) +
                     ". A Actions vai compilar e " +
-                    "publicar a versão assinada. " +
-                    "Acompanhe com github_ler " +
-                    "acao=status e conte o resultado: " +
-                    "sucesso com a versão, ou a falha " +
-                    "com o erro resumido. Não afirme " +
-                    "que publicou antes do status.",
+                    "publicar a versão assinada. O " +
+                    "aplicativo acompanha a " +
+                    "compilação sozinho até " +
+                    "terminar e avisa o resultado " +
+                    "por notificação, com a versão " +
+                    "ou o trecho do erro. Não " +
+                    "afirme que publicou antes do " +
+                    "status." +
+                    if (nextInQueue != null) {
+                        " Há outra proposta na fila " +
+                            "aguardando o sim dele: " +
+                            "busque com github_ler " +
+                            "acao=proposta, mostre " +
+                            "para ele conferir e só " +
+                            "envie depois do sim dele " +
+                            "para ela."
+                    } else {
+                        ""
+                    },
                 JSONObject()
                     .put("commit", newSha)
                     .put(
                         "detalhe",
-                        proposal.optString("proposta")
-                            .take(6000) +
+                        proposal.optString("proposta") +
                             "\nCommit: $newSha"
                     )
                     .put(
                         "falar",
-                        "Enviei a correção. Agora a " +
-                            "Actions compila e publica; " +
-                            "eu confiro o resultado."
+                        "Enviei a correção. O " +
+                            "aplicativo acompanha a " +
+                            "compilação sozinho e " +
+                            "avisa o resultado."
                     )
             )
         } catch (e: Exception) {

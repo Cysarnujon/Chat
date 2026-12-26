@@ -256,6 +256,21 @@ object PhoneControl {
             pendingSensitiveAt = 0L
             userConfirmed.set(false)
         }
+        armGithubProposal()
+    }
+
+    /**
+     * Arma a próxima proposta da fila (v3.23.29),
+     * sem o sim expirar: ela fica aguardando a vez.
+     */
+    fun armGithubProposal() {
+        val key = GithubTools.pendingProposalKey()
+        if (key != null) {
+            pendingSensitiveKey = key
+            pendingSensitiveAt =
+                System.currentTimeMillis()
+            userConfirmed.set(false)
+        }
     }
 
     @Volatile
@@ -859,6 +874,15 @@ object PhoneControl {
 
     /** Pendência sensível vencida não arma armadilha (v2.9). */
     private fun expirePendingSensitive() {
+        // Proposta do GitHub não expira (v3.23.29):
+        // fica na fila salva até o sim ou o não dele,
+        // só para aquela proposta exata.
+        if (pendingSensitiveKey?.startsWith(
+                "github_enviar_correcao"
+            ) == true
+        ) {
+            return
+        }
         if (pendingSensitiveKey != null &&
             System.currentTimeMillis() - pendingSensitiveAt > 120_000L
         ) {
@@ -2248,7 +2272,14 @@ object PhoneControl {
                         "acao=status vê se a " +
                         "compilação da Actions deu certo, " +
                         "falhou ou ainda está rodando, com " +
-                        "a última versão publicada. Use " +
+                        "a última versão publicada e o " +
+                        "trecho do registro onde falhou; " +
+                        "acao=proposta mostra a próxima " +
+                        "proposta da fila aguardando o " +
+                        "sim dele. Listar/buscar têm " +
+                        "continuação (inicio, pagina, " +
+                        "inicio_arquivo) sem corte " +
+                        "silencioso. Use " +
                         "antes de propor qualquer correção " +
                         "e para acompanhar depois de enviar. " +
                         "Sem token salvo, a ferramenta diz " +
@@ -2304,19 +2335,30 @@ object PhoneControl {
                         "Primeiro leia o arquivo com " +
                         "github_ler e copie o trecho atual " +
                         "exato. alteracoes é lista JSON " +
-                        "(1 a 8 alterações): correção em " +
+                        "sem teto de alterações: " +
+                        "correção em " +
                         "arquivo existente é caminho, " +
                         "trecho_atual, trecho_novo (trecho " +
                         "novo nunca em branco: não apague " +
                         "função); arquivo novo é caminho, " +
                         "novo=true, conteudo com o " +
-                        "conteúdo inteiro (no máximo 4 " +
-                        "novos por proposta, até 20.000 " +
+                        "conteúdo inteiro (sem teto de " +
+                        "arquivos novos, até 200.000 " +
                         "caracteres cada, mostrado inteiro " +
                         "para ele conferir; se o arquivo " +
                         "já existir, é recusado, nunca " +
-                        "sobrescreve). Pode misturar os 2 " +
-                        "tipos na mesma proposta. " +
+                        "sobrescreve); substituir arquivo " +
+                        "inteiro é caminho, " +
+                        "substituir_inteiro=true, conteudo " +
+                        "inteiro novo; renomear/mover é " +
+                        "caminho, renomear_para; binário " +
+                        "novo só de anexo dele é caminho, " +
+                        "anexo com o nome do anexo que " +
+                        "ele mandou na conversa, nunca " +
+                        "binário inventado. Pode misturar " +
+                        "os tipos na mesma proposta. " +
+                        "Proposta fica salva no aparelho, " +
+                        "em fila, sem o sim expirar. " +
                         "Correção que vira " +
                         "versão nova inclui subir " +
                         "versionCode/versionName em " +
@@ -2381,10 +2423,16 @@ object PhoneControl {
                         "disser sim/pode para a proposta " +
                         "mostrada. Sem proposta guardada ou " +
                         "sem o sim dele observado pelo " +
-                        "aplicativo, nada é enviado. Depois " +
-                        "acompanhe com github_ler " +
-                        "acao=status e conte sucesso com a " +
-                        "versão ou a falha com o erro.",
+                        "aplicativo, nada é enviado. O " +
+                        "aplicativo acompanha a " +
+                        "compilação sozinho até terminar " +
+                        "e avisa por notificação; " +
+                        "github_ler acao=status também " +
+                        "mostra sucesso com a versão ou " +
+                        "a falha com o trecho do erro. " +
+                        "Se houver outra proposta na " +
+                        "fila, busque com acao=proposta " +
+                        "e mostre para o sim dele.",
                     JSONObject().put(
                         "confirmado",
                         boolProp(
@@ -2587,7 +2635,9 @@ object PhoneControl {
             "Ferramenta em perguntar: o aplicativo pede o Sim." +
             "\nGitHub do próprio Chat (Lista 5): você TEM " +
             "acesso pelo aplicativo ao repositório " +
-            "Cysarnujon/Chat quando o token está salvo em " +
+            "escolhido em Configurações, GitHub " +
+            "(padrão Cysarnujon/Chat) quando o " +
+            "token está salvo em " +
             "Configurações, na seção GitHub; nunca diga " +
             "que não tem acesso sem antes usar github_ler " +
             "e ouvir a resposta dela. Corrigir o aplicativo: " +
@@ -2597,10 +2647,14 @@ object PhoneControl {
             "e quantidade_linhas; nunca invente trecho " +
             "que não viu), " +
             "github_propor_correcao mostrando o que muda " +
-            "(arquivo novo: item com novo=true e conteudo " +
-            "inteiro, no máximo 4 por proposta e 20.000 " +
-            "caracteres cada; nunca sobrescreve arquivo " +
-            "que já existe). Aba, seção, tela ou " +
+            "(sem teto de alterações nem de " +
+            "arquivos novos; arquivo novo até " +
+            "200.000 caracteres, nunca sobrescreve " +
+            "arquivo que já existe; substituir " +
+            "inteiro, renomear/mover e binário só " +
+            "de anexo dele entram na proposta; " +
+            "proposta salva no aparelho, em fila, " +
+            "sem o sim expirar). Aba, seção, tela ou " +
             "botão que ele pedir é mudança no código " +
             "da tela: leia com github_ler onde as " +
             "Configurações são montadas e proponha o " +
@@ -2610,9 +2664,11 @@ object PhoneControl {
             "arquivo ou documento, arquivo na raiz " +
             "não cria aba nenhuma. " +
             "Esperar o sim dele, github_enviar_correcao " +
-            "confirmado=true, depois github_ler " +
-            "acao=status até contar sucesso com a versão " +
-            "ou a falha com o erro resumido. Nunca mexa em " +
+            "confirmado=true; o aplicativo acompanha " +
+            "a compilação sozinho e avisa, e " +
+            "github_ler acao=status mostra sucesso " +
+            "com a versão ou a falha com o trecho " +
+            "do erro. Nunca mexa em " +
             ".github/workflows, nunca apague função, nunca " +
             "envie sem proposta mostrada e sim dele, nunca " +
             "peça nem mostre token na conversa."
@@ -5190,6 +5246,7 @@ object PhoneControl {
         context: Context,
         args: JSONObject
     ): JSONObject {
+        GithubTools.touch(context)
         val outcome = GithubTools.propose(context, args)
         val key = GithubTools.pendingProposalKey()
         if (outcome.optBoolean(
@@ -5212,6 +5269,7 @@ object PhoneControl {
         context: Context,
         args: JSONObject
     ): JSONObject {
+        GithubTools.touch(context)
         expirePendingSensitive()
         val key = GithubTools.pendingProposalKey()
         val confirmed = args.optBoolean("confirmado", false)
@@ -5255,7 +5313,9 @@ object PhoneControl {
         pendingSensitiveKey = null
         pendingSensitiveAt = 0L
         userConfirmed.set(false)
-        return GithubTools.sendPending(context)
+        val outcome = GithubTools.sendPending(context)
+        armGithubProposal()
+        return outcome
     }
 
     /**

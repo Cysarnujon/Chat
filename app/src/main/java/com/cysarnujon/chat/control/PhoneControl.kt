@@ -1944,6 +1944,7 @@ object PhoneControl {
             finishAndSharedInstruction() +
             vaultInstruction(context) +
             Notebook.instruction(context) +
+            TvControl.instruction(context) +
             disabledInstruction(context)
 
 
@@ -2051,6 +2052,9 @@ object PhoneControl {
             "mover_cursor|notebook_status|notebook_executar|" +
             "notebook_listar|notebook_ler|notebook_escrever|" +
             "notebook_mouse|notebook_teclas|notebook_tela|" +
+            "tv_status|tv_tecla|tv_volume|" +
+            "tv_ligar_desligar|tv_abrir_aplicativo|" +
+            "tv_entrada|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -2153,6 +2157,16 @@ object PhoneControl {
             "para a conversa. Apagar/formatar/desligar/" +
             "desinstalar no notebook só depois do sim dele " +
             "(confirmado=true); nunca senha/código. " +
+            "TV dele: tv_status {}; tv_tecla {tecla: cima/" +
+            "baixo/esquerda/direita/ok/voltar/home/menu/" +
+            "play_pause/mudo/canal_mais/canal_menos}; " +
+            "tv_volume {acao: subir/descer/mudo, passos}; " +
+            "tv_ligar_desligar {acao: ligar/desligar/" +
+            "alternar}; tv_abrir_aplicativo {aplicativo}; " +
+            "tv_entrada {entrada: hdmi1/hdmi2/hdmi3/hdmi4/" +
+            "entradas}. Pedido explícito de TV é comando: " +
+            "use a ferramenta tv_* certa na hora, sem " +
+            "recusar nem dizer que não controla a TV. " +
             "encerrar_chamada (só se ele pedir), voltar (uma " +
             "etapa dentro do app, sem sair dele). PRIORIDADE: " +
             "pedido de ação atual vence tudo e é executado; " +
@@ -2174,6 +2188,7 @@ object PhoneControl {
             finishAndSharedInstruction() +
             vaultInstruction(context) +
             Notebook.instruction(context) +
+            TvControl.instruction(context) +
             disabledInstruction(context) +
             CallModes.instruction()
 
@@ -2821,7 +2836,7 @@ object PhoneControl {
                 "tocar", "tocar_longo", "voltar_chamada",
                 "listar_pasta", "ler_nota", "mover_cursor",
                 "atualizar_aplicativo",
-                "notebook_status", "notebook_listar",
+                "notebook_status", "notebook_listar", "tv_status",
                 "notebook_ler", "notebook_tela"
             )
         ) {
@@ -2876,6 +2891,8 @@ object PhoneControl {
                 in Notebook.toolNames -> notebookTool(
                     context, name, args
                 )
+                in TvControl.toolNames ->
+                    TvControl.execute(context, name, args)
                 "abrir_aplicativo" -> openApp(context, args.optString("nome"))
                 "abrir_gaveta" -> openAppDrawer()
                 "tocar" -> tap(args, longPress = false)
@@ -3098,6 +3115,14 @@ object PhoneControl {
             "notebook_mouse" -> "Mexendo o mouse do notebook..."
             "notebook_teclas" -> "Digitando no notebook..."
             "notebook_tela" -> "Capturando a tela do notebook..."
+            "tv_status" -> "Vendo a TV..."
+            "tv_tecla" -> "Apertando tecla na TV..."
+            "tv_volume" -> "Mexendo no volume da TV..."
+            "tv_ligar_desligar" -> "Ligando/desligando a TV..."
+            "tv_abrir_aplicativo" ->
+                "Abrindo " + args.optString("aplicativo") +
+                    " na TV..."
+            "tv_entrada" -> "Trocando a entrada da TV..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."

@@ -84,7 +84,8 @@ object TvControl {
         "tv_entrada"
     )
 
-    fun instruction(context: Context): String {
+    fun instruction(context: Context?): String {
+        if (context == null) return ""
         val paired = isPaired(context)
         val name = tvName(context)
         return "Você controla a TV Philips com sistema " +
@@ -103,8 +104,18 @@ object TvControl {
                     "peça o código de pareamento na " +
                     "conversa; ele digita no aplicativo."
             } +
-            " Só diga que fez na TV o que a ferramenta " +
-            "confirmou."
+            " Pedido explícito sobre a TV (abrir " +
+            "YouTube/Netflix nela, volume, pausar, " +
+            "setinhas, ligar/desligar, entrada) é " +
+            "comando: chame a ferramenta tv_* certa " +
+            "na hora e execute até o fim. NUNCA " +
+            "recuse nem diga que não consegue " +
+            "controlar a TV se ela estiver pareada e " +
+            "a chavinha TV ligada; se a ferramenta " +
+            "falhar, diga curto o erro que ela " +
+            "devolveu. Conversa sobre TV sem pedido " +
+            "não executa nada. Só diga que fez na TV " +
+            "o que a ferramenta confirmou."
     }
 
     private const val PREFS = "chat_tv"
@@ -1993,20 +2004,34 @@ object TvControl {
                 keyAction(context, host, key, repeat)
             }
             "tv_volume" -> {
-                val delta = args.optInt("passos", 0)
+                val acao = args.optString("acao")
+                    .trim().lowercase()
+                val passos = args.optInt("passos", 0)
+                val delta = when {
+                    passos != 0 -> passos
+                    acao in setOf(
+                        "subir", "aumentar", "mais"
+                    ) -> 1
+                    acao in setOf(
+                        "descer", "diminuir", "menos",
+                        "abaixar"
+                    ) -> -1
+                    else -> 0
+                }
                 when {
-                    args.has("mudo") -> keyAction(
-                        context, host, "mudo", 1
-                    )
+                    acao == "mudo" || args.has("mudo") ->
+                        keyAction(context, host, "mudo", 1)
                     delta > 0 -> keyAction(
-                        context, host, "volume_mais", delta
+                        context, host, "volume_mais",
+                        delta.coerceAtMost(20)
                     )
                     delta < 0 -> keyAction(
-                        context, host, "volume_menos", -delta
+                        context, host, "volume_menos",
+                        (-delta).coerceAtMost(20)
                     )
                     else -> err(
-                        "Faltou quantos passos de volume " +
-                            "(positivo sobe, negativo desce)."
+                        "Faltou a ação de volume " +
+                            "(subir, descer ou mudo)."
                     )
                 }
             }

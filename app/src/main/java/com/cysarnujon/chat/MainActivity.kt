@@ -14402,6 +14402,268 @@ private fun TvSection() {
             fontWeight = FontWeight.SemiBold
         )
     )
+
+    // Controle remoto (v3.16.4): botões compactos na
+    // página TV, usando as mesmas ferramentas tv_*.
+    Spacer(Modifier.height(10.dp))
+    Text(
+        "Controle remoto",
+        style = MaterialTheme.typography.bodyLarge.copy(
+            fontWeight = FontWeight.SemiBold
+        )
+    )
+    if (!paired) {
+        Text(
+            "Pareie a TV abaixo para usar o controle.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+    Spacer(Modifier.height(6.dp))
+    val remoteEnabled = paired && !busy
+    fun tvSend(
+        name: String,
+        args: org.json.JSONObject =
+            org.json.JSONObject()
+    ) {
+        busy = true
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                TvControl.execute(context, name, args)
+            }
+            busy = false
+            statusText = result.optString("mensagem")
+                .ifBlank {
+                    result.optString("erro").ifBlank {
+                        "A TV não respondeu."
+                    }
+                }
+        }
+    }
+    @Composable
+    fun RemoteButton(
+        label: String,
+        modifier: Modifier = Modifier,
+        onClick: () -> Unit
+    ) {
+        OutlinedButton(
+            onClick = onClick,
+            enabled = remoteEnabled,
+            modifier = modifier.height(36.dp),
+            shape = RoundedCornerShape(10.dp),
+            contentPadding =
+                androidx.compose.foundation.layout
+                    .PaddingValues(
+                        horizontal = 4.dp, vertical = 0.dp
+                    )
+        ) {
+            Text(label, maxLines = 1)
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        RemoteButton("⏻ Ligar/desligar", Modifier.weight(1.4f)) {
+            tvSend(
+                "tv_ligar_desligar",
+                org.json.JSONObject()
+                    .put("acao", "alternar")
+            )
+        }
+        RemoteButton("Entrada", Modifier.weight(1f)) {
+            tvSend(
+                "tv_entrada",
+                org.json.JSONObject()
+                    .put("entrada", "entradas")
+            )
+        }
+        RemoteButton("Menu", Modifier.weight(0.8f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject().put("tecla", "menu")
+            )
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        Spacer(Modifier.weight(1f))
+        RemoteButton("▲", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject().put("tecla", "cima")
+            )
+        }
+        Spacer(Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        RemoteButton("◀", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject()
+                    .put("tecla", "esquerda")
+            )
+        }
+        RemoteButton("OK", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject().put("tecla", "ok")
+            )
+        }
+        RemoteButton("▶", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject()
+                    .put("tecla", "direita")
+            )
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        Spacer(Modifier.weight(1f))
+        RemoteButton("▼", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject().put("tecla", "baixo")
+            )
+        }
+        Spacer(Modifier.weight(1f))
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        RemoteButton("Voltar", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject()
+                    .put("tecla", "voltar")
+            )
+        }
+        RemoteButton("Home", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject().put("tecla", "home")
+            )
+        }
+        RemoteButton("▶⏸", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject()
+                    .put("tecla", "play_pause")
+            )
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        RemoteButton("Vol −", Modifier.weight(1f)) {
+            tvSend(
+                "tv_volume",
+                org.json.JSONObject().put("acao", "descer")
+            )
+        }
+        RemoteButton("Mudo", Modifier.weight(1f)) {
+            tvSend(
+                "tv_volume",
+                org.json.JSONObject().put("acao", "mudo")
+            )
+        }
+        RemoteButton("Vol +", Modifier.weight(1f)) {
+            tvSend(
+                "tv_volume",
+                org.json.JSONObject().put("acao", "subir")
+            )
+        }
+        RemoteButton("Canal −", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject()
+                    .put("tecla", "canal_menos")
+            )
+        }
+        RemoteButton("Canal +", Modifier.weight(1f)) {
+            tvSend(
+                "tv_tecla",
+                org.json.JSONObject()
+                    .put("tecla", "canal_mais")
+            )
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        RemoteButton("YouTube", Modifier.weight(1f)) {
+            tvSend(
+                "tv_abrir_aplicativo",
+                org.json.JSONObject()
+                    .put("aplicativo", "YouTube")
+            )
+        }
+        RemoteButton("Netflix", Modifier.weight(1f)) {
+            tvSend(
+                "tv_abrir_aplicativo",
+                org.json.JSONObject()
+                    .put("aplicativo", "Netflix")
+            )
+        }
+        RemoteButton("Prime", Modifier.weight(1f)) {
+            tvSend(
+                "tv_abrir_aplicativo",
+                org.json.JSONObject()
+                    .put("aplicativo", "Prime Video")
+            )
+        }
+        RemoteButton("Globoplay", Modifier.weight(1.2f)) {
+            tvSend(
+                "tv_abrir_aplicativo",
+                org.json.JSONObject()
+                    .put("aplicativo", "Globoplay")
+            )
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement =
+            Arrangement.spacedBy(6.dp)
+    ) {
+        listOf("hdmi1", "hdmi2", "hdmi3", "hdmi4")
+            .forEach { entrada ->
+                RemoteButton(
+                    entrada.uppercase(),
+                    Modifier.weight(1f)
+                ) {
+                    tvSend(
+                        "tv_entrada",
+                        org.json.JSONObject()
+                            .put("entrada", entrada)
+                    )
+                }
+            }
+    }
     Spacer(Modifier.height(10.dp))
     Button(
         onClick = {
@@ -14877,6 +15139,24 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Ela controla a TV na chamada + controle remoto (v3.16.4)",
+        "Corrigido o motivo de ela reconhecer a TV " +
+            "ligada mas dizer que não controlava: as " +
+            "ferramentas da TV existiam, mas não eram " +
+            "executadas na chamada. Agora pedido " +
+            "explícito na chamada ou na conversa " +
+            "(abrir YouTube na TV, volume, pausar, " +
+            "setinhas, ligar/desligar) ela executa de " +
+            "verdade. E a página Configurações, TV " +
+            "ganhou um controle remoto compacto: " +
+            "ligar/desligar, setinhas com OK no meio, " +
+            "voltar, home, menu, play/pause, volume, " +
+            "mudo, canal, YouTube/Netflix/Prime/" +
+            "Globoplay e entradas HDMI. O pareamento " +
+            "que já funcionou continua valendo, sem " +
+            "parear de novo."
+    )
     Aviso(
         "TV do jeito do teclado (v3.16.3)",
         "A conexão com a TV foi refeita seguindo o " +

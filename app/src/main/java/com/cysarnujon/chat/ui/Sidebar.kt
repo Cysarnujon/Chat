@@ -303,6 +303,7 @@ fun SidebarContent(
                         "iniciativa" -> "Iniciativa"
                         "permissoes" -> "Permissões"
                         "ideias" -> "Ideias"
+                        "oi" -> "Oi"
                         "seguranca" -> "Segurança"
                         else -> "Configurações"
                     },

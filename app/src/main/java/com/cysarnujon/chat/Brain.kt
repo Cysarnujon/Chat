@@ -1,5 +1,7 @@
 package com.cysarnujon.chat
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
@@ -47,24 +50,318 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cysarnujon.chat.data.Skill
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * Cérebro (v1.9): Memória, Instruções, Habilidades, Tom, Personalidade,
- * Sobre você, Regras, Formato e Idioma — tudo que a IA sabe e como ela
- * age, num lugar só. Sem aba "Comportamento" (usuário cancelou).
- * Tudo que estiver preenchido/ativo entra na instrução de sistema.
+ * Sobre você, Regras, Formato, Idioma e Aprendizados — tudo que a IA
+ * sabe e como ela age, num lugar só. Sem aba "Comportamento" (usuário
+ * cancelou). Tudo que estiver preenchido/ativo entra na instrução de
+ * sistema.
  */
 val BRAIN_TABS = listOf(
     "Memória", "Instruções", "Habilidades", "Tom", "Personalidade",
-    "Sobre você", "Regras", "Formato", "Idioma"
+    "Sobre você", "Regras", "Formato", "Idioma", "Aprendizados"
 )
+
+/**
+ * Diário de aprendizado (Lista 2, item 1): o que a assistente aprende
+ * nas conversas/chamadas — correções, preferências, erros a não repetir,
+ * combinados e fatos — guardado localmente num SharedPreferences
+ * próprio ("learning_diary"), sem nenhuma chave/segredo.
+ *
+ * Uso pelo coordenador (MainActivity/chamada):
+ * - antes da conversa/chamada, incluir [promptText] na instrução de
+ *   sistema (vem vazio se não houver nada, então pode concatenar direto);
+ * - quando aprender algo, chamar [add] (ex.: kind "correção" quando o
+ *   usuário corrigir, "erro" quando ela errar) e avisar brevemente;
+ * - no fim da chamada, chamar [cleanup] para deduplicar/aplicar o teto.
+ *
+ * A aba "Aprendizados" do Cérebro usa esta mesma API para o usuário ver,
+ * adicionar, editar e apagar aprendizados.
+ */
+object LearningDiary {
+
+    /** Um aprendizado guardado. [kind] é texto livre; ver [KINDS]. */
+    data class Entry(
+        val id: String,
+        val dateMillis: Long,
+        val text: String,
+        val kind: String
+    )
+
+    /** Tipos sugeridos (strings livres também são aceitas). */
+    val KINDS = listOf("correção", "preferência", "erro", "combinado", "fato")
+
+    /** Teto de entradas; ao passar, as mais antigas saem. */
+    const val MAX_ENTRIES = 80
+
+    /** Teto de caracteres por aprendizado (o excedente é cortado). */
+    const val MAX_TEXT_CHARS = 240
+
+    private const val PREFS_NAME = "learning_diary"
+    private const val KEY_ENTRIES = "entries_json_v1"
+    private const val MAX_PROMPT_CHARS = 4000
+    private const val MAX_KIND_CHARS = 24
+
+    /** Todos os aprendizados, mais recentes primeiro. */
+    @Synchronized
+    fun list(context: Context): List<Entry> = prune(load(context))
+
+    /**
+     * Guarda um aprendizado novo.
+     *
+     * Limpa espaços/quebras de linha, corta em [MAX_TEXT_CHARS] e
+     * normaliza [kind] (minúsculas; vazio vira "fato"). Retorna null —
+     * sem guardar nada — se o texto ficar vazio ou parecer senha,
+     * código/PIN, token ou chave (segredo nunca entra no diário).
+     *
+     * Se já existir um aprendizado com o mesmo texto normalizado (sem
+     * diferença de maiúsculas/pontuação), não duplica: atualiza a data
+     * para agora e o [kind] da entrada existente e retorna essa entrada.
+     * Ao passar de [MAX_ENTRIES], as mais antigas são removidas.
+     */
+    @Synchronized
+    fun add(context: Context, text: String, kind: String = "fato"): Entry? {
+        val cleaned = cleanText(text) ?: return null
+        val cleanKind = cleanKind(kind)
+        val now = System.currentTimeMillis()
+        val entries = load(context).toMutableList()
+        val key = normalizedKey(cleaned)
+        val existingIndex = entries.indexOfFirst { normalizedKey(it.text) == key }
+        val result: Entry
+        if (existingIndex >= 0) {
+            result = entries[existingIndex].copy(
+                dateMillis = now, text = cleaned, kind = cleanKind
+            )
+            entries[existingIndex] = result
+        } else {
+            result = Entry(
+                id = UUID.randomUUID().toString(),
+                dateMillis = now,
+                text = cleaned,
+                kind = cleanKind
+            )
+            entries.add(result)
+        }
+        save(context, prune(entries))
+        return result
+    }
+
+    /**
+     * Troca o texto de um aprendizado, com as mesmas validações de [add]
+     * (a data original é mantida). Retorna false se o id não existir, se
+     * o texto for inválido/segredo ou se ele duplicar outro aprendizado.
+     */
+    @Synchronized
+    fun update(context: Context, id: String, text: String): Boolean =
+        updateInternal(context, id, text, null)
+
+    /** Igual a [update], trocando também o [kind]. */
+    @Synchronized
+    fun update(context: Context, id: String, text: String, kind: String): Boolean =
+        updateInternal(context, id, text, kind)
+
+    /** Apaga um aprendizado. Retorna false se o id não existir. */
+    @Synchronized
+    fun delete(context: Context, id: String): Boolean {
+        val entries = load(context).toMutableList()
+        val removed = entries.removeAll { it.id == id }
+        if (removed) save(context, prune(entries))
+        return removed
+    }
+
+    /**
+     * Texto pronto para a instrução de sistema: cabeçalho curto pedindo
+     * para conferir os aprendizados antes de agir e só perguntar em
+     * dúvida real, seguido da lista datada (dd/MM), mais recentes
+     * primeiro, com no máximo ~[MAX_PROMPT_CHARS] caracteres no total.
+     * Retorna "" se não houver nenhum aprendizado.
+     */
+    @Synchronized
+    fun promptText(context: Context): String {
+        val entries = list(context)
+        if (entries.isEmpty()) return ""
+        val header = "Aprendizados de conversas anteriores (diário de " +
+            "aprendizado): confira estes itens antes de agir e aplique o " +
+            "que for relevante. Só pergunte em caso de dúvida real e não " +
+            "mencione esta lista sem necessidade."
+        val sb = StringBuilder(header)
+        for (entry in entries) {
+            val line = "\n- [" + formatLearningDate(entry.dateMillis, "dd/MM") +
+                " · " + entry.kind + "] " + entry.text
+            if (sb.length + line.length > MAX_PROMPT_CHARS) break
+            sb.append(line)
+        }
+        return if (sb.length > header.length) sb.toString() else ""
+    }
+
+    /**
+     * Limpeza para o fim da chamada: remove vazios, textos que pareçam
+     * segredo e duplicados (fica o mais recente) e aplica o teto de
+     * [MAX_ENTRIES]. Retorna quantas entradas foram removidas.
+     */
+    @Synchronized
+    fun cleanup(context: Context): Int {
+        val raw = load(context)
+        val cleaned = prune(raw)
+        save(context, cleaned)
+        return (raw.size - cleaned.size).coerceAtLeast(0)
+    }
+
+    // ---------- armazenamento ----------
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    private fun load(context: Context): List<Entry> {
+        val raw = prefs(context).getString(KEY_ENTRIES, null) ?: return emptyList()
+        val result = mutableListOf<Entry>()
+        try {
+            val array = JSONArray(raw)
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val text = obj.optString("text")
+                if (id.isBlank() || text.isBlank()) continue
+                result.add(
+                    Entry(
+                        id = id,
+                        dateMillis = obj.optLong("dateMillis", 0L),
+                        text = text,
+                        kind = obj.optString("kind")
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            return emptyList()
+        }
+        return result
+    }
+
+    private fun save(context: Context, entries: List<Entry>) {
+        val array = JSONArray()
+        for (entry in entries) {
+            array.put(
+                JSONObject()
+                    .put("id", entry.id)
+                    .put("dateMillis", entry.dateMillis)
+                    .put("text", entry.text)
+                    .put("kind", entry.kind)
+            )
+        }
+        prefs(context).edit().putString(KEY_ENTRIES, array.toString()).apply()
+    }
+
+    // ---------- validação/normalização ----------
+
+    /** Limpa, valida e ordena (mais recentes primeiro), aplicando o teto. */
+    private fun prune(entries: List<Entry>): List<Entry> {
+        val seen = mutableSetOf<String>()
+        val result = mutableListOf<Entry>()
+        for (entry in entries.sortedByDescending { it.dateMillis }) {
+            if (entry.id.isBlank()) continue
+            val cleaned = cleanText(entry.text) ?: continue
+            if (!seen.add(normalizedKey(cleaned))) continue
+            result.add(entry.copy(text = cleaned, kind = cleanKind(entry.kind)))
+            if (result.size >= MAX_ENTRIES) break
+        }
+        return result
+    }
+
+    private fun updateInternal(
+        context: Context,
+        id: String,
+        text: String,
+        kind: String?
+    ): Boolean {
+        val cleaned = cleanText(text) ?: return false
+        val entries = load(context).toMutableList()
+        val index = entries.indexOfFirst { it.id == id }
+        if (index < 0) return false
+        val key = normalizedKey(cleaned)
+        if (entries.any { it.id != id && normalizedKey(it.text) == key }) return false
+        entries[index] = entries[index].copy(
+            text = cleaned,
+            kind = if (kind == null) entries[index].kind else cleanKind(kind)
+        )
+        save(context, prune(entries))
+        return true
+    }
+
+    /** Texto limpo e cortado, ou null se vazio ou parecido com segredo. */
+    private fun cleanText(raw: String): String? {
+        val collapsed = raw.replace(Regex("\\s+"), " ").trim()
+        if (collapsed.isEmpty() || looksLikeSecret(collapsed)) return null
+        val cut = collapsed.take(MAX_TEXT_CHARS).trim()
+        return if (cut.isEmpty()) null else cut
+    }
+
+    private fun cleanKind(raw: String): String {
+        val cleaned = raw.replace(Regex("\\s+"), " ").trim()
+            .lowercase(Locale.ROOT).take(MAX_KIND_CHARS).trim()
+        return if (cleaned.isEmpty()) "fato" else cleaned
+    }
+
+    /** Chave de deduplicação: minúsculas, sem pontuação, espaços únicos. */
+    private fun normalizedKey(text: String): String = text
+        .lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N}\\s]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+
+    /**
+     * Heurística para nunca guardar segredo: "senha é ...", "código:
+     * 1234", "pin 1234", token/chave de API, "Bearer ...", bloco de
+     * chave privada, número de cartão, PIN/código solto só de dígitos e
+     * token longo misturando letras e números. É uma rede de segurança,
+     * não uma garantia — quem chama também não deve mandar segredo.
+     */
+    private fun looksLikeSecret(text: String): Boolean {
+        val lower = text.lowercase(Locale.ROOT)
+        if (lower.contains("-----begin") || lower.contains("bearer ")) return true
+        val keywordValue = Regex(
+            """\b(senha|password|passwd|pin|código|codigo|otp|token|segredo|""" +
+                """secret|api[ _-]?key|chave( de api| de acesso)?)\b\s*(é|eh|:|=)\s*\S+"""
+        )
+        if (keywordValue.containsMatchIn(lower)) return true
+        val keywordNumber = Regex(
+            """\b(senha|password|pin|código|codigo|otp|token)\b\D{0,12}\d{3,}"""
+        )
+        if (keywordNumber.containsMatchIn(lower)) return true
+        val knownKey = Regex(
+            """\b(sk-[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{8,}|""" +
+                """github_pat_[A-Za-z0-9_]{8,}|AKIA[A-Z0-9]{12,})\b"""
+        )
+        if (knownKey.containsMatchIn(text)) return true
+        if (Regex("""\b\d{4}[\s-]\d{4}[\s-]\d{4}[\s-]\d{4}\b""")
+                .containsMatchIn(text)
+        ) return true
+        val longToken = Regex("""\b[A-Za-z0-9_-]{24,}\b""").findAll(text).any {
+            it.value.any { c -> c.isDigit() } && it.value.any { c -> c.isLetter() }
+        }
+        if (longToken) return true
+        if (text.matches(Regex("""\d{4,8}"""))) return true
+        return false
+    }
+}
+
+/** Data curta do diário (ex.: "dd/MM" no prompt, "dd/MM/yyyy" na aba). */
+private fun formatLearningDate(millis: Long, pattern: String): String =
+    if (millis <= 0L) "sem data"
+    else SimpleDateFormat(pattern, Locale.forLanguageTag("pt-BR"))
+        .format(Date(millis))
 
 private val TOM_OPTIONS = listOf(
     "Formal" to "Formal e educado",
@@ -301,6 +598,7 @@ fun BrainSection(
                 onValueChange = onFormatoChange,
                 customPlaceholder = "Ou escreva outro formato..."
             )
+            "Aprendizados" -> AprendizadosTab()
             else -> BrainOptionsTab(
                 description = "Idioma das respostas. Toque numa opção ou escreva outro.",
                 options = IDIOMA_OPTIONS,
@@ -581,6 +879,184 @@ private fun SkillsTab(
             },
             dismissButton = {
                 TextButton(onClick = { showEditor = false }) { Text("Cancelar") }
+            }
+        )
+    }
+}
+
+/**
+ * Aba "Aprendizados": diário do que ela aprendeu nas conversas.
+ * Autossuficiente (LocalContext + [LearningDiary]), sem parâmetros novos
+ * em [BrainSection]. Dá para adicionar, editar e apagar cada item.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AprendizadosTab() {
+    val context = LocalContext.current
+    var entries by remember { mutableStateOf(LearningDiary.list(context)) }
+    var newText by remember { mutableStateOf("") }
+    var newKind by remember { mutableStateOf("fato") }
+    var editing by remember { mutableStateOf<LearningDiary.Entry?>(null) }
+    var editText by remember { mutableStateOf("") }
+    var editKind by remember { mutableStateOf("fato") }
+
+    fun refresh() {
+        entries = LearningDiary.list(context)
+    }
+
+    Text(
+        "O que ela aprendeu nas conversas anteriores. Você pode " +
+            "adicionar, corrigir ou apagar.",
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MaterialTheme.typography.bodyMedium
+    )
+    Spacer(Modifier.height(14.dp))
+    OutlinedTextField(
+        value = newText,
+        onValueChange = { newText = it },
+        label = { Text("Novo aprendizado") },
+        placeholder = { Text("Ex.: Prefere respostas curtas na chamada") },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+        shape = RoundedCornerShape(14.dp)
+    )
+    Spacer(Modifier.height(10.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        LearningDiary.KINDS.forEach { kind ->
+            BrainChip(
+                label = kind.replaceFirstChar { it.uppercaseChar() },
+                selected = newKind == kind
+            ) { newKind = kind }
+        }
+    }
+    Spacer(Modifier.height(12.dp))
+    Button(
+        onClick = {
+            val saved = LearningDiary.add(context, newText, newKind)
+            if (saved == null) {
+                Toast.makeText(
+                    context,
+                    "Não salvou: confira se não é senha ou código.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                newText = ""
+                refresh()
+            }
+        },
+        enabled = newText.isNotBlank(),
+        modifier = Modifier.fillMaxWidth().height(46.dp)
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("Adicionar aprendizado")
+    }
+    Spacer(Modifier.height(16.dp))
+    if (entries.isEmpty()) {
+        Text(
+            "Nenhum aprendizado ainda.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium
+        )
+    }
+    entries.forEach { entry ->
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 9.dp)
+        ) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    entry.text,
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    formatLearningDate(entry.dateMillis, "dd/MM/yyyy") +
+                        " · " + entry.kind,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            IconButton(
+                onClick = {
+                    editing = entry
+                    editText = entry.text
+                    editKind = entry.kind
+                }
+            ) {
+                Icon(
+                    Icons.Filled.Edit,
+                    contentDescription = "Editar aprendizado",
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            IconButton(
+                onClick = {
+                    if (LearningDiary.delete(context, entry.id)) refresh()
+                }
+            ) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Apagar aprendizado",
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+    }
+
+    val current = editing
+    if (current != null) {
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            title = { Text("Editar aprendizado") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = editText,
+                        onValueChange = { editText = it },
+                        label = { Text("Aprendizado") },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 80.dp),
+                        shape = RoundedCornerShape(13.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        LearningDiary.KINDS.forEach { kind ->
+                            BrainChip(
+                                label = kind.replaceFirstChar { it.uppercaseChar() },
+                                selected = editKind == kind
+                            ) { editKind = kind }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val ok = LearningDiary.update(
+                            context, current.id, editText, editKind
+                        )
+                        if (ok) {
+                            editing = null
+                            refresh()
+                        } else {
+                            Toast.makeText(
+                                context,
+                                "Não salvou: confira se não é senha/código " +
+                                    "ou um aprendizado repetido.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    enabled = editText.isNotBlank()
+                ) { Text("Salvar") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editing = null }) { Text("Cancelar") }
             }
         )
     }

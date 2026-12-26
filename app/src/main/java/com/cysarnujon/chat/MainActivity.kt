@@ -887,16 +887,75 @@ fun ChatApp() {
     }
 
     /** Texto do Cérebro que entra na instrução de sistema. */
-    fun brainText(): String = composeBrainText(
-        instrucoes = instrucoes,
-        tom = tom,
-        personalidade = personalidade,
-        sobreVoce = sobreVoce,
-        regras = regras,
-        formato = formato,
-        idioma = idioma,
-        activeSkills = allSkills().filter { it.id in activeSkillIds }
-    )
+    fun brainText(): String {
+        val base = composeBrainText(
+            instrucoes = instrucoes,
+            tom = tom,
+            personalidade = personalidade,
+            sobreVoce = sobreVoce,
+            regras = regras,
+            formato = formato,
+            idioma = idioma,
+            activeSkills = allSkills().filter { it.id in activeSkillIds }
+        )
+        // Lista 2: diário de aprendizados lido antes de cada
+        // conversa/chamada + como ela aprende e se corrige.
+        val diary = LearningDiary.promptText(context)
+        val aprender = "APRENDER E SE CORRIGIR: confira os " +
+            "aprendizados acima antes de agir e siga o jeito " +
+            "que já funcionou; só pergunte em dúvida real. " +
+            "Quando ele corrigir você, ensinar um jeito, " +
+            "disser uma preferência ou combinado, ou uma " +
+            "ação falhar e você descobrir o jeito certo, " +
+            "guarde um aprendizado curto: na chamada, use a " +
+            "ferramenta anotar_aprendizado {texto, tipo: " +
+            "correção/preferência/erro/combinado/fato} e " +
+            "avise rapidinho que anotou; na conversa por " +
+            "texto, termine a resposta com uma linha " +
+            "[APRENDI|tipo|texto curto] (o aplicativo " +
+            "guarda e tira a linha da tela). Nunca guarde " +
+            "senha, código, PIN ou chave, nem aprendizado " +
+            "inventado: só o que ele disse ou o que a " +
+            "ferramenta confirmou. Entenda o pedido " +
+            "inteiro e associe ao contexto antes de " +
+            "executar: escrever/digitar na TV é digitar na " +
+            "busca dela, não é ver a tela da TV; conferir " +
+            "o resultado antes de dizer que fez."
+        return listOf(base, diary, aprender)
+            .filter { it.isNotBlank() }
+            .joinToString("\n\n")
+    }
+
+    /**
+     * Lista 2: tira linhas [APRENDI|tipo|texto] da resposta
+     * por texto, guarda no diário e devolve o texto limpo
+     * (com "Anotei." curto quando guardou algo novo).
+     */
+    fun extractLearnings(text: String): String {
+        if (!text.contains("[APRENDI|")) return text
+        var saved = false
+        val cleaned = text.lines().filter { line ->
+            val trimmed = line.trim()
+            if (trimmed.startsWith("[APRENDI|") &&
+                trimmed.endsWith("]")
+            ) {
+                val parts = trimmed.removePrefix("[APRENDI|")
+                    .removeSuffix("]").split("|", limit = 2)
+                val entry = if (parts.size == 2) {
+                    LearningDiary.add(
+                        context, parts[1].trim(),
+                        parts[0].trim().ifBlank { "fato" }
+                    )
+                } else null
+                if (entry != null) saved = true
+                false
+            } else true
+        }.joinToString("\n").trim()
+        return if (saved) {
+            if (cleaned.isBlank()) "Anotei."
+            else cleaned + "\n\nAnotei."
+        } else cleaned
+    }
 
     /** Embutidos + agentes de nota (nome repetido ganha "(nota)" para distinguir). */
     fun allAgents(): List<AgentType> {
@@ -1423,7 +1482,8 @@ fun ChatApp() {
             ) {
                 conv.messages.add(
                     ChatMessage(
-                        role = "assistant", text = text,
+                        role = "assistant",
+                        text = extractLearnings(text),
                         via = via, actions = actions
                     )
                 )
@@ -1508,7 +1568,7 @@ fun ChatApp() {
                     "busca da TV; nunca senhas, códigos " +
                     "ou PIN), tv_sequencia {passos: " +
                     "\"ligar; abrir YouTube; esperar 2; " +
-                    "texto desenho; tecla ok\"} (atalho " +
+                    "buscar desenho\"} (atalho " +
                     "em sequência só). O aplicativo " +
                     "executa e te devolve o resultado; aí " +
                     "responda normal ou peça a próxima ação. " +
@@ -4838,6 +4898,12 @@ fun ChatApp() {
     }
 
     fun endCall() {
+        // Lista 2: resumo/limpeza do diário no fim da chamada
+        // (duplicados/vazios fora, teto aplicado).
+        try {
+            LearningDiary.cleanup(context)
+        } catch (_: Exception) {
+        }
         // v2.6: desligar mata tudo, inclusive sessão órfã que esta
         // tela não conhece; tarefas pendentes não falam depois.
         callGeneration++
@@ -15526,6 +15592,31 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Ela aprende, entende melhor e fala mais alto (v3.18.0)",
+        "Ela agora guarda aprendizados das conversas " +
+            "num diário no Cérebro, na aba Aprendizados: " +
+            "quando você corrige, ensina um jeito, diz " +
+            "uma preferência ou uma ação falha e ela " +
+            "descobre o jeito certo, ela anota com data, " +
+            "avisa rapidinho que anotou e lê o diário " +
+            "antes da próxima conversa ou chamada, " +
+            "conferindo o que já aprendeu antes de agir. " +
+            "Na aba Aprendizados você vê, edita e apaga " +
+            "cada anotação; senha, código e PIN nunca " +
+            "são guardados. Na chamada, ela foi " +
+            "instruída a entender a frase inteira e " +
+            "associar ao contexto antes de executar, sem " +
+            "confundir escrever na TV com ver a tela da " +
+            "TV, e a conferir o resultado antes de dizer " +
+            "que fez. A busca no YouTube da TV foi " +
+            "corrigida: ela abre a busca, limpa o termo " +
+            "anterior, digita, confere o que entrou e " +
+            "confirma com Enter, sem apertar OK no " +
+            "teclado da TV. E o volume da voz dela na " +
+            "chamada voltou alto, com a proteção contra " +
+            "eco e autorresposta mantida."
+    )
     Aviso(
         "Controle de TV em tela cheia e Dispositivos (v3.17.0)",
         "O controle da TV agora abre em tela cheia, " +

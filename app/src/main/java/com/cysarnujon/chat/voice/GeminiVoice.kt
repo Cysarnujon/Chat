@@ -3,6 +3,7 @@ package com.cysarnujon.chat.voice
 import android.annotation.SuppressLint
 import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
@@ -11,6 +12,7 @@ import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.Build
 import android.util.Base64
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -103,8 +105,17 @@ class PcmPlayer(
         // Ganho de volta perto do normal, com clip suave;
         // quem segura o eco é o AEC + microfone atenuado
         // + EchoGuard, não o volume baixo.
+        // v3.18 (item 4 da lista 2: volume ainda baixo):
+        // ganho da chamada 2,0 -> 2,8 (acima dos 2,4 da
+        // mídia, porque a saída de comunicação é mais
+        // baixa que a de mídia no alto-falante), sempre
+        // com clip suave tanh + clamp em amplifyPcm16,
+        // então não estoura nem distorce no pico. O eco
+        // continua segurado pelo AEC + microfone mais
+        // atenuado enquanto ela fala + EchoGuard.
         val amplified = amplifyPcm16(
-            pcm, if (communication) 2.0 else GAIN
+            pcm,
+            if (communication) COMMUNICATION_GAIN else GAIN
         )
         val now = System.currentTimeMillis()
         val durationMs = amplified.size * 1000L /
@@ -117,6 +128,16 @@ class PcmPlayer(
     companion object {
         /** Ganho da voz da IA (v2.2): bem mais alto, sem estourar. */
         private const val GAIN = 2.4
+
+        /**
+         * Ganho na chamada ao vivo (v3.18): a saída de
+         * comunicação (necessária para o cancelador de
+         * eco) toca mais baixo que a de mídia, então o
+         * ganho compensa acima dos 2,4 da mídia. Antes
+         * era 2,0 (v3.16) e 1,35 (v3.15). O clip suave
+         * tanh de amplifyPcm16 segura o pico.
+         */
+        private const val COMMUNICATION_GAIN = 2.8
 
         /** Amplifica PCM 16-bit little-endian com clip suave (tanh). */
         fun amplifyPcm16(pcm: ByteArray, gain: Double): ByteArray {
@@ -318,6 +339,9 @@ class GeminiLiveCall(
     @Volatile private var recentModelSpeechAt = 0L
     private var previousAudioMode = AudioManager.MODE_NORMAL
     private var previousCallVolume = -1
+    // v3.18: roteamos para o alto-falante pela API nova
+    // (setCommunicationDevice); só limpamos se fomos nós.
+    private var communicationDeviceSet = false
     @Volatile private var greeted = false
 
     /**
@@ -336,22 +360,62 @@ class GeminiLiveCall(
                 am.mode = AudioManager.MODE_IN_COMMUNICATION
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = true
+                // v3.18: no Android 12+ o isSpeakerphoneOn é
+                // legado e em alguns aparelhos a saída de
+                // comunicação fica no fone de ouvido (voz
+                // bem baixinha). Roteia explicitamente para
+                // o alto-falante embutido; se não der, o
+                // caminho legado acima continua valendo.
+                if (Build.VERSION.SDK_INT >=
+                    Build.VERSION_CODES.S
+                ) {
+                    try {
+                        val speaker = am
+                            .availableCommunicationDevices
+                            .firstOrNull {
+                                it.type ==
+                                    AudioDeviceInfo
+                                        .TYPE_BUILTIN_SPEAKER
+                            }
+                        if (speaker != null) {
+                            communicationDeviceSet =
+                                am.setCommunicationDevice(
+                                    speaker
+                                )
+                        }
+                    } catch (_: Exception) {
+                    }
+                }
                 // v3.16: o volume da chamada (STREAM_VOICE_CALL)
                 // é separado do volume de mídia e costumava
                 // estar baixo — era a voz "mais baixa" da
                 // v3.15. Sobe para um nível normal no começo
                 // (ele ajusta nos botões durante a chamada)
                 // e devolve o anterior ao encerrar.
+                // v3.18 (item 4: ainda baixo): alvo era 80%
+                // do máximo, agora é o máximo do stream de
+                // chamada. Ele continua podendo abaixar nos
+                // botões durante a chamada; ao encerrar, o
+                // volume anterior é devolvido como antes.
                 val stream = AudioManager.STREAM_VOICE_CALL
                 previousCallVolume =
                     am.getStreamVolume(stream)
                 val max = am.getStreamMaxVolume(stream)
-                val target = (max * 0.8f).toInt()
-                    .coerceAtLeast(1)
+                val target = max.coerceAtLeast(1)
                 if (previousCallVolume < target) {
                     am.setStreamVolume(stream, target, 0)
                 }
             } else {
+                if (Build.VERSION.SDK_INT >=
+                    Build.VERSION_CODES.S &&
+                    communicationDeviceSet
+                ) {
+                    try {
+                        am.clearCommunicationDevice()
+                    } catch (_: Exception) {
+                    }
+                    communicationDeviceSet = false
+                }
                 am.mode = previousAudioMode
                 if (previousCallVolume >= 0) {
                     try {
@@ -861,12 +925,21 @@ class GeminiLiveCall(
                             // não vira turno. Voz dele bem
                             // perto/alta ("espere!") ainda
                             // passa mais forte.
+                            // v3.18: a saída ficou mais alta
+                            // (ganho 2,8 + stream no máximo),
+                            // então a atenuação normal aperta
+                            // um pouco (0,15 -> 0,12) para o
+                            // eco que volta não crescer junto.
+                            // O caminho de voz alta dele
+                            // (limiar 0,30, fator 0,55) não
+                            // muda: "espere!" continua
+                            // passando igual.
                             chunk = attenuatePcm16(
                                 chunk,
                                 if (rmsPcm16(chunk) > 0.30) {
                                     0.55
                                 } else {
-                                    0.15
+                                    0.12
                                 }
                             )
                         }

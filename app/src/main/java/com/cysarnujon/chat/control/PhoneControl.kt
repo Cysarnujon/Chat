@@ -23,6 +23,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import org.json.JSONArray
 import com.cysarnujon.chat.data.VaultAccess
 import com.cysarnujon.chat.update.Updater
+import com.cysarnujon.chat.LearningDiary
 import com.cysarnujon.chat.voice.CallModes
 import org.json.JSONObject
 import java.io.File
@@ -1610,15 +1611,25 @@ object PhoneControl {
             .put(
                 tool(
                     "tv_texto",
-                    "Digita texto direto no campo de busca " +
-                        "da TV dele (ex.: nome do filme no " +
-                        "YouTube/Netflix). Abra a busca na " +
-                        "TV antes se precisar. Nunca senha, " +
-                        "código ou PIN: isso ele digita.",
-                    JSONObject().put(
-                        "texto",
-                        strProp("Texto da busca a digitar")
-                    ),
+                    "Pesquisa na TV dele: abre a busca " +
+                        "do aplicativo (ex.: YouTube), " +
+                        "limpa o termo anterior, digita, " +
+                        "confere e confirma com Enter. " +
+                        "Passe só o termo; não aperte OK " +
+                        "depois. Nunca senha, código ou " +
+                        "PIN: isso ele digita.",
+                    JSONObject()
+                        .put(
+                            "texto",
+                            strProp("Termo da busca")
+                        )
+                        .put(
+                            "aplicativo",
+                            strProp(
+                                "Aplicativo da busca, " +
+                                    "ex.: YouTube"
+                            )
+                        ),
                     listOf("texto")
                 )
             )
@@ -1646,6 +1657,35 @@ object PhoneControl {
                         )
                     ),
                     listOf("passos")
+                )
+            )
+            .put(
+                tool(
+                    "anotar_aprendizado",
+                    "Guarda um aprendizado curto no diário " +
+                        "do Cérebro para as próximas " +
+                        "conversas: quando ele corrigir " +
+                        "você, ensinar um jeito, disser " +
+                        "uma preferência/combinado, ou " +
+                        "uma ação falhar e você descobrir " +
+                        "o jeito certo. tipo: correção, " +
+                        "preferência, erro, combinado ou " +
+                        "fato. Nunca guarde senha, " +
+                        "código, PIN ou chave. Depois de " +
+                        "anotar, avise rapidinho: anotei.",
+                    JSONObject()
+                        .put(
+                            "texto",
+                            strProp("Aprendizado curto")
+                        )
+                        .put(
+                            "tipo",
+                            strProp(
+                                "correção/preferência/" +
+                                    "erro/combinado/fato"
+                            )
+                        ),
+                    listOf("texto")
                 )
             )
             .put(
@@ -2095,7 +2135,7 @@ object PhoneControl {
             "notebook_mouse|notebook_teclas|notebook_tela|" +
             "tv_status|tv_tecla|tv_volume|" +
             "tv_ligar_desligar|tv_abrir_aplicativo|" +
-            "tv_entrada|tv_texto|tv_sequencia|" +
+            "tv_entrada|tv_texto|tv_sequencia|anotar_aprendizado|" +
             "pedir_permissao\",\"argumentos\":{...}}} ou \"acao\":null " +
             "quando a tarefa terminar ou precisar do usuário. Argumentos: " +
             "abrir_aplicativo {nome} (prefira abrir direto pelo " +
@@ -2884,7 +2924,7 @@ object PhoneControl {
                 "listar_pasta", "ler_nota", "mover_cursor",
                 "atualizar_aplicativo",
                 "notebook_status", "notebook_listar", "tv_status",
-                "notebook_ler", "notebook_tela"
+                "notebook_ler", "notebook_tela", "anotar_aprendizado"
             )
         ) {
             setUnderstanding("Ensinando: esperando você fazer o passo")
@@ -2926,6 +2966,27 @@ object PhoneControl {
                             "Não consegui abrir a tela de acessibilidade. " +
                                 "Explique o caminho: Configurações do " +
                                 "aplicativo, \"Controlar o celular\"."
+                        }
+                    )
+                }
+                "anotar_aprendizado" -> {
+                    val saved = LearningDiary.add(
+                        context,
+                        args.optString("texto"),
+                        args.optString("tipo").ifBlank { "fato" }
+                    )
+                    result(
+                        saved != null,
+                        if (saved != null) {
+                            "Aprendizado guardado no diário " +
+                                "do Cérebro. Avise rapidinho " +
+                                "que anotou, sem repetir o " +
+                                "texto inteiro."
+                        } else {
+                            "Não guardei: texto vazio ou " +
+                                "parecendo senha/código/PIN. " +
+                                "Não insista nem repita o " +
+                                "conteúdo."
                         }
                     )
                 }
@@ -3172,6 +3233,7 @@ object PhoneControl {
             "tv_entrada" -> "Trocando a entrada da TV..."
             "tv_texto" -> "Digitando na TV..."
             "tv_sequencia" -> "Fazendo a sequência na TV..."
+            "anotar_aprendizado" -> "Anotando o aprendizado..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."
             "ver_tela" -> "Olhando a tela..."

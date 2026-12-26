@@ -662,7 +662,32 @@ object CallModes {
      * (silêncio, saída) — isto aqui é o comportamento do modelo.
      */
     fun instruction(): String =
-        "\nMODOS E COMANDOS (o aplicativo impõe estes estados; " +
+        // v3.18 (item 2 da lista 2: entender/interpretar/
+        // associar). Vale para a chamada ao vivo e para a
+        // comum, porque as duas incluem esta instrução.
+        "\nENTENDER ANTES DE AGIR (prioridade alta): ouça a " +
+            "frase inteira e associe ao contexto da conversa — " +
+            "o que ele acabou de pedir, o aparelho em foco " +
+            "(celular, TV ou notebook) e o que já foi feito " +
+            "nesta chamada. Não confunda ações parecidas: " +
+            "\"escreve/digita X na TV\" é digitar o texto X na " +
+            "busca ou no campo da TV; \"o que está na TV\" ou " +
+            "\"mostra a tela da TV\" é ver e descrever a tela " +
+            "da TV, sem digitar nada. O mesmo vale para " +
+            "celular e notebook: escrever num aparelho não é " +
+            "ver a tela dele, e ver a tela não é escrever. Se " +
+            "a fala vier cortada ou sem sentido, peça curto " +
+            "para repetir em vez de chutar uma ação. Confirme " +
+            "só em dúvida real ou ação sensível; pedido claro " +
+            "você executa direto, sem perguntar de novo. " +
+            "Depois de cada ferramenta, confira o resultado " +
+            "que o aplicativo devolveu (ok, mensagem, tela " +
+            "nova) antes de afirmar que fez; se falhou, diga " +
+            "curto o que falhou e tente o próximo passo " +
+            "seguro, sem dizer que deu certo. Na chamada, " +
+            "respostas curtas e naturais, sem narrar cada " +
+            "passo." +
+            "\nMODOS E COMANDOS (o aplicativo impõe estes estados; " +
             "obedeça junto). PRIORIDADE: 1) o pedido de ação que " +
             "ele fala AGORA vence tudo e é executado; 2) \"para\" " +
             "de \"para mim/para o YouTube/para assistir\" é só " +

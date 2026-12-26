@@ -102,7 +102,23 @@ object TvControl {
             "na busca da TV (tv_texto, nunca senha, " +
             "código ou PIN) e fazer sequência pronta " +
             "numa chamada só (tv_sequencia, passos " +
-            "separados por ponto e vírgula). Cada " +
+            "separados por ponto e vírgula). Para " +
+            "pesquisar no YouTube: abra o YouTube, " +
+            "espere ele abrir e chame tv_texto só com " +
+            "o termo da busca; a ferramenta abre/foca " +
+            "a busca, limpa o texto anterior, digita, " +
+            "confere o campo quando a TV informa e " +
+            "confirma com Enter. Não aperte OK depois " +
+            "do tv_texto de busca: no teclado da TV o " +
+            "OK digita a letra focada e, já nos " +
+            "resultados, seleciona um vídeo. Numa " +
+            "sequência, \"buscar <termo>\" digita e " +
+            "confirma a busca, enquanto \"texto " +
+            "<termo>\" só preenche o campo. Se o " +
+            "tv_texto devolver erro ou disser que não " +
+            "confirmou, conte isso curto e não repita " +
+            "o texto nem aperte OK sem conferir o " +
+            "estado da TV. Cada " +
             "comando confere o estado da TV antes e " +
             "depois quando a rota informa; só afirme o " +
             "estado que a ferramenta devolver. " +
@@ -1461,17 +1477,50 @@ object TvControl {
     @Volatile
     var textFieldValue: String = ""
         private set
-    // Counters do IME, como no teclado: os vivos vêm do
-    // remote_ime_key_inject; os do batch_edit recebido
-    // são reserva.
+    // Counters do IME: os vivos vêm do
+    // remote_ime_key_inject (app_info.counter +
+    // text_field_status.counter_field) e do
+    // remote_ime_show_request (counter_field do campo
+    // que acabou de ganhar foco/teclado). Os do
+    // batch_edit recebido são só reserva: em TV real
+    // eles podem vir parados (1/1) e a TV descarta em
+    // silêncio edição com counter que não bate com o
+    // campo focado — era uma das causas de o texto
+    // não entrar na busca. liveFieldCounter guarda o
+    // counter_field mais recente, venha do 20 ou do 22,
+    // na ordem em que a TV mandou.
     @Volatile
     private var imeCounterFromKeyInject: Int? = null
     @Volatile
     private var fieldCounterFromKeyInject: Int? = null
     @Volatile
+    private var fieldCounterFromShowRequest: Int? = null
+    @Volatile
+    private var liveFieldCounter: Int? = null
+    @Volatile
     private var imeCounterFromBatchEdit = 0
     @Volatile
     private var fieldCounterFromBatchEdit = 0
+    // Estado do campo focado que a TV informou por
+    // último (valor, cursor, rótulo e quando chegou).
+    // textFieldFocused só é true com campo de texto de
+    // verdade (show_request ou counter_field != 0);
+    // aplicativo como o YouTube, que desenha a própria
+    // busca sem InputConnection, informa counter 0 e
+    // mesmo assim recebe o texto sintetizado em
+    // teclas pelo serviço remoto da TV.
+    @Volatile
+    private var textFieldStart: Int = 0
+    @Volatile
+    private var textFieldEnd: Int = 0
+    @Volatile
+    private var textFieldLabel: String = ""
+    @Volatile
+    private var textFieldFocused: Boolean = false
+    @Volatile
+    private var imeStateAtMs: Long = 0L
+    @Volatile
+    private var imeShowRequestAtMs: Long = 0L
 
     /** Estado vivo da rota Google; limpo sem sessão. */
     private fun clearLiveState() {
@@ -1481,6 +1530,22 @@ object TvControl {
         tvVolumeMax = null
         tvMuted = null
         textFieldValue = ""
+        textFieldStart = 0
+        textFieldEnd = 0
+        textFieldLabel = ""
+        textFieldFocused = false
+        imeStateAtMs = 0L
+        imeShowRequestAtMs = 0L
+        // Counter de sessão antiga não vale para a
+        // próxima: a TV reenvia o estado do IME ao
+        // reconectar e edição com counter velho é
+        // descartada sem erro nenhum.
+        imeCounterFromKeyInject = null
+        fieldCounterFromKeyInject = null
+        fieldCounterFromShowRequest = null
+        liveFieldCounter = null
+        imeCounterFromBatchEdit = 0
+        fieldCounterFromBatchEdit = 0
     }
 
     private fun closeRemote() {
@@ -1666,17 +1731,27 @@ object TvControl {
                                     )
                                 )
                             }
-                            // remote_ime_key_inject: app atual.
+                            // remote_ime_key_inject: app atual
+                            // e estado do campo focado. É
+                            // daqui que vêm os counters
+                            // vivos (app_info.counter e
+                            // counter_field); sem campo no
+                            // aplicativo em primeiro plano,
+                            // o valor antigo é limpo para
+                            // não confirmar texto de outro
+                            // campo/aplicativo.
                             fields.containsKey(20) -> {
                                 val appInfo = innerOf(20)[1]
                                     ?.firstOrNull() as? ByteArray
                                 val appFields = appInfo?.let {
                                     parseFields(it)
                                 }
-                                imeCounterFromKeyInject =
-                                    (appFields?.get(1)
-                                        ?.firstOrNull() as? Long)
-                                        ?.toInt()
+                                (appFields?.get(1)
+                                    ?.firstOrNull() as? Long)
+                                    ?.toInt()
+                                    ?.let {
+                                        imeCounterFromKeyInject = it
+                                    }
                                 val pkg = appFields?.get(12)
                                     ?.firstOrNull()
                                     ?.let { it as? ByteArray }
@@ -1689,19 +1764,74 @@ object TvControl {
                                 val textFields = textField?.let {
                                     parseFields(it)
                                 }
-                                fieldCounterFromKeyInject =
-                                    (textFields?.get(1)
-                                        ?.firstOrNull() as? Long)
-                                        ?.toInt()
-                                (textFields?.get(2)
-                                    ?.firstOrNull()
-                                    as? ByteArray)
-                                    ?.toString(Charsets.UTF_8)
-                                    ?.let { textFieldValue = it }
+                                if (textFields == null) {
+                                    fieldCounterFromKeyInject =
+                                        null
+                                    liveFieldCounter = null
+                                    textFieldFocused = false
+                                    textFieldValue = ""
+                                    textFieldStart = 0
+                                    textFieldEnd = 0
+                                    textFieldLabel = ""
+                                } else {
+                                    val counter =
+                                        (textFields[1]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                    fieldCounterFromKeyInject =
+                                        counter
+                                    if (counter != null) {
+                                        liveFieldCounter = counter
+                                    }
+                                    // counter 0 = aplicativo
+                                    // sem InputConnection
+                                    // (ex.: busca do
+                                    // YouTube); o texto
+                                    // ainda pode entrar
+                                    // sintetizado em
+                                    // teclas, mas não há
+                                    // campo confirmado.
+                                    textFieldFocused =
+                                        counter != null &&
+                                            counter != 0
+                                    (textFields[2]
+                                        ?.firstOrNull()
+                                        as? ByteArray)
+                                        ?.toString(
+                                            Charsets.UTF_8
+                                        )
+                                        ?.let {
+                                            textFieldValue = it
+                                        }
+                                    textFieldStart =
+                                        (textFields[3]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                            ?: textFieldValue.length
+                                    textFieldEnd =
+                                        (textFields[4]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                            ?: textFieldStart
+                                    (textFields[6]
+                                        ?.firstOrNull()
+                                        as? ByteArray)
+                                        ?.toString(
+                                            Charsets.UTF_8
+                                        )
+                                        ?.let {
+                                            textFieldLabel = it
+                                        }
+                                }
+                                imeStateAtMs =
+                                    System.currentTimeMillis()
                             }
                             // remote_ime_batch_edit recebido:
-                            // counters de reserva e valor do
-                            // campo, como no teclado.
+                            // counters só de reserva (podem
+                            // vir parados) e valor/cursor do
+                            // campo. Valor vazio também vale:
+                            // ignorá-lo deixava texto velho
+                            // parecendo confirmação.
                             fields.containsKey(21) -> {
                                 val inner = innerOf(21)
                                 imeCounterFromBatchEdit =
@@ -1718,19 +1848,106 @@ object TvControl {
                                         as? ByteArray
                                 }
                                 imeObject?.let {
-                                    (parseFields(it)[3]
+                                    val objectFields =
+                                        parseFields(it)
+                                    (objectFields[3]
                                         ?.firstOrNull()
                                         as? ByteArray)
                                         ?.toString(
                                             Charsets.UTF_8
                                         )
-                                        ?.takeIf { v ->
-                                            v.isNotEmpty()
-                                        }
                                         ?.let { v ->
                                             textFieldValue = v
                                         }
+                                    textFieldStart =
+                                        (objectFields[1]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                            ?: textFieldValue.length
+                                    textFieldEnd =
+                                        (objectFields[2]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                            ?: textFieldStart
+                                    imeStateAtMs =
+                                        System.currentTimeMillis()
                                 }
+                            }
+                            // remote_ime_show_request: a TV
+                            // abriu o teclado/campo focado e
+                            // manda o counter_field novo.
+                            // Antes esta mensagem era
+                            // ignorada e o tv_texto escrevia
+                            // com o counter de antes do
+                            // teclado abrir; a TV descartava
+                            // a edição em silêncio.
+                            fields.containsKey(22) -> {
+                                val inner = innerOf(22)
+                                val statusBytes =
+                                    (inner[2]?.firstOrNull()
+                                        as? ByteArray)
+                                        ?: (inner[1]
+                                            ?.firstOrNull()
+                                            as? ByteArray)
+                                val statusFields =
+                                    statusBytes?.let {
+                                        parseFields(it)
+                                    }
+                                if (statusFields != null) {
+                                    val counter =
+                                        (statusFields[1]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                    fieldCounterFromShowRequest =
+                                        counter
+                                    if (counter != null) {
+                                        liveFieldCounter = counter
+                                    }
+                                    textFieldFocused = true
+                                    (statusFields[2]
+                                        ?.firstOrNull()
+                                        as? ByteArray)
+                                        ?.toString(
+                                            Charsets.UTF_8
+                                        )
+                                        ?.let {
+                                            textFieldValue = it
+                                        }
+                                    textFieldStart =
+                                        (statusFields[3]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                            ?: textFieldValue.length
+                                    textFieldEnd =
+                                        (statusFields[4]
+                                            ?.firstOrNull()
+                                            as? Long)?.toInt()
+                                            ?: textFieldStart
+                                    (statusFields[6]
+                                        ?.firstOrNull()
+                                        as? ByteArray)
+                                        ?.toString(
+                                            Charsets.UTF_8
+                                        )
+                                        ?.let {
+                                            textFieldLabel = it
+                                        }
+                                }
+                                val now =
+                                    System.currentTimeMillis()
+                                imeShowRequestAtMs = now
+                                imeStateAtMs = now
+                                recordDiag(
+                                    context,
+                                    "google 6466: ime " +
+                                        "show_request " +
+                                        "campo=" +
+                                        (liveFieldCounter
+                                            ?.toString()
+                                            ?: "?") +
+                                        " valor_len=" +
+                                        textFieldValue.length
+                                )
                             }
                             // remote_start: ligada/desligada;
                             // pronto ~500 ms depois, como
@@ -1890,15 +2107,23 @@ object TvControl {
             "1.0.0"
         }
 
+    // Teclas usadas só pelo caminho de texto/busca.
+    private const val KEY_DEL = 67
+    private const val KEY_ENTER = 66
+    private const val KEY_SEARCH = 84
+    private const val KEY_SLASH = 76
+
     /**
      * Envia texto ao campo focado na TV via
-     * remote_ime_batch_edit, igual ao sendText do
-     * teclado (counters mais recentes, preferindo os do
-     * remote_ime_key_inject). A semântica de substituir
-     * ou anexar varia por TV/aplicativo. Bloqueante;
-     * false sem sessão pareada ou texto vazio. Usado
-     * pela ferramenta tv_texto (item 8) e pronto para
-     * a interface usar.
+     * remote_ime_batch_edit, substituindo o conteúdo
+     * do campo (não anexando). Bloqueante; false sem
+     * sessão pareada ou texto vazio. O Boolean diz que
+     * a edição foi enviada, não que a TV confirmou o
+     * campo — quem precisa dessa confirmação é a
+     * ferramenta tv_texto, que usa o resultado
+     * detalhado de googleTextAction. Pronto para a
+     * interface usar como preenchimento, sem abrir
+     * busca nem confirmar com Enter.
      */
     fun sendText(context: Context, text: String): Boolean {
         if (route(context) != "google") return false
@@ -1908,33 +2133,394 @@ object TvControl {
     private fun sendTextTo(
         context: Context, host: String, text: String
     ): Boolean {
-        if (text.isEmpty() || host.isBlank()) return false
+        if (text.isBlank() || host.isBlank()) return false
         // Sem identidade pareada, conectar geraria
         // certificado novo que a TV recusa; não tenta.
         if (!identityFile(context).exists()) return false
+        return googleTextAction(
+            context, host, text.trim(),
+            searchMode = false, confirmSearch = false,
+            openSearch = false
+        ).sent
+    }
+
+    /** Resultado detalhado da escrita pela rota Google. */
+    private data class GoogleTextOutcome(
+        val sent: Boolean,
+        val confirmed: Boolean = false,
+        val plausible: Boolean = false,
+        val entered: Boolean = false,
+        val corrected: Boolean = false,
+        val foldedAccents: Boolean = false,
+        val noResponse: Boolean = false
+    )
+
+    private fun isYouTubeApp(raw: String = currentApp): Boolean =
+        "youtube" in raw.lowercase()
+
+    private fun labelLooksLikeSearch(): Boolean {
+        val label = normalizeText(textFieldLabel)
+        return label.contains("search") ||
+            label.contains("busca") ||
+            label.contains("pesquisa") ||
+            label.contains("buscar")
+    }
+
+    /** Campo focado que a TV rotulou como segredo. */
+    private fun labelLooksLikeSecretField(): Boolean {
+        if (!textFieldFocused) return false
+        val label = normalizeText(textFieldLabel)
+        return label.contains("password") ||
+            label.contains("senha") ||
+            label.contains("pin") ||
+            label.contains("codigo")
+    }
+
+    /**
+     * Sem acentos, só para o caminho sintetizado em
+     * teclas (YouTube sem campo de verdade): tecla de
+     * letra acentuada não existe nesse caminho e o
+     * caractere some ou quebra a palavra; a busca do
+     * YouTube entende o termo sem acento. Em campo de
+     * verdade o texto vai como ele é.
+     */
+    private fun foldDiacritics(text: String): String =
+        java.text.Normalizer.normalize(
+            text, java.text.Normalizer.Form.NFD
+        ).replace(Regex("\\p{Mn}+"), "")
+
+    /** Espera a TV mandar estado novo do IME. */
+    private fun waitForImeStateAfter(
+        sinceMs: Long, timeoutMs: Long
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (imeStateAtMs > sinceMs) return true
+            Thread.sleep(60)
+        }
+        return imeStateAtMs > sinceMs
+    }
+
+    /** Espera o campo devolvido pela TV ser o esperado. */
+    private fun waitForFieldValue(
+        expected: String, timeoutMs: Long
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (textFieldValue == expected) return true
+            Thread.sleep(60)
+        }
+        return textFieldValue == expected
+    }
+
+    private fun waitForCurrentApp(
+        fragment: String, timeoutMs: Long
+    ): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (fragment.lowercase() in
+                currentApp.lowercase()
+            ) {
+                return true
+            }
+            Thread.sleep(120)
+        }
+        return fragment.lowercase() in currentApp.lowercase()
+    }
+
+    /**
+     * Uma edição batch com o conteúdo inteiro do campo
+     * e cursor no fim (start=end=tamanho). Antes ia
+     * start=end=tamanho-1 e só o texto novo, sem
+     * limpar o anterior: o cursor ficava um antes do
+     * fim e a TV podia anexar/substituir errado,
+     * principalmente com busca anterior no campo.
+     * Counters relidos na hora do envio, preferindo os
+     * vivos do key_inject/show_request.
+     */
+    private fun sendBatchEdit(
+        context: Context, host: String, value: String
+    ): Boolean {
+        if (value.isEmpty()) return false
         val socket = ensureRemote(context, host) ?: return false
         val imeCounter =
             imeCounterFromKeyInject ?: imeCounterFromBatchEdit
-        val fieldCounter = fieldCounterFromKeyInject
+        val fieldCounter = liveFieldCounter
+            ?: fieldCounterFromKeyInject
+            ?: fieldCounterFromShowRequest
             ?: fieldCounterFromBatchEdit
-        // edit_info{insert=1, text_field_status{
-        // start=end=len(texto)-1, value=texto}}, como na
-        // referência/teclado.
-        val imeObject = intField(
-            1, (text.length - 1).toLong()
-        ) + intField(2, (text.length - 1).toLong()) +
-            stringField(3, text)
+        val cursor = value.length.toLong()
+        val imeObject = intField(1, cursor) +
+            intField(2, cursor) + stringField(3, value)
         val editInfo = intField(1, 1) + bytesField(2, imeObject)
         val batchEdit = intField(1, imeCounter.toLong()) +
             intField(2, fieldCounter.toLong()) +
             bytesField(3, editInfo)
         return try {
             sendRemote(socket, bytesField(21, batchEdit))
+            recordDiag(
+                context,
+                "texto google: batch len=${value.length} " +
+                    "ime=$imeCounter campo=$fieldCounter " +
+                    "focado=$textFieldFocused " +
+                    "app=${friendlyApp(currentApp)}"
+            )
             true
         } catch (_: Exception) {
             closeRemote()
             false
         }
+    }
+
+    /**
+     * Apaga com DEL de verdade. Necessário na busca do
+     * YouTube: lá o batch edit vira teclas sintetizadas
+     * a partir da diferença para o valor que o serviço
+     * remoto conhece, então texto anterior digitado no
+     * teclado da tela não some só com a substituição;
+     * DEL em campo já vazio não faz nada. Em campo de
+     * verdade, a substituição do batch também limpa.
+     */
+    private fun clearWithDel(
+        context: Context, host: String, count: Int
+    ): Boolean {
+        val total = count.coerceIn(0, 64)
+        for (i in 0 until total) {
+            if (!sendKey(context, host, KEY_DEL)) return false
+            if (i < total - 1) Thread.sleep(28)
+        }
+        return true
+    }
+
+    /** Keycode Android de caractere ASCII simples. */
+    private fun asciiKeyCode(c: Char): Int? = when (c) {
+        in 'a'..'z' -> 29 + (c - 'a')
+        in 'A'..'Z' -> 29 + (c - 'A')
+        in '1'..'9' -> 8 + (c - '1')
+        '0' -> 7
+        ' ' -> 62
+        '-' -> 69
+        '_' -> 69
+        '.' -> 56
+        ',' -> 55
+        '\'' -> 75
+        '/' -> KEY_SLASH
+        ';', ':' -> 74
+        '=' -> 70
+        '[' -> 71
+        ']' -> 72
+        '\\' -> 73
+        '`' -> 68
+        '@' -> 77
+        '#' -> 18
+        '*' -> 17
+        '+' -> 81
+        else -> null
+    }
+
+    /**
+     * Reescreve caractere a caractere por tecla, como
+     * teclado físico. Só correção da busca do YouTube
+     * quando o batch edit não confirmou: depois de
+     * limpar com DEL, repetir não duplica. Letra vai
+     * minúscula, que é como a busca lê mesmo.
+     */
+    private fun typeWithKeyEvents(
+        context: Context, host: String, text: String
+    ): Boolean {
+        var typed = 0
+        for (c in foldDiacritics(text)) {
+            val code = asciiKeyCode(c) ?: continue
+            if (!sendKey(context, host, code)) return false
+            typed++
+            Thread.sleep(40)
+        }
+        return typed > 0
+    }
+
+    /**
+     * Escrita pela rota Google com o caminho inteiro:
+     * espera o estado do IME, abre/foca a busca quando
+     * é busca (YouTube: tecla "/" que abre a busca do
+     * aplicativo, sem cair na busca por voz do
+     * KEYCODE_SEARCH; outro aplicativo: pesquisar),
+     * limpa o texto anterior, manda o conteúdo inteiro
+     * com counters vivos e cursor no fim, confere o
+     * valor que a TV devolve e, se divergir ou não
+     * confirmar, corrige uma vez reescrevendo sem
+     * duplicar. Enter só quando confirmSearch e há
+     * evidência de busca/campo — nunca OK, que no
+     * teclado da TV digita a letra focada.
+     */
+    private fun googleTextAction(
+        context: Context, host: String, text: String,
+        searchMode: Boolean, confirmSearch: Boolean,
+        openSearch: Boolean,
+        autoSearchIfYouTube: Boolean = false,
+        suppressConfirm: Boolean = false
+    ): GoogleTextOutcome {
+        if (!identityFile(context).exists()) {
+            return GoogleTextOutcome(
+                sent = false, noResponse = true
+            )
+        }
+        if (ensureRemote(context, host) == null) {
+            return GoogleTextOutcome(
+                sent = false, noResponse = true
+            )
+        }
+        // Sessão recém-aberta ou aplicativo recém-aberto:
+        // o estado do IME (app, counters, campo) pode
+        // chegar logo depois do handshake. Escrever
+        // antes disso usa counter do campo anterior.
+        if (imeStateAtMs == 0L || currentApp.isBlank()) {
+            waitForImeStateAfter(0L, 900)
+        }
+        var youtube = isYouTubeApp()
+        // O aplicativo atual pode só aparecer depois de
+        // conectar: chamada direta com o YouTube aberto
+        // continua sendo busca, mesmo que quem chamou
+        // ainda não soubesse o aplicativo. Preenchimento
+        // explícito não entra aqui (autoSearchIfYouTube
+        // falso) e confirmar=false continua sem Enter.
+        val autoSearch = autoSearchIfYouTube &&
+            (youtube || labelLooksLikeSearch())
+        val effectiveSearchMode = searchMode || autoSearch
+        val effectiveConfirmSearch = !suppressConfirm &&
+            (confirmSearch || autoSearch)
+        val effectiveOpenSearch = openSearch || autoSearch
+        var openedAttempt = false
+        if (effectiveOpenSearch && !textFieldFocused) {
+            val stateBeforeOpen = imeStateAtMs
+            openedAttempt = if (youtube) {
+                sendKey(context, host, KEY_SLASH)
+            } else {
+                sendKey(context, host, KEY_SEARCH)
+            }
+            if (openedAttempt) {
+                // Campo de verdade avisa com show_request;
+                // a busca do YouTube pode não avisar nada
+                // (counter 0), então a espera é curta e
+                // não vira trava: depois dela o teclado
+                // já teve tempo de abrir.
+                val shown = waitForImeStateAfter(
+                    stateBeforeOpen,
+                    if (youtube) 900 else 1100
+                )
+                Thread.sleep(if (shown) 200 else 350)
+                youtube = isYouTubeApp()
+            }
+        }
+        val folded = youtube && !textFieldFocused
+        val sentText = if (folded) {
+            foldDiacritics(text)
+        } else {
+            text
+        }
+        if (effectiveSearchMode) {
+            val knownLength = textFieldValue.length
+            val delCount = when {
+                knownLength > 0 -> knownLength + 2
+                youtube -> 32
+                else -> 0
+            }
+            if (delCount > 0) {
+                val stateBefore = imeStateAtMs
+                clearWithDel(context, host, delCount)
+                waitForImeStateAfter(stateBefore, 350)
+                Thread.sleep(120)
+            }
+        }
+        val stateBeforeSend = imeStateAtMs
+        if (!sendBatchEdit(context, host, sentText)) {
+            return GoogleTextOutcome(
+                sent = false, noResponse = true,
+                foldedAccents = folded && sentText != text
+            )
+        }
+        var confirmed = waitForFieldValue(sentText, 1000)
+        val diverged = !confirmed &&
+            imeStateAtMs > stateBeforeSend &&
+            textFieldValue.isNotEmpty() &&
+            textFieldValue != sentText
+        var plausible = confirmed || textFieldFocused ||
+            youtube || openedAttempt || labelLooksLikeSearch()
+        var corrected = false
+        var correctionFailed = false
+        if (!confirmed) {
+            corrected = if (youtube && effectiveSearchMode) {
+                // Reescrever por tecla depois de limpar:
+                // se o batch entrou mas a TV não devolveu
+                // o campo do YouTube, limpar e digitar de
+                // novo deixa o mesmo texto, sem duplicar;
+                // se entrou parcial/errado, corrige.
+                val delCount = maxOf(
+                    textFieldValue.length + 2, 32
+                )
+                clearWithDel(context, host, delCount)
+                Thread.sleep(250)
+                typeWithKeyEvents(context, host, sentText)
+            } else if (diverged || textFieldFocused ||
+                labelLooksLikeSearch()
+            ) {
+                if (effectiveSearchMode && textFieldValue.isNotEmpty()) {
+                    val stateBefore = imeStateAtMs
+                    clearWithDel(
+                        context, host,
+                        textFieldValue.length + 2
+                    )
+                    waitForImeStateAfter(stateBefore, 350)
+                }
+                sendBatchEdit(context, host, sentText)
+            } else {
+                // Sem campo focado e sem resposta: o
+                // show_request pode chegar atrasado.
+                // Espera, relê os counters e reenvia a
+                // substituição uma vez; se mesmo assim
+                // nada voltar, quem chama devolve erro
+                // honesto em vez de fingir sucesso.
+                waitForImeStateAfter(stateBeforeSend, 700)
+                if (textFieldValue == sentText) {
+                    true
+                } else {
+                    sendBatchEdit(context, host, sentText)
+                }
+            }
+            if (corrected) {
+                confirmed = waitForFieldValue(sentText, 900)
+                plausible = plausible || confirmed ||
+                    textFieldFocused ||
+                    (youtube && effectiveSearchMode)
+            } else {
+                correctionFailed = true
+            }
+        }
+        var entered = false
+        if (!correctionFailed &&
+            effectiveConfirmSearch && (confirmed ||
+                textFieldFocused ||
+                (youtube && effectiveSearchMode &&
+                    (openedAttempt || corrected)))
+        ) {
+            Thread.sleep(250)
+            entered = sendKey(context, host, KEY_ENTER)
+            if (entered) Thread.sleep(500)
+        }
+        recordDiag(
+            context,
+            "texto google: confirmado=$confirmed " +
+                "corrigido=$corrected enter=$entered " +
+                "campo_len=${textFieldValue.length} " +
+                "cursor=$textFieldStart/$textFieldEnd"
+        )
+        return GoogleTextOutcome(
+            sent = true,
+            confirmed = confirmed,
+            plausible = plausible || confirmed,
+            entered = entered,
+            corrected = corrected,
+            foldedAccents = folded && sentText != text
+        )
     }
 
     // ---------- JointSpace Philips (1926/1925) ----------
@@ -2937,7 +3523,8 @@ object TvControl {
         "hdmi3" to 245, "hdmi4" to 246,
         "canal_mais" to 166, "canal_menos" to 167,
         "guia" to 172, "info" to 165,
-        "pesquisar" to 84, "configuracoes" to 176
+        "pesquisar" to 84, "buscar" to 84,
+        "configuracoes" to 176
     )
 
     private val jointSpaceKeys = mapOf(
@@ -2949,6 +3536,8 @@ object TvControl {
         "esquerda" to "CursorLeft",
         "direita" to "CursorRight",
         "ok" to "Confirm", "confirmar" to "Confirm",
+        "enter" to "Confirm",
+        "pesquisar" to "Find", "buscar" to "Find",
         "voltar" to "Back", "home" to "Home",
         "inicio" to "Home", "menu" to "Options",
         "play_pause" to "PlayPause", "play" to "Play",
@@ -3159,9 +3748,7 @@ object TvControl {
                     keyAction(context, host, key, 1)
                 }
             }
-            "tv_texto" -> textAction(
-                context, host, args.optString("texto")
-            )
+            "tv_texto" -> textAction(context, host, args)
             "tv_sequencia" -> sequenceAction(context, host, args)
             else -> err("Ferramenta de TV desconhecida: $name")
         }
@@ -3601,16 +4188,51 @@ object TvControl {
         ).any { norm.contains(it) }
     }
 
+    /** Booleano opcional dos argumentos da ferramenta. */
+    private fun boolArg(
+        args: JSONObject, vararg names: String
+    ): Boolean? {
+        for (name in names) {
+            if (!args.has(name) || args.isNull(name)) continue
+            return when (val value = args.opt(name)) {
+                is Boolean -> value
+                is Number -> value.toInt() != 0
+                is String -> when (value.trim().lowercase()) {
+                    "true", "sim", "1", "yes" -> true
+                    "false", "nao", "não", "0", "no" -> false
+                    else -> null
+                }
+                else -> null
+            }
+        }
+        return null
+    }
+
     /**
-     * tv_texto (item 8): digita direto no campo/busca
-     * da TV. Google usa o sendText (remote_ime_batch_
-     * edit); Philips tenta a entrada de texto do
-     * JointSpace. A outra rota é reserva quando existe.
+     * tv_texto (item 8, corrigido na lista 2): digita
+     * direto no campo/busca da TV substituindo o texto
+     * anterior. Pedido de busca explícito
+     * (buscar/confirmar, acao=buscar ou passo "buscar"
+     * da sequência) abre/foca a busca, digita, confere
+     * e confirma com Enter. Chamada direta com o
+     * YouTube aberto também é busca. "texto" da
+     * sequência e apenas_preencher só preenchem, sem
+     * Enter, como antes. Philips mantém a tentativa
+     * JointSpace existente como rota/reserva, sem
+     * fingir confirmação que ela não devolve; a outra
+     * rota só entra se a primeira nem enviou, para não
+     * duplicar texto que já pode ter entrado.
      */
     private fun textAction(
-        context: Context, host: String, rawText: String
+        context: Context, host: String, args: JSONObject
     ): JSONObject {
+        val rawText = listOf(
+            "texto", "text", "busca", "pesquisa", "termo"
+        ).firstNotNullOfOrNull { field ->
+            args.optString(field).takeIf { it.isNotBlank() }
+        }.orEmpty()
         val text = rawText.trim()
+            .replace(Regex("\\s+"), " ")
         if (text.isBlank()) {
             return err("Faltou o texto para digitar na TV.")
         }
@@ -3627,17 +4249,149 @@ object TvControl {
                     "(máximo de 200 caracteres)."
             )
         }
-        var noResponse = false
-        fun viaGoogle(): Boolean {
-            if (!identityFile(context).exists()) return false
-            val sent = sendTextTo(context, host, text)
-            if (!sent) noResponse = true
-            return sent
+        if (labelLooksLikeSecretField()) {
+            return err(
+                "O campo aberto na TV parece ser de " +
+                    "senha, código ou PIN; não digito " +
+                    "nele. Abra a busca e me peça de novo."
+            )
         }
-        fun viaPhilips(): Boolean {
+        val fillOnly = boolArg(
+            args, "apenas_preencher", "somente_preencher",
+            "preencher"
+        ) == true
+        val action = normalizeText(args.optString("acao"))
+        val explicitSearch = !fillOnly && (
+            boolArg(
+                args, "buscar", "pesquisar",
+                "executar_busca", "confirmar"
+            ) == true ||
+                action in setOf(
+                    "buscar", "pesquisar", "busca", "pesquisa"
+                )
+            )
+        val explicitNoConfirm = fillOnly ||
+            boolArg(args, "confirmar") == false
+        val wantedApp = args.optString("aplicativo")
+            .ifBlank { args.optString("app") }.trim()
+        // Aplicativo pedido junto com a busca: abre e
+        // espera ele ser o aplicativo atual antes de
+        // escrever, em vez de digitar na tela anterior.
+        if (wantedApp.isNotBlank()) {
+            val wantedNorm = normalizeText(wantedApp)
+                .replace(" ", "")
+            val alreadyThere = wantedNorm.isNotBlank() &&
+                (wantedNorm in normalizeText(currentApp)
+                    .replace(" ", "") ||
+                    friendlyApp(currentApp).lowercase()
+                        .replace(" ", "") == wantedNorm)
+            if (!alreadyThere) {
+                openApp(context, host, wantedApp)
+                if (route(context) == "google") {
+                    waitForCurrentApp(
+                        if ("youtube" in wantedNorm) {
+                            "youtube"
+                        } else {
+                            wantedNorm
+                        },
+                        3500
+                    )
+                } else {
+                    Thread.sleep(1200)
+                }
+            }
+        }
+        val youtubeNow = isYouTubeApp() ||
+            "youtube" in normalizeText(wantedApp)
+        val searchMode = explicitSearch || youtubeNow ||
+            labelLooksLikeSearch()
+        val confirmSearch = !explicitNoConfirm &&
+            (explicitSearch || youtubeNow ||
+                labelLooksLikeSearch())
+        val openSearch = !fillOnly &&
+            (explicitSearch || youtubeNow)
+        var noResponse = false
+        fun viaGoogle(): JSONObject? {
+            if (!identityFile(context).exists()) {
+                noResponse = true
+                return null
+            }
+            val outcome = googleTextAction(
+                context, host, text,
+                searchMode = searchMode,
+                confirmSearch = confirmSearch,
+                openSearch = openSearch,
+                autoSearchIfYouTube = !fillOnly,
+                suppressConfirm = explicitNoConfirm
+            )
+            if (!outcome.sent) {
+                if (outcome.noResponse) noResponse = true
+                return null
+            }
+            if (!outcome.plausible) {
+                // Enviou, mas não havia campo focado nem
+                // a TV devolveu valor nenhum: não afirma
+                // sucesso, não aperta Enter no escuro e
+                // não tenta a outra rota por cima.
+                return err(
+                    "Enviei o texto, mas a TV não mostrou " +
+                        "campo de busca aberto para eu " +
+                        "confirmar. Abra a busca nela e " +
+                        "me peça de novo."
+                )
+            }
+            val foldedNote = if (outcome.foldedAccents) {
+                " Digitei sem acentos, porque a busca " +
+                    "do YouTube recebe o texto como " +
+                    "teclas e perde letra acentuada."
+            } else {
+                ""
+            }
+            return ok(
+                when {
+                    outcome.confirmed && outcome.entered ->
+                        "Digitei o texto na TV, conferi " +
+                            "no campo dela e confirmei a " +
+                            "busca com Enter."
+                    outcome.confirmed ->
+                        "Digitei o texto na TV e conferi " +
+                            "no campo dela."
+                    outcome.entered ->
+                        "Digitei o texto na busca da TV " +
+                            "e confirmei com Enter; a TV " +
+                            "não devolve o campo do " +
+                            "YouTube para eu conferir " +
+                            "letra a letra."
+                    confirmSearch ->
+                        "Digitei o texto na TV pelo " +
+                            "Google TV, mas não consegui " +
+                            "confirmar a busca com Enter; " +
+                            "confira a tela dela."
+                    else ->
+                        "Digitei o texto na TV pelo " +
+                            "Google TV; a TV não devolveu " +
+                            "o campo para eu conferir."
+                } + foldedNote
+            )
+        }
+        fun viaPhilips(): JSONObject? {
             val resp = jointSpaceText(context, host, text)
             if (resp == null) noResponse = true
-            return resp != null && resp.code in 200..299
+            if (resp == null || resp.code !in 200..299) {
+                return null
+            }
+            return ok(
+                if (confirmSearch) {
+                    "Digitei o texto na TV pela Philips. " +
+                        "Essa rota não devolve o campo " +
+                        "nem confirma a busca sozinha; " +
+                        "confira se ela executou."
+                } else {
+                    "Digitei o texto na TV pela Philips; " +
+                        "essa rota não devolve o campo " +
+                        "para eu conferir."
+                }
+            )
         }
         val order = if (route(context) == "google") {
             listOf("google" to ::viaGoogle, "philips" to ::viaPhilips)
@@ -3651,27 +4405,15 @@ object TvControl {
             ) {
                 continue
             }
-            if (send()) {
-                Thread.sleep(400)
-                val confirmed = name == "google" &&
-                    textFieldValue.contains(text)
-                return ok(
-                    if (confirmed) {
-                        "Digitei o texto na TV e conferi " +
-                            "no campo dela."
-                    } else if (name == "google") {
-                        "Digitei o texto na TV pelo Google TV."
-                    } else {
-                        "Digitei o texto na TV pela Philips."
-                    }
-                )
-            }
+            val result = send()
+            if (result != null) return result
         }
         recordDiag(context, "texto: nenhuma rota aceitou")
         val failure = err(
             "Não consegui digitar o texto na TV. " +
-                "Confira se o campo de busca está aberto " +
-                "nela e tente de novo."
+                "Confira se ela está ligada, no mesmo " +
+                "Wi-Fi e com a busca aberta, e tente " +
+                "de novo."
         )
         if (noResponse) failure.put("_retentavel", true)
         return failure
@@ -3742,7 +4484,7 @@ object TvControl {
             return err(
                 "Faltaram os passos da sequência. Exemplo: " +
                     "\"ligar; abrir YouTube; esperar 2; " +
-                    "texto desenho; tecla ok\"."
+                    "buscar desenho\"."
             )
         }
         if (texts.size > 12) {
@@ -3971,16 +4713,23 @@ object TvControl {
                 "pesquisar"
             ) && restOriginal.isNotBlank() -> {
                 if (looksLikeSecret(restOriginal)) return null
+                val isSearchStep = first == "buscar" ||
+                    first == "pesquisar"
                 return TvStep(
-                    if (first == "buscar" ||
-                        first == "pesquisar"
-                    ) {
-                        "digitar na busca"
+                    if (isSearchStep) {
+                        "buscar na TV"
                     } else {
                         "digitar o texto na TV"
                     },
                     "tv_texto",
+                    // "buscar" abre a busca, digita e
+                    // confirma com Enter; "texto" só
+                    // preenche, como a sequência já era.
                     JSONObject().put("texto", restOriginal)
+                        .put("buscar", isSearchStep)
+                        .put(
+                            "apenas_preencher", !isSearchStep
+                        )
                 )
             }
             else -> {

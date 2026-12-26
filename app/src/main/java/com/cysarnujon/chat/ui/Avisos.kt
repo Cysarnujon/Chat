@@ -94,6 +94,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.12" to "Separação em módulos, etapa 7: seção da TV em arquivo próprio.",
         "v3.23.11" to "Separação em módulos, etapa 6: seção do Notebook em arquivo próprio.",
         "v3.23.10" to "Separação em módulos, etapa 5: cartão de provedor e controle do celular em arquivo próprio.",
         "v3.23.9" to "Separação em módulos, etapa 4: seções restantes de Configurações em arquivo próprio.",
@@ -224,6 +225,15 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Separação em módulos, etapa 7 (v3.23.12)",
+        "Continuou a separação do código em partes " +
+            "menores. Nesta etapa a seção da TV, " +
+            "dentro de Dispositivos, saiu do arquivo " +
+            "principal para um arquivo próprio. " +
+            "Nada muda no uso: mesmas telas, mesmos " +
+            "botões. Se algo parecer diferente, avise."
+    )
     Aviso(
         "Separação em módulos, etapa 6 (v3.23.11)",
         "Continuou a separação do código em partes " +

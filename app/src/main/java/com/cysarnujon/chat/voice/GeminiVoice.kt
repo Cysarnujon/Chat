@@ -309,7 +309,7 @@ class GeminiLiveCall(
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
     @Volatile private var webSocket: WebSocket? = null
-    private val player = PcmPlayer(24000, communication = true, volume = 0.70f)
+    private val player = PcmPlayer(24000, communication = true, volume = 0.50f)
     private val running = AtomicBoolean(false)
     private val failed = AtomicBoolean(false)
     @Volatile private var setupDone = false

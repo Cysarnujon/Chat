@@ -1329,7 +1329,12 @@ fun ChatApp() {
     }
 
     fun runBackgroundTask(title: String, detail: String) {
-        val task = Lista4.addBgTask(context, title, detail)
+        // A ferramenta já registrou a tarefa pendente: usa
+        // ela mesma, sem duplicar na fila.
+        val task = Lista4.bgTasks(context).firstOrNull {
+            it.title == title && it.detail == detail &&
+                it.status == "pendente"
+        } ?: Lista4.addBgTask(context, title, detail)
             ?: return
         scope.launch {
             Lista4.updateBgTask(context, task.id, "fazendo")

@@ -40,6 +40,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -89,7 +90,6 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Palette
@@ -134,6 +134,18 @@ import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.VolumeUp
+import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.Input
+import androidx.compose.material.icons.filled.Apps
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material3.AlertDialog
@@ -14403,23 +14415,18 @@ private fun TvSection() {
         )
     )
 
-    // Controle remoto (v3.16.4): botões compactos na
-    // página TV, usando as mesmas ferramentas tv_*.
+    // Controle remoto visual igual ao do repositório
+    // teclado (pedido do Cysarn: só a parte visual).
+    // Mesmas ferramentas tv_* de antes; nada removido.
     Spacer(Modifier.height(10.dp))
-    Text(
-        "Controle remoto",
-        style = MaterialTheme.typography.bodyLarge.copy(
-            fontWeight = FontWeight.SemiBold
-        )
-    )
     if (!paired) {
         Text(
             "Pareie a TV abaixo para usar o controle.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+        Spacer(Modifier.height(6.dp))
     }
-    Spacer(Modifier.height(6.dp))
     val remoteEnabled = paired && !busy
     fun tvSend(
         name: String,
@@ -14440,230 +14447,447 @@ private fun TvSection() {
                 }
         }
     }
+    fun tvKey(tecla: String) = tvSend(
+        "tv_tecla",
+        org.json.JSONObject().put("tecla", tecla)
+    )
+    // Cores do controle do teclado.
+    val tvInk = Color.White
+    val tvMuted = Color(0xFFA7AEBA)
+    val tvBtnBg = Color(0xFF26282E)
+    val tvPanelBg = Color(0xFF1B1C20)
+    val tvAccent = Color(0xFF7FD4FF)
+    var showOptions by remember { mutableStateOf(!paired) }
+    var showExtra by remember { mutableStateOf(false) }
+
     @Composable
-    fun RemoteButton(
+    fun TvBtn(
         label: String,
         modifier: Modifier = Modifier,
+        heightDp: Int = 46,
+        bg: Color = tvBtnBg,
+        fg: Color = tvInk,
+        radiusDp: Int = 14,
+        fontSp: Int = 15,
         onClick: () -> Unit
     ) {
-        OutlinedButton(
+        Button(
             onClick = onClick,
             enabled = remoteEnabled,
-            modifier = modifier.height(36.dp),
-            shape = RoundedCornerShape(10.dp),
-            contentPadding =
-                androidx.compose.foundation.layout
-                    .PaddingValues(
-                        horizontal = 4.dp, vertical = 0.dp
-                    )
+            modifier = modifier.height(heightDp.dp),
+            shape = RoundedCornerShape(radiusDp.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = bg,
+                contentColor = fg,
+                disabledContainerColor = bg.copy(alpha = 0.45f),
+                disabledContentColor = fg.copy(alpha = 0.45f)
+            ),
+            contentPadding = androidx.compose.foundation.layout
+                .PaddingValues(horizontal = 4.dp, vertical = 0.dp)
         ) {
-            Text(label, maxLines = 1)
+            Text(label, maxLines = 1, fontSize = fontSp.sp)
         }
     }
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
+    @Composable
+    fun TvIconBtn(
+        icon: ImageVector,
+        description: String,
+        modifier: Modifier = Modifier,
+        heightDp: Int = 46,
+        bg: Color = tvBtnBg,
+        fg: Color = tvInk,
+        radiusDp: Int = 14,
+        onClick: () -> Unit
     ) {
-        RemoteButton("⏻ Ligar/desligar", Modifier.weight(1.4f)) {
-            tvSend(
-                "tv_ligar_desligar",
-                org.json.JSONObject()
-                    .put("acao", "alternar")
-            )
-        }
-        RemoteButton("Entrada", Modifier.weight(1f)) {
-            tvSend(
-                "tv_entrada",
-                org.json.JSONObject()
-                    .put("entrada", "entradas")
-            )
-        }
-        RemoteButton("Menu", Modifier.weight(0.8f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject().put("tecla", "menu")
-            )
+        Button(
+            onClick = onClick,
+            enabled = remoteEnabled,
+            modifier = modifier.height(heightDp.dp),
+            shape = RoundedCornerShape(radiusDp.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = bg,
+                contentColor = fg,
+                disabledContainerColor = bg.copy(alpha = 0.45f),
+                disabledContentColor = fg.copy(alpha = 0.45f)
+            ),
+            contentPadding = androidx.compose.foundation.layout
+                .PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+        ) {
+            Icon(icon, contentDescription = description,
+                modifier = Modifier.size(24.dp))
         }
     }
-    Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
-    ) {
-        Spacer(Modifier.weight(1f))
-        RemoteButton("▲", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject().put("tecla", "cima")
-            )
-        }
-        Spacer(Modifier.weight(1f))
+    @Composable
+    fun TvRow(content: @Composable RowScope.() -> Unit) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) { content() }
+        Spacer(Modifier.height(6.dp))
     }
-    Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
+
+    Column(
+        Modifier.fillMaxWidth()
+            .background(tvPanelBg, RoundedCornerShape(20.dp))
+            .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
-        RemoteButton("◀", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject()
-                    .put("tecla", "esquerda")
-            )
+        // Topo: menu | PHILIPS / AMBILIGHT | power vermelho.
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            TvIconBtn(
+                Icons.Filled.Menu, "Opções do controle",
+                Modifier.size(52.dp), heightDp = 52,
+                bg = Color.Transparent
+            ) { showOptions = !showOptions }
+            Column(
+                Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("PHILIPS", color = tvInk, fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold)
+                Text("AMBILIGHT", color = tvAccent, fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold)
+            }
+            TvIconBtn(
+                Icons.Filled.PowerSettingsNew, "Ligar/Desligar",
+                Modifier.size(52.dp), heightDp = 52,
+                fg = Color(0xFFFF5252), radiusDp = 26
+            ) {
+                tvSend(
+                    "tv_ligar_desligar",
+                    org.json.JSONObject().put("acao", "alternar")
+                )
+            }
         }
-        RemoteButton("OK", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject().put("tecla", "ok")
-            )
+        Spacer(Modifier.height(6.dp))
+        // Fonte, play/pause, pesquisar, configurações da TV.
+        TvRow {
+            TvIconBtn(Icons.Filled.Input, "Fonte",
+                Modifier.weight(1f)) {
+                tvSend(
+                    "tv_entrada",
+                    org.json.JSONObject().put("entrada", "entradas")
+                )
+            }
+            TvIconBtn(Icons.Filled.PlayArrow, "Play/Pause",
+                Modifier.weight(1f)) { tvKey("play_pause") }
+            TvIconBtn(Icons.Filled.Search, "Pesquisar",
+                Modifier.weight(1f), fg = tvAccent) {
+                tvKey("pesquisar")
+            }
+            TvIconBtn(Icons.Filled.Settings, "Configurações da TV",
+                Modifier.weight(1f)) { tvKey("configuracoes") }
         }
-        RemoteButton("▶", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject()
-                    .put("tecla", "direita")
-            )
+        // Barrinhas coloridas, como no teclado. O Chat ainda
+        // não tem essas teclas: tocar só avisa, sem mandar nada.
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            listOf(
+                Color(0xFFE53935), Color(0xFF43A047),
+                Color(0xFFFDD835), Color(0xFF1E88E5)
+            ).forEach { barColor ->
+                Box(
+                    Modifier.weight(1f).height(24.dp)
+                        .background(barColor, RoundedCornerShape(8.dp))
+                        .clickable(enabled = remoteEnabled) {
+                            statusText = "Os botões coloridos ainda " +
+                                "não funcionam no Chat."
+                        }
+                )
+            }
         }
-    }
-    Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
-    ) {
-        Spacer(Modifier.weight(1f))
-        RemoteButton("▼", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject().put("tecla", "baixo")
-            )
+        Spacer(Modifier.height(6.dp))
+        // Atalhos brancos grandes, 2 por fileira.
+        TvRow {
+            TvBtn("NETFLIX", Modifier.weight(1f), heightDp = 56,
+                bg = Color.White, fg = Color(0xFFE50914),
+                radiusDp = 12, fontSp = 17) {
+                tvSend("tv_abrir_aplicativo",
+                    org.json.JSONObject().put("aplicativo", "Netflix"))
+            }
+            TvBtn("YouTube", Modifier.weight(1f), heightDp = 56,
+                bg = Color.White, fg = Color(0xFF202124),
+                radiusDp = 12, fontSp = 17) {
+                tvSend("tv_abrir_aplicativo",
+                    org.json.JSONObject().put("aplicativo", "YouTube"))
+            }
         }
-        Spacer(Modifier.weight(1f))
-    }
-    Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
-    ) {
-        RemoteButton("Voltar", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject()
-                    .put("tecla", "voltar")
-            )
+        TvRow {
+            TvBtn("prime video", Modifier.weight(1f), heightDp = 56,
+                bg = Color.White, fg = Color(0xFF00A8E1),
+                radiusDp = 12, fontSp = 17) {
+                tvSend("tv_abrir_aplicativo",
+                    org.json.JSONObject()
+                        .put("aplicativo", "Prime Video"))
+            }
+            TvIconBtn(Icons.Filled.Apps, "Menu de aplicativos",
+                Modifier.weight(1f), heightDp = 56,
+                bg = Color.White, fg = Color(0xFF202124),
+                radiusDp = 12) { tvKey("menu") }
         }
-        RemoteButton("Home", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject().put("tecla", "home")
-            )
+        // Balancins verticais: volume e canal, 123 no centro.
+        @Composable
+        fun Rocker(
+            modifier: Modifier = Modifier,
+            upLabel: String, midIcon: ImageVector,
+            midDescription: String, downLabel: String,
+            onUp: () -> Unit, onMid: () -> Unit,
+            onDown: () -> Unit
+        ) {
+            Column(
+                modifier.height(132.dp)
+                    .background(tvBtnBg, RoundedCornerShape(18.dp))
+                    .padding(vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                TvBtn(upLabel, Modifier.fillMaxWidth().weight(1f),
+                    heightDp = 40, bg = Color.Transparent,
+                    fontSp = 22, onClick = onUp)
+                TvIconBtn(midIcon, midDescription,
+                    Modifier.fillMaxWidth().weight(1f),
+                    heightDp = 40, bg = Color.Transparent,
+                    fg = tvMuted, onClick = onMid)
+                TvBtn(downLabel, Modifier.fillMaxWidth().weight(1f),
+                    heightDp = 40, bg = Color.Transparent,
+                    fontSp = 22, onClick = onDown)
+            }
         }
-        RemoteButton("▶⏸", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject()
-                    .put("tecla", "play_pause")
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Rocker(
+                Modifier.weight(1f),
+                "+", Icons.Filled.VolumeOff, "Mudo", "−",
+                onUp = {
+                    tvSend("tv_volume",
+                        org.json.JSONObject().put("acao", "subir"))
+                },
+                onMid = {
+                    tvSend("tv_volume",
+                        org.json.JSONObject().put("acao", "mudo"))
+                },
+                onDown = {
+                    tvSend("tv_volume",
+                        org.json.JSONObject().put("acao", "descer"))
+                }
             )
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
-    ) {
-        RemoteButton("Vol −", Modifier.weight(1f)) {
-            tvSend(
-                "tv_volume",
-                org.json.JSONObject().put("acao", "descer")
-            )
-        }
-        RemoteButton("Mudo", Modifier.weight(1f)) {
-            tvSend(
-                "tv_volume",
-                org.json.JSONObject().put("acao", "mudo")
-            )
-        }
-        RemoteButton("Vol +", Modifier.weight(1f)) {
-            tvSend(
-                "tv_volume",
-                org.json.JSONObject().put("acao", "subir")
-            )
-        }
-        RemoteButton("Canal −", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject()
-                    .put("tecla", "canal_menos")
-            )
-        }
-        RemoteButton("Canal +", Modifier.weight(1f)) {
-            tvSend(
-                "tv_tecla",
-                org.json.JSONObject()
-                    .put("tecla", "canal_mais")
-            )
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
-    ) {
-        RemoteButton("YouTube", Modifier.weight(1f)) {
-            tvSend(
-                "tv_abrir_aplicativo",
-                org.json.JSONObject()
-                    .put("aplicativo", "YouTube")
-            )
-        }
-        RemoteButton("Netflix", Modifier.weight(1f)) {
-            tvSend(
-                "tv_abrir_aplicativo",
-                org.json.JSONObject()
-                    .put("aplicativo", "Netflix")
-            )
-        }
-        RemoteButton("Prime", Modifier.weight(1f)) {
-            tvSend(
-                "tv_abrir_aplicativo",
-                org.json.JSONObject()
-                    .put("aplicativo", "Prime Video")
-            )
-        }
-        RemoteButton("Globoplay", Modifier.weight(1.2f)) {
-            tvSend(
-                "tv_abrir_aplicativo",
-                org.json.JSONObject()
-                    .put("aplicativo", "Globoplay")
-            )
-        }
-    }
-    Spacer(Modifier.height(6.dp))
-    Row(
-        Modifier.fillMaxWidth(),
-        horizontalArrangement =
-            Arrangement.spacedBy(6.dp)
-    ) {
-        listOf("hdmi1", "hdmi2", "hdmi3", "hdmi4")
-            .forEach { entrada ->
-                RemoteButton(
-                    entrada.uppercase(),
-                    Modifier.weight(1f)
-                ) {
-                    tvSend(
-                        "tv_entrada",
-                        org.json.JSONObject()
-                            .put("entrada", entrada)
-                    )
+            Column(
+                Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                TvBtn("123", Modifier.size(76.dp), heightDp = 76,
+                    radiusDp = 38, fontSp = 17) {
+                    showExtra = !showExtra
+                }
+                Spacer(Modifier.height(4.dp))
+                TvIconBtn(Icons.Filled.Pause, "Play/Pause",
+                    Modifier.size(width = 64.dp, height = 48.dp),
+                    heightDp = 48, bg = Color.Transparent) {
+                    tvKey("play_pause")
                 }
             }
+            Rocker(
+                Modifier.weight(1f),
+                "+", Icons.Filled.FormatListBulleted,
+                "Informações / lista", "−",
+                onUp = { tvKey("canal_mais") },
+                onMid = { tvKey("info") },
+                onDown = { tvKey("canal_menos") }
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        if (showExtra) {
+            // O que já existia no Chat e não cabe no desenho do
+            // teclado: Globoplay e entradas HDMI.
+            TvRow {
+                TvBtn("Globoplay", Modifier.weight(1f),
+                    heightDp = 46, bg = Color.White,
+                    fg = Color(0xFF202124), radiusDp = 12) {
+                    tvSend("tv_abrir_aplicativo",
+                        org.json.JSONObject()
+                            .put("aplicativo", "Globoplay"))
+                }
+            }
+            TvRow {
+                listOf("hdmi1", "hdmi2", "hdmi3", "hdmi4")
+                    .forEach { entrada ->
+                        TvBtn(entrada.uppercase(),
+                            Modifier.weight(1f)) {
+                            tvSend("tv_entrada",
+                                org.json.JSONObject()
+                                    .put("entrada", entrada))
+                        }
+                    }
+            }
+        }
+        // Voltar / TV-EXIT / Home.
+        TvRow {
+            TvIconBtn(Icons.AutoMirrored.Filled.ArrowBack, "Voltar",
+                Modifier.weight(1f)) { tvKey("voltar") }
+            TvBtn("TV / EXIT", Modifier.weight(1f),
+                fontSp = 14) { tvKey("voltar") }
+            TvIconBtn(Icons.Filled.Home, "Home",
+                Modifier.weight(1f)) { tvKey("home") }
+        }
+        // Direcional em losango com OK circular no centro,
+        // cantos TV GUIDE / MENU / OPTIONS / CC.
+        Box(
+            Modifier.fillMaxWidth().height(252.dp)
+                .background(tvPanelBg, RoundedCornerShape(20.dp))
+        ) {
+            Canvas(Modifier.fillMaxSize()) {
+                val cx = size.width / 2f
+                val cy = size.height / 2f
+                val r = minOf(size.width, size.height) * 0.44f
+                val diamond = androidx.compose.ui.graphics.Path()
+                    .apply {
+                        moveTo(cx, cy - r)
+                        lineTo(cx + r, cy)
+                        lineTo(cx, cy + r)
+                        lineTo(cx - r, cy)
+                        close()
+                    }
+                drawPath(diamond, Color(0xFF26282E))
+                drawPath(
+                    diamond, Color(0xFF3A3D44),
+                    style = androidx.compose.ui.graphics.drawscope
+                        .Stroke(width = 1.dp.toPx())
+                )
+            }
+            Column(Modifier.fillMaxSize()) {
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxHeight()
+                        .clickable(enabled = remoteEnabled) {
+                            tvKey("guia")
+                        }) {
+                        Text("TV GUIDE", color = tvMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(10.dp))
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center) {
+                        TvIconBtn(Icons.Filled.KeyboardArrowUp,
+                            "Cima", Modifier.size(56.dp),
+                            heightDp = 56, bg = Color.Transparent) {
+                            tvKey("cima")
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()
+                        .clickable(enabled = remoteEnabled) {
+                            tvKey("menu")
+                        }) {
+                        Text("MENU", color = tvMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(
+                                Alignment.TopEnd).padding(10.dp))
+                    }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center) {
+                        TvIconBtn(Icons.Filled.KeyboardArrowLeft,
+                            "Esquerda", Modifier.size(56.dp),
+                            heightDp = 56, bg = Color.Transparent) {
+                            tvKey("esquerda")
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center) {
+                        TvBtn("OK", Modifier.size(64.dp),
+                            heightDp = 64, bg = Color(0xFF33363E),
+                            radiusDp = 32, fontSp = 17) {
+                            tvKey("ok")
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center) {
+                        TvIconBtn(Icons.Filled.KeyboardArrowRight,
+                            "Direita", Modifier.size(56.dp),
+                            heightDp = 56, bg = Color.Transparent) {
+                            tvKey("direita")
+                        }
+                    }
+                }
+                Row(Modifier.weight(1f).fillMaxWidth()) {
+                    Box(Modifier.weight(1f).fillMaxHeight()
+                        .clickable(enabled = remoteEnabled) {
+                            tvKey("menu")
+                        }) {
+                        Text("OPTIONS", color = tvMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(
+                                Alignment.BottomStart).padding(10.dp))
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight(),
+                        contentAlignment = Alignment.Center) {
+                        TvIconBtn(Icons.Filled.KeyboardArrowDown,
+                            "Baixo", Modifier.size(56.dp),
+                            heightDp = 56, bg = Color.Transparent) {
+                            tvKey("baixo")
+                        }
+                    }
+                    Box(Modifier.weight(1f).fillMaxHeight()
+                        .clickable(enabled = remoteEnabled) {
+                            tvKey("info")
+                        }) {
+                        Text("CC", color = tvMuted,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.align(
+                                Alignment.BottomEnd).padding(10.dp))
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(6.dp))
+        // Mídia: anterior, pause, teclado (abre o painel extra),
+        // play, próxima.
+        TvRow {
+            TvIconBtn(Icons.Filled.SkipPrevious, "Anterior",
+                Modifier.weight(1f)) { tvKey("anterior") }
+            TvIconBtn(Icons.Filled.Pause, "Pause",
+                Modifier.weight(1f)) { tvKey("pause") }
+            TvIconBtn(Icons.Filled.Keyboard,
+                "Entradas HDMI e Globoplay",
+                Modifier.weight(1f),
+                fg = if (showExtra) tvAccent else tvInk) {
+                showExtra = !showExtra
+            }
+            TvIconBtn(Icons.Filled.PlayArrow, "Play",
+                Modifier.weight(1f)) { tvKey("play") }
+            TvIconBtn(Icons.Filled.SkipNext, "Próxima",
+                Modifier.weight(1f)) { tvKey("proximo") }
+        }
+        // Rodapé igual ao teclado.
+        Column(
+            Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text("PHILIPS", color = tvInk, fontSize = 15.sp,
+                fontWeight = FontWeight.Bold)
+            Text(
+                "●  " + if (paired) {
+                    "Pareada" + TvControl.tvName(context)
+                        .takeIf { it.isNotBlank() }
+                        ?.let { " · $it" }.orEmpty() +
+                        if (host.isNotBlank()) " · $host" else ""
+                } else {
+                    "Não pareada"
+                } + "  ●",
+                color = tvAccent, fontSize = 11.sp
+            )
+        }
     }
+    if (showOptions || !paired) {
     Spacer(Modifier.height(10.dp))
     Button(
         onClick = {
@@ -14897,6 +15121,8 @@ private fun TvSection() {
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.onSurfaceVariant
     )
+    }
+
 }
 
 @Composable

@@ -67,6 +67,15 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     }
 
     Aviso(
+        "Separação em módulos, etapa 2 (v3.23.4)",
+        "Continuou a separação do código em partes " +
+            "menores. Nesta etapa os temas e a " +
+            "aparência saíram do arquivo principal " +
+            "para um arquivo próprio. Nada muda no " +
+            "uso: mesmas telas, mesmos botões. Se " +
+            "algo parecer diferente, avise."
+    )
+    Aviso(
         "Separação em módulos, etapa 1 (v3.23.3)",
         "Começou a separação do código em partes " +
             "menores, dos mais pequenos para os " +

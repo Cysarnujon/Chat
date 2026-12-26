@@ -44,8 +44,8 @@ android {
         applicationId = "com.cysarnujon.chat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 55
-        versionName = "3.23.3"
+        versionCode = 56
+        versionName = "3.23.4"
     }
 
     signingConfigs {

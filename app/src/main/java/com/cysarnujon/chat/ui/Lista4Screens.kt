@@ -12,18 +12,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -39,7 +35,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,16 +42,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.cysarnujon.chat.control.AgentTeam
 import com.cysarnujon.chat.control.Lista4
-import com.cysarnujon.chat.data.AgentType
-import com.cysarnujon.chat.data.ChatMessage
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 // Telas da Lista 4 (v3.20): Equipe, Tópicos, Projetos,
 // Documentos, Iniciativa e Permissões. Compactas, no
@@ -135,239 +124,6 @@ private fun SwitchRow(
             modifier = Modifier.weight(1f)
         )
         Switch(checked = checked, onCheckedChange = onChange)
-    }
-}
-
-// ---------- Equipe (item 4) ----------
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun EquipeSection(agents: List<AgentType>) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var thread by remember { mutableStateOf<String?>(null) }
-    var refresh by remember { mutableStateOf(0) }
-    var input by remember { mutableStateOf("") }
-    var sending by remember { mutableStateOf(false) }
-    var groupPick by remember {
-        mutableStateOf<List<String>>(emptyList())
-    }
-    var showHandoffs by remember { mutableStateOf(false) }
-    @Suppress("UNUSED_EXPRESSION") refresh
-    val working = Lista4.workingAgents(context)
-
-    val currentThread = thread
-    if (currentThread == null) {
-        SectionRow(
-            title = "Grupo",
-            subtitle = "Todos juntos numa conversa",
-            trailing = if (working.isNotEmpty()) {
-                "trabalhando"
-            } else ""
-        ) { thread = "grupo" }
-        agents.forEach { agent ->
-            SectionRow(
-                title = agent.name,
-                subtitle = agent.description,
-                trailing = if (agent.name in working) {
-                    "trabalhando"
-                } else ""
-            ) { thread = agent.id }
-        }
-        Spacer(Modifier.height(10.dp))
-        TextButton(onClick = { showHandoffs = !showHandoffs }) {
-            Text(
-                if (showHandoffs) "Esconder passagens"
-                else "Passagens da equipe"
-            )
-        }
-        if (showHandoffs) {
-            val handoffs = Lista4.handoffs(context)
-            if (handoffs.isEmpty()) {
-                Text(
-                    "Nenhuma passagem ainda.",
-                    color = MaterialTheme.colorScheme
-                        .onSurfaceVariant
-                )
-            }
-            handoffs.take(20).forEach { h ->
-                SectionRow(
-                    title = h.agentName + " · " +
-                        fmtTime(h.createdAt),
-                    subtitle = h.request.take(120) +
-                        if (h.result.isNotBlank()) {
-                            "\n→ " + h.result.take(160)
-                        } else ""
-                )
-            }
-        }
-        return
-    }
-
-    val isGroup = currentThread == "grupo"
-    val agent = agents.firstOrNull { it.id == currentThread }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { thread = null }) {
-            Icon(
-                Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Voltar"
-            )
-        }
-        Icon(
-            Icons.Filled.Groups, contentDescription = null,
-            modifier = Modifier.size(20.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            if (isGroup) "Grupo" else agent?.name ?: "Agente",
-            style = MaterialTheme.typography.titleMedium
-        )
-    }
-    if (isGroup) {
-        Text(
-            "Quem responde (até 3):",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.fillMaxWidth()
-                .padding(vertical = 6.dp)
-        ) {
-            agents.take(6).forEach { a ->
-                val selected = a.id in groupPick ||
-                    (groupPick.isEmpty() &&
-                        agents.take(3).any { it.id == a.id })
-                FilterChip(
-                    selected = selected,
-                    onClick = {
-                        val base = if (groupPick.isEmpty()) {
-                            agents.take(3).map { it.id }
-                        } else groupPick
-                        groupPick = if (a.id in base) {
-                            base - a.id
-                        } else if (base.size < 3) {
-                            base + a.id
-                        } else base
-                    },
-                    label = { Text(a.name) }
-                )
-            }
-        }
-    }
-    val messages = Lista4.teamMessages(context, currentThread)
-    Column(
-        Modifier.heightIn(max = 420.dp)
-            .verticalScroll(rememberScrollState())
-    ) {
-        if (messages.isEmpty()) {
-            Text(
-                "Manda a primeira mensagem.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 12.dp)
-            )
-        }
-        messages.forEach { msg ->
-            Column(
-                Modifier.fillMaxWidth()
-                    .padding(vertical = 5.dp, horizontal = 6.dp)
-            ) {
-                Text(
-                    msg.author + " · " + fmtTime(msg.createdAt),
-                    style = MaterialTheme.typography.bodyMedium
-                        .copy(fontWeight = FontWeight.SemiBold),
-                    color = if (msg.author == "Você") {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                )
-                Text(
-                    msg.text,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            }
-        }
-    }
-    if (sending) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(vertical = 6.dp)
-        ) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(8.dp))
-            Text("Respondendo...")
-        }
-    }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-            .padding(top = 8.dp)
-    ) {
-        OutlinedTextField(
-            value = input,
-            onValueChange = { input = it },
-            placeholder = { Text("Mensagem") },
-            modifier = Modifier.weight(1f),
-            shape = RoundedCornerShape(16.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        IconButton(
-            enabled = input.isNotBlank() && !sending,
-            onClick = {
-                val text = input.trim()
-                input = ""
-                sending = true
-                Lista4.addTeamMessage(
-                    context, currentThread, "Você", text
-                )
-                refresh++
-                scope.launch {
-                    val targets = if (isGroup) {
-                        val ids = if (groupPick.isEmpty()) {
-                            agents.take(3).map { it.id }
-                        } else groupPick
-                        agents.filter { it.id in ids }
-                    } else listOfNotNull(agent)
-                    for (target in targets) {
-                        val history = Lista4
-                            .teamMessages(context, currentThread)
-                            .map { m ->
-                                ChatMessage(
-                                    role = if (
-                                        m.author == "Você"
-                                    ) "user" else "assistant",
-                                    text = if (
-                                        m.author == "Você"
-                                    ) m.text
-                                    else m.author + ": " + m.text
-                                )
-                            }
-                        val outcome = withContext(
-                            Dispatchers.IO
-                        ) {
-                            AgentTeam.chatWithAgent(
-                                context, target.name, history
-                            )
-                        }
-                        Lista4.addTeamMessage(
-                            context, currentThread,
-                            target.name,
-                            outcome.message.ifBlank {
-                                "Não consegui responder agora."
-                            }
-                        )
-                        refresh++
-                    }
-                    sending = false
-                    refresh++
-                }
-            }
-        ) {
-            Icon(Icons.Filled.Send, contentDescription = "Enviar")
-        }
     }
 }
 

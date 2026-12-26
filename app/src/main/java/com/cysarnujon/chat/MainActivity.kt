@@ -294,7 +294,9 @@ import com.cysarnujon.chat.control.ScreenMarkers
 import com.cysarnujon.chat.control.JoystickOverlay
 import com.cysarnujon.chat.control.Lista4
 import com.cysarnujon.chat.ui.DocumentosSection
+import com.cysarnujon.chat.ui.AgentAvatarView
 import com.cysarnujon.chat.ui.EquipeSection
+import com.cysarnujon.chat.ui.GruposSection
 import com.cysarnujon.chat.ui.IniciativaSection
 import com.cysarnujon.chat.ui.PermissoesSection
 import com.cysarnujon.chat.ui.ProjetosSection
@@ -2042,6 +2044,9 @@ fun ChatApp() {
                 "\"...\"}}}. Nomes: chamar_agente " +
                 "{agente, tarefa}, criar_agente {nome, " +
                 "descricao, instrucoes}, " +
+                "gerar_avatar_agente {agente, descricao} " +
+                "(gera avatar pro agente, grátis, ~45s " +
+                "entre imagens, logozinha no canto), " +
                 "tarefa_segundo_plano {titulo, detalhe}, " +
                 "registrar_iniciativa {titulo, detalhe}, " +
                 "resumo_do_dia {}, propor_habilidade " +
@@ -2240,6 +2245,7 @@ fun ChatApp() {
                                 name in TvControl.toolNames) ||
                             name == "chamar_agente" ||
                             name == "criar_agente" ||
+                            name == "gerar_avatar_agente" ||
                             name in setOf(
                                 "tarefa_segundo_plano",
                                 "registrar_iniciativa",
@@ -6293,6 +6299,9 @@ fun ChatApp() {
                     sidebarTab in setOf(
                         "controle", "notebook", "tv"
                     ) -> sidebarTab = "dispositivos"
+                    sidebarTab in setOf(
+                        "equipe", "grupos", "topicos"
+                    ) -> settingsOpen = false
                     sidebarTab != "configuracoes" ->
                         sidebarTab = "configuracoes"
                     else -> settingsOpen = false
@@ -6709,7 +6718,11 @@ fun ChatApp() {
                 ) {
                     SidebarContent(
                         tab = "conversas",
-                        onTabChange = { },
+                        onTabChange = { tab ->
+                            sidebarTab = tab
+                            settingsOpen = true
+                            scope.launch { drawerState.close() }
+                        },
                         conversations = conversations,
                         activeConversationId = activeConversationId,
                         onNewChat = {
@@ -11195,7 +11208,8 @@ private fun Composer(
                         selectedId = agentId,
                         onSelect = onAgentChange,
                         onExpand = onAgentSelectorOpen,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f),
+                        optionAgents = agents
                     )
                     // Cérebro: Memória, Instruções, Habilidades, Tom etc.
                     Row(
@@ -11269,7 +11283,9 @@ private fun SelectorChip(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
     onExpand: () -> Unit = {},
-    trailingIcon: ImageVector? = null
+    trailingIcon: ImageVector? = null,
+    // Lista 6: avatar de cada agente no seletor.
+    optionAgents: List<AgentType> = emptyList()
 ) {
     var expanded by remember { mutableStateOf(false) }
     Box(modifier = modifier) {
@@ -11291,7 +11307,12 @@ private fun SelectorChip(
                 .clickable { onExpand(); expanded = true }
                 .padding(start = 9.dp, end = 5.dp, top = 8.dp, bottom = 8.dp)
         ) {
-            if (icon != null) {
+            val selectedAgent = optionAgents
+                .firstOrNull { it.id == selectedId }
+            if (selectedAgent != null) {
+                AgentAvatarView(selectedAgent, 22)
+                Spacer(Modifier.width(5.dp))
+            } else if (icon != null) {
                 Icon(icon, contentDescription = null, modifier = Modifier.size(18.dp),
                     tint = if (marked) MaterialTheme.colorScheme.onPrimary
                     else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -11324,7 +11345,12 @@ private fun SelectorChip(
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             options.forEach { (id, text) ->
+                val optionAgent = optionAgents
+                    .firstOrNull { it.id == id }
                 DropdownMenuItem(
+                    leadingIcon = if (optionAgent != null) {
+                        { AgentAvatarView(optionAgent, 30) }
+                    } else null,
                     text = {
                         Text(
                             text,
@@ -11822,6 +11848,9 @@ private fun SidebarContent(
                 IconButton(onClick = {
                     when {
                         tab == "configuracoes" -> onClose()
+                        tab in setOf(
+                            "equipe", "grupos", "topicos"
+                        ) -> onClose()
                         tab == "personalizacao" && personalizacaoTab != "menu" ->
                             onPersonalizacaoTabChange("menu")
                         tab == "ideias" -> onTabChange("projetos")
@@ -11869,6 +11898,7 @@ private fun SidebarContent(
                         "nao_consegui" -> "Não consegui"
                         "projetos" -> "Projetos futuros"
                         "equipe" -> "Equipe"
+                        "grupos" -> "Grupos"
                         "topicos" -> "Tópicos"
                         "projetos_assunto" -> "Projetos"
                         "documentos" -> "Documentos"
@@ -11907,7 +11937,24 @@ private fun SidebarContent(
                         Spacer(Modifier.width(8.dp))
                         Text("Nova conversa")
                     }
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(8.dp))
+                    // Lista 6 (item 4): Equipe, Grupos e
+                    // Tópicos na barra lateral, fora das
+                    // Configurações, onde ficam as conversas.
+                    SidebarTab(
+                        label = "Equipe", icon = Icons.Filled.Groups,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("equipe") }
+                    SidebarTab(
+                        label = "Grupos", icon = Icons.Filled.Groups,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("grupos") }
+                    SidebarTab(
+                        label = "Tópicos",
+                        icon = Icons.Filled.FormatListBulleted,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("topicos") }
+                    Spacer(Modifier.height(8.dp))
                     var conversationQuery by remember { mutableStateOf("") }
                     OutlinedTextField(
                         value = conversationQuery,
@@ -12197,15 +12244,6 @@ private fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("cerebro") }
                     SidebarTab(
-                        label = "Equipe", icon = Icons.Filled.Groups,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("equipe") }
-                    SidebarTab(
-                        label = "Tópicos",
-                        icon = Icons.Filled.FormatListBulleted,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("topicos") }
-                    SidebarTab(
                         label = "Projetos", icon = Icons.Filled.Folder,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("projetos_assunto") }
@@ -12289,6 +12327,10 @@ private fun SidebarContent(
 
                 "equipe" -> {
                     EquipeSection(agents = agents)
+                }
+
+                "grupos" -> {
+                    GruposSection(agents = agents)
                 }
 
                 "topicos" -> {
@@ -16566,6 +16608,39 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Avatar de cada agente, grupos e mais agentes (v3.21.0)",
+        "Cada agente agora tem seu avatar: na Equipe, " +
+            "na conversa com ele, no grupo e no seletor " +
+            "de agentes. Eles nascem com os avatares da " +
+            "galeria do Espaço dos Três Muses (Pikachu, " +
+            "Agumon e evoluções, Suezo, Jibak, Inuyasha, " +
+            "Appa, raposinha e dragão sombrio). Para " +
+            "trocar, toque no lápis do agente: outro " +
+            "pronto, imagem da galeria do celular ou " +
+            "gerar pelo Pollinations (grátis, sem chave; " +
+            "uma imagem por vez, ~45s entre elas, com " +
+            "logozinha no canto). Você também pode pedir " +
+            "pra ela gerar falando ou escrevendo. A " +
+            "conversa com um agente abre igual à conversa " +
+            "principal, com balões e avatar. Dá para criar " +
+            "vários grupos seus de agentes, com nome e os " +
+            "agentes que você quiser, cada grupo com sua " +
+            "conversa; o grupo geral continua. Equipe, " +
+            "Grupos e Tópicos agora ficam na barra " +
+            "lateral, onde aparecem as conversas, fora " +
+            "das Configurações. E entraram agentes para " +
+            "cada coisa: Celular, TV, Notebook, Pesquisa, " +
+            "Memória, Tópicos, Chamada, Arquivos e " +
+            "Rotina, junto dos que já tinha (Conversa, " +
+            "Código, Escrita, Análise e Estudos). Ela pode " +
+            "chamar qualquer um deles na equipe e você " +
+            "pode conversar direto com cada um. Os agentes " +
+            "de Celular, TV, Notebook e Chamada orientam " +
+            "e conferem; quem executa continua sendo a " +
+            "assistente principal. Nada do que já existia " +
+            "foi removido."
+    )
     Aviso(
         "Iniciativa, Equipe, Tópicos e mais (v3.20.0)",
         "Lista 4 inteira: ela toma iniciativa em coisa " +

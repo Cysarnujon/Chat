@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cysarnujon.chat.control.AgentTeam
+import com.cysarnujon.chat.ui.AgentAvatarView
 import com.cysarnujon.chat.data.Skill
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -1350,6 +1351,8 @@ private fun AgentesTab(onAgentsChanged: () -> Unit) {
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 9.dp)
         ) {
+            AgentAvatarView(agent, 40)
+            Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
                     agent.name,

@@ -1887,6 +1887,32 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "gerar_avatar_agente",
+                    "Gera um avatar novo para um agente da " +
+                        "equipe pelo Pollinations (grátis, " +
+                        "sem chave) e coloca nele na hora. " +
+                        "Uma imagem por vez, ~45s entre " +
+                        "elas, e a imagem vem com uma " +
+                        "logozinha pequena no canto: avise " +
+                        "isso de forma curta. Use quando " +
+                        "ele pedir para gerar/trocar o " +
+                        "avatar de um agente.",
+                    JSONObject()
+                        .put(
+                            "agente",
+                            strProp("Nome do agente da equipe")
+                        )
+                        .put(
+                            "descricao",
+                            strProp(
+                                "Como o avatar deve ser"
+                            )
+                        ),
+                    listOf("agente", "descricao")
+                )
+            )
+            .put(
+                tool(
                     "tarefa_segundo_plano",
                     "Registra uma tarefa longa/demorada para " +
                         "fazer em segundo plano, sem travar a " +
@@ -2600,6 +2626,7 @@ object PhoneControl {
             "tv_ligar_desligar|tv_abrir_aplicativo|" +
             "tv_entrada|tv_texto|tv_sequencia|anotar_aprendizado|" +
             "encerrar_chamada|chamar_agente|criar_agente|" +
+            "gerar_avatar_agente|" +
             "tarefa_segundo_plano|registrar_iniciativa|" +
             "resumo_do_dia|propor_habilidade|" +
             "propor_correcao_habilidade|plano_tarefa|" +
@@ -2729,7 +2756,11 @@ object PhoneControl {
             "(tarefa completa; ele não tem ferramentas) " +
             "e o resultado volta para você juntar; " +
             "criar_agente {nome, descricao, instrucoes, " +
-            "confirmado} propõe agente novo: em " +
+            "confirmado} propõe agente novo; " +
+            "gerar_avatar_agente {agente, descricao} " +
+            "gera avatar novo pro agente pelo " +
+            "Pollinations (grátis, ~45s entre imagens, " +
+            "logozinha no canto — avise curto). Em " +
             "\"falar\" conte a proposta inteira para " +
             "ele conferir e só repita com " +
             "confirmado=true depois do sim dele. " +
@@ -3487,6 +3518,7 @@ object PhoneControl {
                 "notebook_status", "notebook_listar", "tv_status",
                 "notebook_ler", "notebook_tela", "anotar_aprendizado",
                 "encerrar_chamada", "chamar_agente", "criar_agente",
+                "gerar_avatar_agente",
                 // Lista 4: leitura, plano e proposta não
                 // fazem o passo por ele na tela. Tarefa em
                 // segundo plano/iniciativa ficam fora: no
@@ -3634,6 +3666,27 @@ object PhoneControl {
                     )
                 }
                 "criar_agente" -> createAgent(context, args)
+                "gerar_avatar_agente" -> {
+                    // Lista 6 (item 1): gerar avatar do
+                    // agente pelo Pollinations e colocar.
+                    val agent = AgentTeam.findAgent(
+                        context, args.optString("agente")
+                    )
+                    if (agent == null) {
+                        result(
+                            false,
+                            "Não achei esse agente na " +
+                                "equipe: " +
+                                args.optString("agente")
+                        )
+                    } else {
+                        val outcome = Lista6.generateAvatar(
+                            context, agent,
+                            args.optString("descricao")
+                        )
+                        result(outcome.ok, outcome.message)
+                    }
+                }
                 "tarefa_segundo_plano" -> backgroundTaskTool(
                     context, args, iniciativa = false
                 )
@@ -3909,6 +3962,9 @@ object PhoneControl {
                 args.optString("tarefa").take(70) + "..."
             "criar_agente" -> "Criando o agente " +
                 args.optString("nome") + "..."
+            "gerar_avatar_agente" ->
+                "Gerando avatar do agente " +
+                    args.optString("agente") + "..."
             "encerrar_chamada" -> "Encerrando a chamada..."
             "desfazer" -> "Desfazendo a última ação..."
             "acao_global" -> "Controlando o celular..."

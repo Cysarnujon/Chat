@@ -7586,64 +7586,6 @@ fun ChatApp() {
                         }
                     }
 
-                    // Próximos passos tocáveis (item 15)
-                    val lastAssistant = messages
-                        .lastOrNull { it.role == "assistant" }
-                    if (!sending && !callActive &&
-                        lastAssistant != null &&
-                        lastAssistant.text.isNotBlank()
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .horizontalScroll(
-                                    rememberScrollState()
-                                )
-                                .padding(
-                                    horizontal = 14.dp,
-                                    vertical = 2.dp
-                                ),
-                            horizontalArrangement =
-                                Arrangement.spacedBy(6.dp)
-                        ) {
-                            Lista4.nextStepsFor(
-                                lastAssistant.text
-                            ).forEach { step ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        sendMessage(
-                                            step, emptyList()
-                                        )
-                                    },
-                                    label = { Text(step) }
-                                )
-                            }
-                            listOf(
-                                "Só vídeos" to "videos",
-                                "Comparar preços" to "precos",
-                                "Notícias" to "noticias"
-                            ).forEach { (label, focus) ->
-                                FilterChip(
-                                    selected = Lista4
-                                        .researchFocus(context) ==
-                                        focus,
-                                    onClick = {
-                                        Lista4.setResearchFocus(
-                                            context,
-                                            if (Lista4
-                                                    .researchFocus(
-                                                        context
-                                                    ) == focus
-                                            ) "" else focus
-                                        )
-                                        messagesVersion++
-                                    },
-                                    label = { Text(label) }
-                                )
-                            }
-                        }
-                    }
-
                     // Caixa de digitar
                     Composer(
                         input = input,
@@ -16954,6 +16896,20 @@ private fun AvisosSection(store: Store, keyVersion: Int) {
         Spacer(Modifier.height(16.dp))
     }
 
+    Aviso(
+        "Sem chips de sugestão (v3.23.1)",
+        "A fileira de chips acima do campo de " +
+            "mensagem (Continua, Resume isso, Explica " +
+            "mais simples e os de foco de pesquisa) " +
+            "saiu, a seu pedido. A conversa fica limpa, " +
+            "só com as mensagens e a caixa de digitar. " +
+            "O foco de pesquisa continua existindo: é " +
+            "só pedir falando ou escrevendo (só vídeos, " +
+            "comparar preços, notícias) que ela ajusta. " +
+            "Nada mais foi removido: conversa, chamada, " +
+            "agentes, TV, celular, notebook, memória e " +
+            "a opção Quem atende a chamada continuam."
+    )
     Aviso(
         "Quem atende a chamada é escolha sua (v3.23.0)",
         "A voz ao vivo do Gemini voltou a atender a " +

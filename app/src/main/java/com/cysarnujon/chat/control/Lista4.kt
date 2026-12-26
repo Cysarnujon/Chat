@@ -1205,45 +1205,4 @@ object Lista4 {
         prefs(context).edit().putString("research_focus", clean).apply()
     }
 
-    /**
-     * Próximos passos tocáveis, por heurística local (sem modelo):
-     * 3 sugestões curtas conforme o conteúdo da resposta.
-     */
-    fun nextStepsFor(text: String): List<String> {
-        val lower = text.lowercase(Locale.ROOT)
-        val researchHints = listOf(
-            "fonte", "fontes", "pesquisa", "pesquisei", "resultado",
-            "resultados", "preço", "preco", "notícia", "noticia",
-            "vídeo", "video", "youtube", "site", "link"
-        )
-        val planHints = listOf(
-            "passo 1", "primeiro passo", "plano", "etapa", "etapas"
-        )
-        val codeHints = listOf(
-            "código", "codigo", "função", "funcao", "erro no app",
-            "compilar", "kotlin"
-        )
-        return when {
-            researchHints.any { it in lower } -> listOf(
-                "Explica mais simples",
-                "Compara opções",
-                "Só vídeos"
-            )
-            planHints.any { it in lower } -> listOf(
-                "Começa o passo 1",
-                "Resume o plano",
-                "Explica mais simples"
-            )
-            codeHints.any { it in lower } -> listOf(
-                "Explica o código",
-                "Corrige isso",
-                "Resume isso"
-            )
-            else -> listOf(
-                "Continua",
-                "Resume isso",
-                "Explica mais simples"
-            )
-        }
-    }
 }

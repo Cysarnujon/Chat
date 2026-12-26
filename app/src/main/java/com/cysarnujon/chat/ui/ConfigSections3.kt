@@ -410,6 +410,7 @@ fun PhoneControlSettingsSection() {
             style = MaterialTheme.typography.bodyLarge
         )
     }
+}
 
 @Composable
 fun ProviderCard(
@@ -605,3 +606,5 @@ fun ProviderCard(
             }
             }
         }
+    }
+}

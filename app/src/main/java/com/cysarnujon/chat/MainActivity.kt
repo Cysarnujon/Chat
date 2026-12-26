@@ -13313,7 +13313,6 @@ private fun SidebarContent(
 
 
 
-}
 
 @Composable
 private fun SidebarTab(
@@ -13422,8 +13421,6 @@ fun normalizeForSearch(text: String): String =
     java.text.Normalizer.normalize(text.lowercase(), java.text.Normalizer.Form.NFD)
         .replace(Regex("\\p{Mn}+"), "")
 
-    }
-}
 
 // ---- Anexos: leitura de arquivo escolhido ----
 private fun readAttachment(context: android.content.Context, uri: Uri): Attachment? {

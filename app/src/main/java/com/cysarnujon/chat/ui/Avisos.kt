@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.23" to "Lista 5: ela trabalha no próprio aplicativo pelo GitHub, com token criptografado no aparelho, proposta mostrada e envio só com o seu Sim; a Actions compila e publica.",
         "v3.23.22" to "Projetos e Documentos apagados de vez, a seu pedido; Busca no histórico dentro de Avisos. Configurações com 14 seções.",
         "v3.23.21" to "Configurações mais curta: Iniciativa e Prompts prontos dentro do Cérebro; Não consegui, Projetos futuros e Comandos dentro de Avisos.",
         "v3.23.20" to "Ganho da chamada em 1,5 na voz ao vivo; voz do aparelho já estava no máximo do Android (1,0). Ouvir mensagem também em 1,5.",
@@ -285,6 +286,28 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Ela corrige o Chat pelo GitHub (v3.23.23)",
+        "Lista 5, do jeito que você pediu: em " +
+            "Configurações ganhou a seção GitHub, " +
+            "logo depois de Provedores. Cole lá, " +
+            "1 vez, o token com permissão só no " +
+            "repositório Chat. Ele fica guardado " +
+            "criptografado só neste aparelho, no " +
+            "mesmo cofre das chaves de provedor, " +
+            "nunca aparece na conversa e não " +
+            "entra no backup. Com o token salvo, " +
+            "ela lê o código, propõe a correção " +
+            "mostrando o que muda e só envia " +
+            "depois do seu Sim. A compilação roda " +
+            "no GitHub Actions, que assina e " +
+            "publica a versão para você testar; " +
+            "ela avisa sucesso com a versão ou a " +
+            "falha com o erro resumido. Ela nunca " +
+            "mexe em .github/workflows nem apaga " +
+            "função. Configurações ficou com 15 " +
+            "seções; o resto continua igual."
+    )
     Aviso(
         "Projetos e Documentos apagados (v3.23.22)",
         "Do jeito que você pediu: Projetos e " +

@@ -118,7 +118,10 @@ object Lista4 {
         "atualizar_aplicativo",
         "atalho",
         "notebook_executar",
-        "notebook_escrever"
+        "notebook_escrever",
+        // Lista 5: enviar correção nasce em "perguntar";
+        // ler/propor nascem livres (propor não envia nada).
+        "github_enviar_correcao"
     )
 
     // ---------- tetos ----------

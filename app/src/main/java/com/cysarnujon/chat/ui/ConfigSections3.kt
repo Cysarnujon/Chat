@@ -608,3 +608,166 @@ fun ProviderCard(
         }
     }
 }
+
+
+/**
+ * Lista 5 (v3.23.23): token do GitHub para ela trabalhar no
+ * próprio aplicativo. Mesmo cofre criptografado das chaves de
+ * provedor (Store, chave "github"); o valor nunca é exibido
+ * depois de salvo, nunca entra em conversa nem no backup.
+ */
+@Composable
+fun GithubSection(
+    store: Store,
+    keyVersion: Int,
+    onKeyChanged: () -> Unit
+) {
+    val context = LocalContext.current
+    @Suppress("UNUSED_EXPRESSION") keyVersion
+    val saved = !store.getKey("github").isNullOrBlank()
+    var tokenInput by remember(saved) { mutableStateOf("") }
+    var showToken by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxWidth()) {
+        Text(
+            "Ela corrigindo o próprio aplicativo",
+            style = MaterialTheme.typography.titleMedium
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Cole aqui, 1 vez, o token do GitHub com " +
+                "permissão só no repositório Chat " +
+                "(ler e escrever conteúdo e ler as " +
+                "Actions). Ele fica guardado " +
+                "criptografado só neste aparelho, no " +
+                "mesmo cofre das chaves de provedor. " +
+                "Nunca aparece na conversa e não entra " +
+                "no backup.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Com o token salvo, ela lê o código, " +
+                "propõe a correção mostrando o que " +
+                "muda e só envia depois do seu Sim. " +
+                "A compilação roda no GitHub Actions, " +
+                "que assina e publica a versão para " +
+                "você testar; ela avisa sucesso com a " +
+                "versão ou a falha com o erro. Ela " +
+                "nunca mexe em .github/workflows nem " +
+                "apaga função.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (saved) Color(0xFF4ADE80)
+                        else MaterialTheme.colorScheme
+                            .onSurfaceVariant
+                    )
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (saved) "Token salvo" else "Sem token",
+                style = MaterialTheme.typography.bodyMedium
+                    .copy(
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    ),
+                color = if (saved) Color(0xFF4ADE80)
+                else MaterialTheme.colorScheme
+                    .onSurfaceVariant
+            )
+        }
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
+            value = tokenInput,
+            onValueChange = { tokenInput = it },
+            placeholder = {
+                Text(
+                    if (saved) {
+                        "Cole um token novo para trocar"
+                    } else {
+                        "Cole o token do GitHub"
+                    }
+                )
+            },
+            singleLine = true,
+            visualTransformation = if (showToken) {
+                VisualTransformation.None
+            } else {
+                PasswordVisualTransformation()
+            },
+            trailingIcon = {
+                IconButton(
+                    onClick = { showToken = !showToken }
+                ) {
+                    Icon(
+                        if (showToken) {
+                            Icons.Filled.VisibilityOff
+                        } else {
+                            Icons.Filled.Visibility
+                        },
+                        contentDescription = if (showToken) {
+                            "Esconder token"
+                        } else {
+                            "Mostrar token"
+                        }
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(13.dp)
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = {
+                    if (tokenInput.isBlank()) {
+                        Toast.makeText(
+                            context,
+                            "Cole o token antes de salvar.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        store.setKey("github", tokenInput)
+                        tokenInput = ""
+                        showToken = false
+                        onKeyChanged()
+                        Toast.makeText(
+                            context,
+                            "Token do GitHub salvo " +
+                                "neste aparelho.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                colors = ButtonDefaults.buttonColors()
+            ) { Text("Salvar") }
+            if (saved) {
+                OutlinedButton(onClick = {
+                    store.removeKey("github")
+                    tokenInput = ""
+                    showToken = false
+                    onKeyChanged()
+                    Toast.makeText(
+                        context,
+                        "Token do GitHub removido.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }) { Text("Remover") }
+            }
+        }
+    }
+}

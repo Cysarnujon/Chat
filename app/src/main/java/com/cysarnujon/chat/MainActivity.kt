@@ -2516,7 +2516,29 @@ fun ChatApp() {
                 "organizar_topicos {acao} (acao=organizar " +
                 "para organizar; acao=consultar quando ele " +
                 "perguntar se já organizou/falta muito — " +
-                "consultar NÃO lança de novo). Tarefa " +
+                "consultar NÃO lança de novo), " +
+                "github_ler {acao, caminho, consulta} " +
+                "(acao=listar|ler|buscar|status), " +
+                "github_propor_correcao {resumo, " +
+                "mensagem_commit, alteracoes}, " +
+                "github_enviar_correcao {confirmado}. " +
+                "GitHub do próprio Chat: você TEM acesso " +
+                "pelo aplicativo ao repositório " +
+                "Cysarnujon/Chat quando o token está salvo " +
+                "em Configurações, na seção GitHub; nunca " +
+                "diga que não tem acesso sem antes usar " +
+                "github_ler. Corrigir o aplicativo: leia o " +
+                "código, proponha mostrando o que muda " +
+                "(alteracoes é lista JSON de caminho, " +
+                "trecho_atual exato e trecho_novo; versão " +
+                "nova inclui subir versionCode/" +
+                "versionName e Avisos/Versões na mesma " +
+                "proposta), espere o sim dele na tela e o " +
+                "aplicativo envia; depois acompanhe com " +
+                "github_ler acao=status e conte sucesso " +
+                "com a versão ou a falha com o erro. " +
+                "Nunca .github/workflows, nunca apagar " +
+                "função, nunca pedir/mostrar token. Tarefa " +
                 "longa: segundo plano e avisar; antes de tarefa " +
                 "longa de vários passos: plano_tarefa e " +
                 "esperar aprovação; sequência que acertou: " +
@@ -2714,7 +2736,10 @@ fun ChatApp() {
                                 "pesquisa_profunda",
                                 "buscar_conversas",
                                 "foco_pesquisa",
-                                "organizar_topicos"
+                                "organizar_topicos",
+                                "github_ler",
+                                "github_propor_correcao",
+                                "github_enviar_correcao"
                             )
                     if (!allowedHere) {
                         break
@@ -2753,7 +2778,9 @@ fun ChatApp() {
                         } else if (name in setOf(
                                 "propor_habilidade",
                                 "propor_correcao_habilidade",
-                                "pesquisa_profunda"
+                                "pesquisa_profunda",
+                                "github_propor_correcao",
+                                "github_enviar_correcao"
                             )
                         ) {
                             pendingLista4Text =
@@ -5178,6 +5205,7 @@ fun ChatApp() {
             pendingLista4Text = null
             if (!yes) {
                 PhoneControl.cancelSkillProposal()
+                PhoneControl.cancelGithubProposal()
                 postAssistantNote(
                     "Não fiz. Me diga o que ajustar."
                 )
@@ -5194,7 +5222,18 @@ fun ChatApp() {
                 }
                 val result = withContext(Dispatchers.IO) {
                     PhoneControl.execute(
-                        context, pendingL4.first, args
+                        context,
+                        // Lista 5: o Sim dele na proposta
+                        // envia exatamente o que foi
+                        // guardado/mostrado.
+                        if (pendingL4.first ==
+                            "github_propor_correcao"
+                        ) {
+                            "github_enviar_correcao"
+                        } else {
+                            pendingL4.first
+                        },
+                        args
                     )
                 }
                 val actions = pendingCallActions.toList()
@@ -6025,9 +6064,20 @@ fun ChatApp() {
             val root = JSONObject(json)
             if (root.optString("app") != "chat") return false
             val keys = root.optJSONObject("keys") ?: JSONObject()
-            for (id in keys.keys()) store.setKey(id, keys.optString(id))
+            // Lista 5: token do GitHub nunca via backup,
+            // nos 2 sentidos (exportar já não inclui, pois
+            // allKeys só percorre os provedores).
+            for (id in keys.keys()) {
+                if (id != "github") {
+                    store.setKey(id, keys.optString(id))
+                }
+            }
             val extras = root.optJSONObject("extras") ?: JSONObject()
-            for (id in extras.keys()) store.setExtra(id, extras.optString(id))
+            for (id in extras.keys()) {
+                if (id != "github") {
+                    store.setExtra(id, extras.optString(id))
+                }
+            }
             keyVersion++
             val prefs = root.optJSONObject("prefs") ?: JSONObject()
             providerId = prefs.optString("providerId", providerId)
@@ -6848,6 +6898,8 @@ fun ChatApp() {
                     openSettings("configuracoes", "as Configurações")
                 "provedores" ->
                     openSettings("provedores", "os Provedores")
+                "github" ->
+                    openSettings("github", "o GitHub")
                 "personalizacao" -> {
                     personalizacaoTab = "menu"
                     openSettings("personalizacao", "a Personalização")

@@ -117,6 +117,7 @@ import com.cysarnujon.chat.ui.CommandsSection
 import com.cysarnujon.chat.ui.EquipeSection
 import com.cysarnujon.chat.ui.FailureLogSection
 import com.cysarnujon.chat.ui.FutureIdeasSection
+import com.cysarnujon.chat.ui.GithubSection
 import com.cysarnujon.chat.ui.GruposSection
 import com.cysarnujon.chat.ui.IniciativaSection
 import com.cysarnujon.chat.ui.LocalChatThemeStyle
@@ -267,6 +268,7 @@ fun SidebarContent(
                 Text(
                     when (tab) {
                         "provedores" -> "Provedores"
+                        "github" -> "GitHub"
                         "personalizacao" -> when (personalizacaoTab) {
                             "fontes" -> "Fontes"
                             "temas" -> "Temas"
@@ -628,6 +630,10 @@ fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("provedores") }
                     SidebarTab(
+                        label = "GitHub", icon = Icons.Filled.Terminal,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("github") }
+                    SidebarTab(
                         label = "Personalização", icon = Icons.Filled.Tune,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("personalizacao") }
@@ -681,6 +687,14 @@ fun SidebarContent(
                         label = "Avisos", icon = Icons.Filled.Info,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("avisos") }
+                }
+
+                "github" -> {
+                    GithubSection(
+                        store = store,
+                        keyVersion = keyVersion,
+                        onKeyChanged = onKeyChanged
+                    )
                 }
 
                 "cerebro" -> {

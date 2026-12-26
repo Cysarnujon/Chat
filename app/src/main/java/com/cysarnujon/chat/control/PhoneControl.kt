@@ -151,7 +151,10 @@ object PhoneControl {
         "propor_correcao_habilidade", "plano_tarefa",
         "pesquisa_profunda", "buscar_conversas",
         "foco_pesquisa",
-        "organizar_topicos"
+        "organizar_topicos",
+        // Lista 5: rede/GitHub, sem verificação por tela.
+        "github_ler", "github_propor_correcao",
+        "github_enviar_correcao"
     )
 
     /**
@@ -231,6 +234,19 @@ object PhoneControl {
     fun cancelResearchProposal() {
         pendingResearchQuery = null
         if (pendingSensitiveKey?.startsWith("pesquisa_profunda") == true) {
+            pendingSensitiveKey = null
+            pendingSensitiveAt = 0L
+            userConfirmed.set(false)
+        }
+    }
+
+    /** Ele recusou a correção do GitHub: nada é enviado. */
+    fun cancelGithubProposal() {
+        GithubTools.cancelPendingProposal()
+        if (pendingSensitiveKey?.startsWith(
+                "github_enviar_correcao"
+            ) == true
+        ) {
             pendingSensitiveKey = null
             pendingSensitiveAt = 0L
             userConfirmed.set(false)
@@ -853,6 +869,14 @@ object PhoneControl {
     fun noteUserSpeech(spoken: String): Boolean {
         noteRequest(spoken)
         expirePendingSensitive()
+        if (pendingSensitiveKey?.startsWith(
+                "github_enviar_correcao"
+            ) == true && isShortRefusal(spoken)
+        ) {
+            // Não dele: a proposta guardada é descartada.
+            cancelGithubProposal()
+            return false
+        }
         if (pendingSensitiveKey != null && isShortConfirm(spoken)) {
             userConfirmed.set(true)
             return false
@@ -2197,6 +2221,125 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "github_ler",
+                    "Lê o código do próprio aplicativo Chat " +
+                        "no GitHub (repositório " +
+                        "Cysarnujon/Chat), só leitura: " +
+                        "acao=listar lista arquivos de uma " +
+                        "pasta; acao=ler lê 1 arquivo; " +
+                        "acao=buscar procura um nome/trecho " +
+                        "no código; acao=status vê se a " +
+                        "compilação da Actions deu certo, " +
+                        "falhou ou ainda está rodando, com " +
+                        "a última versão publicada. Use " +
+                        "antes de propor qualquer correção " +
+                        "e para acompanhar depois de enviar. " +
+                        "Sem token salvo, a ferramenta diz " +
+                        "onde ele cola o token; nunca peça " +
+                        "token na conversa.",
+                    JSONObject()
+                        .put(
+                            "acao",
+                            strProp(
+                                "listar, ler, buscar ou status"
+                            )
+                        )
+                        .put(
+                            "caminho",
+                            strProp(
+                                "Pasta ou arquivo, ex.: " +
+                                    "app/src/main/java/" +
+                                    "com/cysarnujon/chat"
+                            )
+                        )
+                        .put(
+                            "consulta",
+                            strProp(
+                                "Nome/trecho para buscar " +
+                                    "no código"
+                            )
+                        ),
+                    listOf("acao")
+                )
+            )
+            .put(
+                tool(
+                    "github_propor_correcao",
+                    "Monta a proposta de correção no " +
+                        "código do Chat e guarda exatamente " +
+                        "o que foi mostrado, SEM enviar. " +
+                        "Primeiro leia o arquivo com " +
+                        "github_ler e copie o trecho atual " +
+                        "exato. alteracoes é lista JSON de " +
+                        "trechos: caminho, trecho_atual, " +
+                        "trecho_novo (1 a 8 alterações, " +
+                        "trecho novo nunca em branco: não " +
+                        "apague função). Correção que vira " +
+                        "versão nova inclui subir " +
+                        "versionCode/versionName em " +
+                        "app/build.gradle.kts e a novidade/" +
+                        "entrada em ui/Avisos.kt, na mesma " +
+                        "proposta. Nunca .github/workflows, " +
+                        "nunca segredo no código. Depois " +
+                        "mostre a proposta, peça o sim dele " +
+                        "e só então github_enviar_correcao.",
+                    JSONObject()
+                        .put(
+                            "resumo",
+                            strProp(
+                                "O que a correção faz, " +
+                                    "em 1 frase clara"
+                            )
+                        )
+                        .put(
+                            "mensagem_commit",
+                            strProp(
+                                "Mensagem do commit, ex.: " +
+                                    "v3.23.24: corrige ..."
+                            )
+                        )
+                        .put(
+                            "alteracoes",
+                            strProp(
+                                "Lista JSON: [{\"caminho\":" +
+                                    "\"...\",\"trecho_atual\":" +
+                                    "\"...\",\"trecho_novo\":" +
+                                    "\"...\"}]"
+                            )
+                        ),
+                    listOf(
+                        "resumo", "mensagem_commit",
+                        "alteracoes"
+                    )
+                )
+            )
+            .put(
+                tool(
+                    "github_enviar_correcao",
+                    "Envia para o GitHub exatamente a " +
+                        "proposta guardada por " +
+                        "github_propor_correcao, em 1 " +
+                        "commit; a Actions compila, assina " +
+                        "e publica. Só chame com " +
+                        "confirmado=true depois que ele " +
+                        "disser sim/pode para a proposta " +
+                        "mostrada. Sem proposta guardada ou " +
+                        "sem o sim dele observado pelo " +
+                        "aplicativo, nada é enviado. Depois " +
+                        "acompanhe com github_ler " +
+                        "acao=status e conte sucesso com a " +
+                        "versão ou a falha com o erro.",
+                    JSONObject().put(
+                        "confirmado",
+                        boolProp(
+                            "true somente depois do sim " +
+                                "dele para a proposta"
+                        )
+                    )
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -2385,7 +2528,22 @@ object PhoneControl {
             "\"já organizou?\" = organizar_topicos " +
             "{acao=consultar} (só consulta, não relança); " +
             "resumo = resumo_do_dia. " +
-            "Ferramenta em perguntar: o aplicativo pede o Sim."
+            "Ferramenta em perguntar: o aplicativo pede o Sim." +
+            "\nGitHub do próprio Chat (Lista 5): você TEM " +
+            "acesso pelo aplicativo ao repositório " +
+            "Cysarnujon/Chat quando o token está salvo em " +
+            "Configurações, na seção GitHub; nunca diga " +
+            "que não tem acesso sem antes usar github_ler " +
+            "e ouvir a resposta dela. Corrigir o aplicativo: " +
+            "github_ler para listar/buscar/ler o código, " +
+            "github_propor_correcao mostrando o que muda, " +
+            "esperar o sim dele, github_enviar_correcao " +
+            "confirmado=true, depois github_ler " +
+            "acao=status até contar sucesso com a versão " +
+            "ou a falha com o erro resumido. Nunca mexa em " +
+            ".github/workflows, nunca apague função, nunca " +
+            "envie sem proposta mostrada e sim dele, nunca " +
+            "peça nem mostre token na conversa."
 
     /**
      * Interpretar e associar comandos (v3.2 — lista dele após
@@ -2538,12 +2696,15 @@ object PhoneControl {
             "propor_habilidade {nome,conteudo,confirmado}; " +
             "propor_correcao_habilidade {nome,conteudo,confirmado}; plano_tarefa {passos}; " +
             "pesquisa_profunda {consulta,confirmado}; buscar_conversas {consulta}; " +
-            "foco_pesquisa {foco}; organizar_topicos {acao}; pedir_permissao {}. " +
+            "foco_pesquisa {foco}; organizar_topicos {acao}; " +
+            "github_ler {acao,caminho,consulta}; " +
+            "github_propor_correcao {resumo,mensagem_commit,alteracoes}; " +
+            "github_enviar_correcao {confirmado}; pedir_permissao {}. " +
             "navegar_app destinos: conversa, barra_lateral, fechar_barra, nova_conversa, " +
             "configuracoes, provedores, personalizacao, pasta, cerebro, voz, controle, " +
             "comandos, comandos_ativos, nao_consegui, mandar_lista_trevor, " +
             "copiar_lista_nao_consegui, prompts, respostas, busca, uso, backup, seguranca, " +
-            "projetos, ideias, atualizacao, avisos, fontes, temas, letra, cor, papel, balao, " +
+            "projetos, ideias, atualizacao, avisos, github, fontes, temas, letra, cor, papel, balao, " +
             "avatares, espacamento, modelo:NOME, agente:NOME, provedor:NOME, " +
             "busca_internet_ligar/desligar, temporario_ligar/desligar, chamada, " +
             "apagar_conversa:TITULO, apagar_conversa_atual, voltar. " +
@@ -3267,7 +3428,10 @@ object PhoneControl {
                 "plano_tarefa", "pesquisa_profunda",
                 "propor_habilidade",
                 "propor_correcao_habilidade",
-                "foco_pesquisa", "organizar_topicos"
+                "foco_pesquisa", "organizar_topicos",
+                // Lista 5: ler e propor não enviam nada;
+                // enviar fica fora do modo ensinar.
+                "github_ler", "github_propor_correcao"
             )
         ) {
             setUnderstanding("Ensinando: esperando você fazer o passo")
@@ -3486,6 +3650,11 @@ object PhoneControl {
                     context, args
                 )
                 "organizar_topicos" -> organizeTopicsTool(args)
+                "github_ler" -> GithubTools.read(context, args)
+                "github_propor_correcao" ->
+                    githubProposeTool(context, args)
+                "github_enviar_correcao" ->
+                    githubSendTool(context, args)
                 "atualizar_aplicativo" -> updateApp(
                     context, stepId
                 )
@@ -3773,6 +3942,21 @@ object PhoneControl {
                 "Procurando nas conversas antigas: " +
                     args.optString("consulta").take(60) + "..."
             "foco_pesquisa" -> "Ajustando o foco da pesquisa..."
+            "github_ler" -> when (
+                args.optString("acao")
+            ) {
+                "ler" -> "Lendo o código no GitHub: " +
+                    args.optString("caminho").take(60) + "..."
+                "buscar" -> "Buscando no código: " +
+                    args.optString("consulta").take(60) + "..."
+                "status" -> "Vendo a compilação no GitHub..."
+                else -> "Listando arquivos no GitHub..."
+            }
+            "github_propor_correcao" ->
+                "Montando a proposta de correção: " +
+                    args.optString("resumo").take(60) + "..."
+            "github_enviar_correcao" ->
+                "Enviando a correção aprovada ao GitHub..."
             "organizar_topicos" -> if (
                 args.optString("acao") == "consultar"
             ) "Consultando a organização dos tópicos..."
@@ -4877,6 +5061,82 @@ object PhoneControl {
                 )
                 .put("detalhe", text.take(2000))
         )
+    }
+
+    /**
+     * Propor correção no GitHub (Lista 5): guarda a proposta
+     * exata e arma a pendência do Sim dele. Nada é enviado aqui.
+     */
+    private fun githubProposeTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        val outcome = GithubTools.propose(context, args)
+        val key = GithubTools.pendingProposalKey()
+        if (outcome.optBoolean(
+                "precisa_confirmacao", false
+            ) && key != null
+        ) {
+            pendingSensitiveKey = key
+            pendingSensitiveAt = System.currentTimeMillis()
+            userConfirmed.set(false)
+        }
+        return outcome
+    }
+
+    /**
+     * Enviar a correção aprovada (Lista 5): só com proposta
+     * guardada + confirmado=true + Sim dele observado pelo
+     * aplicativo para esta proposta. Sem isso, nada sai.
+     */
+    private fun githubSendTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        expirePendingSensitive()
+        val key = GithubTools.pendingProposalKey()
+        val confirmed = args.optBoolean("confirmado", false)
+        if (key == null || !GithubTools.hasPendingProposal()) {
+            return result(
+                false,
+                "Não há proposta de correção guardada. " +
+                    "Primeiro leia o código com " +
+                    "github_ler, monte a proposta com " +
+                    "github_propor_correcao, mostre para " +
+                    "ele e só envie depois do sim dele. " +
+                    "Nada foi enviado.",
+                extra = JSONObject().put("verificado", true)
+            )
+        }
+        if (!confirmed || !userConfirmed.get() ||
+            pendingSensitiveKey != key
+        ) {
+            pendingSensitiveKey = key
+            pendingSensitiveAt = System.currentTimeMillis()
+            userConfirmed.set(false)
+            return result(
+                false,
+                "AÇÃO SENSÍVEL: enviar correção ao " +
+                    "GitHub. NÃO envie ainda. Mostre a " +
+                    "proposta guardada, pergunte se ele " +
+                    "confirma e só repita " +
+                    "github_enviar_correcao com " +
+                    "confirmado=true depois que ele " +
+                    "disser sim/pode.",
+                extra = JSONObject()
+                    .put("precisa_confirmacao", true)
+                    .put("verificado", true)
+                    .put(
+                        "falar",
+                        "Posso enviar a correção " +
+                            "proposta para o GitHub?"
+                    )
+            )
+        }
+        pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
+        userConfirmed.set(false)
+        return GithubTools.sendPending(context)
     }
 
     /**

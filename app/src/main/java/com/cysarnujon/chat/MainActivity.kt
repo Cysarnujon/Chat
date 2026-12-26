@@ -641,6 +641,9 @@ fun ChatApp() {
     var attachSheetOpen by remember { mutableStateOf(false) }
     var cameraPhotoUri by remember { mutableStateOf<Uri?>(null) }
     var sending by remember { mutableStateOf(false) }
+    // Execuções ao vivo (v3.23.24): quando a resposta atual
+    // começou, para o cartão mostrar só os processos dela.
+    var sendingStartedAt by remember { mutableStateOf(0L) }
     var streamingText by remember { mutableStateOf("") }
     var sendJob by remember { mutableStateOf<Job?>(null) }
 
@@ -2262,6 +2265,7 @@ fun ChatApp() {
             return
         }
         sending = true
+        sendingStartedAt = System.currentTimeMillis()
         streamingText = ""
         // Compactação (item 14): conversa longa manda resumo
         // das decisões + últimas mensagens, sem perder o fio.
@@ -2934,6 +2938,7 @@ fun ChatApp() {
             messagesVersion++
             persistConversations()
             sending = true
+            sendingStartedAt = System.currentTimeMillis()
             callStatus = "Atualizando o aplicativo..."
             scope.launch {
                 val result = withContext(Dispatchers.IO) {
@@ -7467,7 +7472,20 @@ fun ChatApp() {
                             modifier = Modifier.fillMaxSize(),
                             messages = messages,
                             streamingText = streamingText,
-                            sending = sending,
+                            sending = sending ||
+                                pendingChoiceLabel.isNotBlank(),
+                            waitingConfirmation = !sending &&
+                                pendingChoiceLabel.isNotBlank(),
+                            liveSteps = if (
+                                sending ||
+                                pendingChoiceLabel.isNotBlank()
+                            ) {
+                                actionSteps.filter {
+                                    it.atMs >= sendingStartedAt
+                                }
+                            } else {
+                                emptyList()
+                            },
                             scrollKey = messages.size to streamingText.length,
                             onQuoteMessage = onQuoteMessageStable,
                             onQuoteText = onQuoteTextStable,
@@ -7684,6 +7702,31 @@ fun ChatApp() {
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                         maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
+                                    Row(
+                                        verticalAlignment =
+                                            Alignment.CenterVertically
+                                    ) {
+                                    // Execuções ao vivo
+                                    // (v3.23.24): a mesma
+                                    // rodinha da conversa ao
+                                    // lado da linha do que ela
+                                    // está fazendo agora.
+                                    if (actionSteps.lastOrNull()
+                                            ?.let {
+                                                it.status ==
+                                                    ActionSteps.Status
+                                                        .FAZENDO &&
+                                                    it.atMs >=
+                                                    callStartedAt
+                                            } == true
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier =
+                                                Modifier.size(14.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
                                     Text(
                                         listOf(
                                             understandingLine,
@@ -7698,6 +7741,7 @@ fun ChatApp() {
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis
                                     )
+                                    }
                                 }
                                 if (callUsesLive) {
                                     var modelMenuOpen by remember { mutableStateOf(false) }
@@ -10198,6 +10242,8 @@ private fun MessageList(
     messages: List<ChatMessage>,
     streamingText: String,
     sending: Boolean,
+    waitingConfirmation: Boolean = false,
+    liveSteps: List<ActionSteps.Step> = emptyList(),
     scrollKey: Pair<Int, Int>,
     onQuoteMessage: (ChatMessage) -> Unit,
     onQuoteText: (String, String) -> Unit,
@@ -10272,7 +10318,10 @@ private fun MessageList(
         }
         if (sending) {
             item(key = "streaming", contentType = "streaming") {
-                if (streamingText.isEmpty()) {
+              Column {
+                if (streamingText.isEmpty() &&
+                    !waitingConfirmation
+                ) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
                         Surface(
                             shape = RoundedCornerShape(22.dp, 22.dp, 22.dp, 7.dp),
@@ -10293,7 +10342,7 @@ private fun MessageList(
                             }
                         }
                     }
-                } else {
+                } else if (streamingText.isNotEmpty()) {
                     MessageBubble(
                         // Id fixo: o balão da resposta chegando é o
                         // mesmo a cada pedaço, sem remontar do zero.
@@ -10307,6 +10356,145 @@ private fun MessageList(
                         userAvatarUri = userAvatarUri, aiAvatarUri = aiAvatarUri
                     )
                 }
+                // Execuções ao vivo (v3.23.24): todos os
+                // processos desta resposta, um embaixo do
+                // outro, para ele saber se está fazendo, se
+                // parou esperando ele ou se já terminou.
+                // Só neste item da resposta chegando, sem
+                // mexer nos balões das mensagens.
+                if (liveSteps.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp)
+                    ) {
+                        Column(
+                            Modifier.padding(
+                                horizontal = 12.dp, vertical = 8.dp
+                            ),
+                            verticalArrangement =
+                                Arrangement.spacedBy(5.dp)
+                        ) {
+                            liveSteps.forEach { step ->
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    when (step.status) {
+                                        ActionSteps.Status.FAZENDO ->
+                                            CircularProgressIndicator(
+                                                modifier =
+                                                    Modifier.size(15.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                        ActionSteps.Status.FEITO ->
+                                            Icon(
+                                                Icons.Filled.Check,
+                                                contentDescription =
+                                                    "Feito",
+                                                tint = Color(0xFF4ADE80),
+                                                modifier =
+                                                    Modifier.size(16.dp)
+                                            )
+                                        ActionSteps.Status
+                                            .NAO_CONSEGUI ->
+                                            Icon(
+                                                Icons.Filled.Close,
+                                                contentDescription =
+                                                    "Não consegui",
+                                                tint = MaterialTheme
+                                                    .colorScheme.error,
+                                                modifier =
+                                                    Modifier.size(16.dp)
+                                            )
+                                        ActionSteps.Status
+                                            .CONFIRMACAO ->
+                                            Box(
+                                                Modifier
+                                                    .size(15.dp)
+                                                    .clip(CircleShape)
+                                                    .background(
+                                                        MaterialTheme
+                                                            .colorScheme
+                                                            .primary
+                                                    )
+                                            )
+                                    }
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        when (step.status) {
+                                            ActionSteps.Status
+                                                .FAZENDO ->
+                                                "Fazendo: " +
+                                                    step.title
+                                            ActionSteps.Status
+                                                .NAO_CONSEGUI ->
+                                                "Não consegui: " +
+                                                    step.title
+                                                        .removeSuffix(
+                                                            "..."
+                                                        )
+                                            ActionSteps.Status
+                                                .CONFIRMACAO ->
+                                                "Esperando sua " +
+                                                    "confirmação: " +
+                                                    step.title
+                                                        .removeSuffix(
+                                                            "..."
+                                                        )
+                                            ActionSteps.Status
+                                                .FEITO ->
+                                                step.title
+                                                    .removeSuffix("...")
+                                        },
+                                        style = MaterialTheme
+                                            .typography.bodyMedium
+                                            .copy(fontSize = 13.sp),
+                                        color = MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            // Entre uma ação e outra, ela ainda
+                            // não terminou: o cartão continua e
+                            // diz que está pensando no próximo
+                            // passo, sem parecer travado.
+                            if (liveSteps.none {
+                                    it.status ==
+                                        ActionSteps.Status.FAZENDO ||
+                                        it.status ==
+                                        ActionSteps.Status.CONFIRMACAO
+                                }
+                            ) {
+                                Row(
+                                    verticalAlignment =
+                                        Alignment.CenterVertically
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(15.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        "Pensando no próximo passo...",
+                                        style = MaterialTheme
+                                            .typography.bodyMedium
+                                            .copy(fontSize = 13.sp),
+                                        color = MaterialTheme
+                                            .colorScheme
+                                            .onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+              }
             }
         }
     }

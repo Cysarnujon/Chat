@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.24" to "Execuções ao vivo na conversa: todos os processos dela um embaixo do outro, fazendo, feito, não consegui e esperando sua confirmação; rodinha também na chamada.",
         "v3.23.23" to "Lista 5: ela trabalha no próprio aplicativo pelo GitHub, com token criptografado no aparelho, proposta mostrada e envio só com o seu Sim; a Actions compila e publica.",
         "v3.23.22" to "Projetos e Documentos apagados de vez, a seu pedido; Busca no histórico dentro de Avisos. Configurações com 14 seções.",
         "v3.23.21" to "Configurações mais curta: Iniciativa e Prompts prontos dentro do Cérebro; Não consegui, Projetos futuros e Comandos dentro de Avisos.",
@@ -286,6 +287,30 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Execuções ao vivo na conversa (v3.23.24)",
+        "Do jeito que você pediu: enquanto ela " +
+            "responde, embaixo dos 3 pontinhos ou " +
+            "do texto chegando, aparece 1 cartão " +
+            "com todos os processos dela, um " +
+            "embaixo do outro. O que já fez fica " +
+            "com sinal verde, o que está fazendo " +
+            "gira com Fazendo, erro aparece na " +
+            "hora com sinal vermelho e Não " +
+            "consegui, e se parar esperando você " +
+            "aparece Esperando sua confirmação, " +
+            "sem girar. Entre uma ação e outra " +
+            "aparece Pensando no próximo passo, " +
+            "para não parecer que terminou nem " +
+            "que travou. Quando termina tudo, o " +
+            "cartão some e vira o Executou N " +
+            "ações de sempre. Na chamada, a linha " +
+            "do que ela está fazendo agora ganhou " +
+            "a mesma rodinha girando. Nenhuma " +
+            "função foi removida e nenhuma " +
+            "ferramenta mudou de comportamento; " +
+            "é só visualização."
+    )
     Aviso(
         "Ela corrige o Chat pelo GitHub (v3.23.23)",
         "Lista 5, do jeito que você pediu: em " +

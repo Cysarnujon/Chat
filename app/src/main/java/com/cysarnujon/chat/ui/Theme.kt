@@ -14,6 +14,11 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Canvas as GraphicsCanvas
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -1069,21 +1075,33 @@ fun rememberFontFamily(fontId: String): FontFamily {
     }
 }
 
+/**
+ * A conversa está rolando agora (fluidez, v3.23.7): a lista de
+ * mensagens avisa aqui e o fundo animado do tema congela durante a
+ * rolagem, em vez de redesenhar a tela inteira a cada quadro
+ * competindo com os balões. Volta a animar quando a rolagem para.
+ */
+object ConversationScroll {
+    var scrolling by mutableStateOf(false)
+}
+
 /** Fundo do tema: degradê + decoração discreta desenhada. */
 @Composable
 private fun ThemeBackground(def: ChatThemeDef, animated: Boolean = false) {
     // Fundo animado (v3.13): fase lenta e leve, só quando ligado.
-    val phase = if (animated) {
+    // Fluidez (v3.23.7): a fase é lida só no desenho (não recompõe a
+    // tela a cada quadro) e congela enquanto a conversa rola.
+    val phaseState = if (animated) {
         val transition = rememberInfiniteTransition(label = "tema")
-        val value by transition.animateFloat(
+        transition.animateFloat(
             initialValue = 0f, targetValue = 1f,
             animationSpec = infiniteRepeatable(
                 tween(14000, easing = LinearEasing),
                 RepeatMode.Restart
             ), label = "fase"
         )
-        value
-    } else 0f
+    } else null
+    val frozenPhase = remember { object { var value = 0f } }
     val gradient = def.gradient
     Box(
         Modifier
@@ -1097,7 +1115,6 @@ private fun ThemeBackground(def: ChatThemeDef, animated: Boolean = false) {
             )
     ) {
         if (def.decoration != ThemeDecoration.NONE) {
-            val color = def.decorationColor
             // Pontos fixos (mesma semente): decoração não pula
             // a cada recomposição.
             val points = remember(def.id) {
@@ -1106,10 +1123,59 @@ private fun ThemeBackground(def: ChatThemeDef, animated: Boolean = false) {
                     Triple(random.nextFloat(), random.nextFloat(), random.nextFloat())
                 }
             }
-            Canvas(Modifier.fillMaxSize()) {
+            if (animated && phaseState != null) {
+                // Animado: desenha ao vivo, mas congela a fase
+                // enquanto a conversa rola (fluidez, v3.23.7).
+                Canvas(Modifier.fillMaxSize()) {
+                    val ph = if (ConversationScroll.scrolling) {
+                        frozenPhase.value
+                    } else {
+                        frozenPhase.value = phaseState.value
+                        phaseState.value
+                    }
+                    drawThemeDecoration(def, points, ph)
+                }
+            } else {
+                // Parado: decoração desenhada UMA vez numa imagem
+                // guardada; rolar a conversa só mostra a imagem,
+                // sem redesenhar centenas de formas por quadro.
+                // key(): trocar de tema refaz a imagem guardada.
+                key(def.id, def.decoration.name, def.decorationColor.toArgb()) {
+                Box(
+                    Modifier.fillMaxSize().drawWithCache {
+                        val bitmap = ImageBitmap(
+                            size.width.toInt().coerceAtLeast(1),
+                            size.height.toInt().coerceAtLeast(1)
+                        )
+                        CanvasDrawScope().draw(
+                            this, layoutDirection,
+                            GraphicsCanvas(bitmap), size
+                        ) {
+                            drawThemeDecoration(def, points, 0f)
+                        }
+                        onDrawBehind { drawImage(bitmap) }
+                    }
+                )
+                }
+            }
+        }
+    }
+}
+
+
+/**
+ * Desenho da decoração do tema (fluidez, v3.23.7): mesmo desenho de
+ * antes, separado para poder ser guardado numa imagem quando o fundo
+ * está parado e desenhado ao vivo quando animado.
+ */
+private fun DrawScope.drawThemeDecoration(
+    def: ChatThemeDef,
+    points: List<Triple<Float, Float, Float>>,
+    ph: Float
+) {
+    val color = def.decorationColor
                 val w = size.width
                 val h = size.height
-                val ph = phase
                 fun wrap(v: Float): Float = ((v % 1f) + 1f) % 1f
                 when (def.decoration) {
                     ThemeDecoration.SCANLINES -> {
@@ -1682,9 +1748,6 @@ private fun ThemeBackground(def: ChatThemeDef, animated: Boolean = false) {
                     }
                     ThemeDecoration.NONE -> Unit
                 }
-            }
-        }
-    }
 }
 
 @Composable

@@ -191,6 +191,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -277,6 +278,7 @@ import com.cysarnujon.chat.update.Updater
 import com.cysarnujon.chat.ui.HIGHLIGHT_COLORS
 import com.cysarnujon.chat.ui.LinkPreviewCard
 import com.cysarnujon.chat.ui.YouTubeEmbed
+import com.cysarnujon.chat.ui.ConversationScroll
 import com.cysarnujon.chat.ui.extractPreviewLinks
 import com.cysarnujon.chat.ui.applyHighlights
 import com.cysarnujon.chat.ui.extractYouTubeVideos
@@ -618,7 +620,10 @@ fun ChatApp() {
     var activeConversationId by remember { mutableStateOf<String?>(null) }
     var messagesVersion by remember { mutableStateOf(0) }
 
-    var input by remember { mutableStateOf("") }
+    // Fluidez (v3.23.7): o texto da caixa fica num estado próprio,
+    // lido só pelo Composer. Antes cada letra digitada recompunha a
+    // tela inteira da conversa, balões incluídos.
+    val inputState = remember { mutableStateOf("") }
     // Citação pendente (trecho selecionado ou mensagem arrastada), mostrada acima da caixa de digitar.
     var pendingQuote by remember { mutableStateOf<Pair<String, String>?>(null) } // autor to trecho
     val pendingAttachments = remember { mutableStateListOf<Attachment>() }
@@ -2170,6 +2175,17 @@ fun ChatApp() {
         var finalText = ""
         var errorText: String? = null
         var errorCode = 0
+        // Fluidez (v3.23.7): pedaços do streaming agrupados e
+        // mostrados no máximo a cada 60ms, em vez de redesenhar a
+        // conversa a cada pedacinho que chega.
+        val pendingDelta = StringBuilder()
+        var lastDeltaFlushMs = 0L
+        fun flushDelta() {
+            if (pendingDelta.isNotEmpty()) {
+                streamingText += pendingDelta.toString()
+                pendingDelta.clear()
+            }
+        }
         try {
             ChatApi.streamChat(
                 provider = attemptProvider,
@@ -2186,7 +2202,14 @@ fun ChatApp() {
                 extraWebContext = extraWebContext
             ).collect { event ->
                 when (event) {
-                    is StreamEvent.Delta -> streamingText += event.text
+                    is StreamEvent.Delta -> {
+                        pendingDelta.append(event.text)
+                        val nowMs = System.currentTimeMillis()
+                        if (nowMs - lastDeltaFlushMs >= 60L) {
+                            lastDeltaFlushMs = nowMs
+                            flushDelta()
+                        }
+                    }
                     is StreamEvent.Done -> finalText = event.fullText
                     is StreamEvent.Error -> {
                         errorText = event.messagePt
@@ -2194,7 +2217,9 @@ fun ChatApp() {
                     }
                 }
             }
+            flushDelta()
         } catch (e: Exception) {
+            flushDelta()
             if (finalText.isEmpty() && streamingText.isNotEmpty()) finalText = streamingText
             else if (finalText.isEmpty()) {
                 errorText = "Algo deu errado ao falar com o ${attemptProvider.name}. Tente de novo."
@@ -3396,7 +3421,7 @@ fun ChatApp() {
         val clean = text.trim()
         if (clean.isBlank()) return
         val base = dictationBaseInput.trimEnd()
-        input = if (base.isBlank()) clean else "$base $clean"
+        inputState.value = if (base.isBlank()) clean else "$base $clean"
     }
 
     // Reserva sem chave Gemini/Groq: reconhecedor do aparelho,
@@ -3406,7 +3431,7 @@ fun ChatApp() {
             context = context,
             onPartial = { partial ->
                 val base = dictationBaseInput.trimEnd()
-                input = if (base.isBlank()) partial.trim()
+                inputState.value = if (base.isBlank()) partial.trim()
                     else "$base ${partial.trim()}"
             },
             onFinal = { spoken ->
@@ -3435,7 +3460,7 @@ fun ChatApp() {
         }
         if (dictationTranscribing) return
         withMicPermission {
-            dictationBaseInput = input
+            dictationBaseInput = inputState.value
             val hasTranscribeKey =
                 !store.getKey("gemini").isNullOrBlank() ||
                     !store.getKey("groq").isNullOrBlank()
@@ -3458,7 +3483,7 @@ fun ChatApp() {
         if (dictationUsesDevice) {
             dictationUsesDevice = false
             dictationRecognizer.stop()
-            input = dictationBaseInput
+            inputState.value = dictationBaseInput
         } else {
             wavRecorder.cancel()
         }
@@ -6468,7 +6493,7 @@ fun ChatApp() {
             activeConversationId = conv.id
             messagesVersion++
             settingsOpen = false
-            if (!sharedText.isNullOrBlank()) input = sharedText
+            if (!sharedText.isNullOrBlank()) inputState.value = sharedText
             if (!sharedUri.isNullOrBlank()) {
                 val att = readAttachment(context, Uri.parse(sharedUri))
                 if (att != null) pendingAttachments.add(att)
@@ -7217,6 +7242,96 @@ fun ChatApp() {
                     val messages = remember(
                         conv?.id, messagesVersion, conv?.messages?.size
                     ) { conv?.messages?.toList().orEmpty() }
+                    // Callbacks estáveis (fluidez, v3.23.7): antes eram
+                    // lambdas novas a cada recomposição e a lista de
+                    // balões redesenhava junto com qualquer mudança da
+                    // tela. rememberUpdatedState garante que o callback
+                    // guardado sempre chama a versão mais nova.
+                    val onQuoteMessageLatest = rememberUpdatedState<(ChatMessage) -> Unit> { msg ->
+                        pendingQuote =
+                            (if (msg.role == "user") "Você" else "IA") to msg.text
+                    }
+                    val onQuoteMessageStable = remember {
+                        { msg: ChatMessage -> onQuoteMessageLatest.value(msg) }
+                    }
+                    val onQuoteTextLatest = rememberUpdatedState<(String, String) -> Unit> { author, trecho ->
+                        pendingQuote = author to trecho
+                    }
+                    val onQuoteTextStable = remember {
+                        { author: String, trecho: String ->
+                            onQuoteTextLatest.value(author, trecho)
+                        }
+                    }
+                    val onSaveToFolderLatest = rememberUpdatedState<(ChatMessage) -> Unit> { msg ->
+                        saveToFolderMsg = msg
+                    }
+                    val onSaveToFolderStable = remember {
+                        { msg: ChatMessage -> onSaveToFolderLatest.value(msg) }
+                    }
+                    val onEditMessageLatest = rememberUpdatedState<(ChatMessage) -> Unit> { msg ->
+                        editingMsg = msg
+                    }
+                    val onEditMessageStable = remember {
+                        { msg: ChatMessage -> onEditMessageLatest.value(msg) }
+                    }
+                    val onRegenerateLatest = rememberUpdatedState<(ChatMessage) -> Unit> { msg ->
+                        regenerateMessage(msg)
+                    }
+                    val onRegenerateStable = remember {
+                        { msg: ChatMessage -> onRegenerateLatest.value(msg) }
+                    }
+                    val onBranchLatest = rememberUpdatedState<(ChatMessage) -> Unit> { msg ->
+                        branchFromMessage(msg)
+                    }
+                    val onBranchStable = remember {
+                        { msg: ChatMessage -> onBranchLatest.value(msg) }
+                    }
+                    val onDeleteMessageLatest = rememberUpdatedState<(ChatMessage) -> Unit> { msg ->
+                        deletingMsg = msg
+                    }
+                    val onDeleteMessageStable = remember {
+                        { msg: ChatMessage -> onDeleteMessageLatest.value(msg) }
+                    }
+                    val onSpeakMessageLatest = rememberUpdatedState<(ChatMessage) -> Unit> { msg ->
+                        toggleSpeak(msg)
+                    }
+                    val onSpeakMessageStable = remember {
+                        { msg: ChatMessage -> onSpeakMessageLatest.value(msg) }
+                    }
+                    val onReactionLatest =
+                        rememberUpdatedState<(ChatMessage, String) -> Unit> { msg, reaction ->
+                            val convNow = activeConversation()
+                            val idx = convNow?.messages
+                                ?.indexOfFirst { it.id == msg.id } ?: -1
+                            if (convNow != null && idx >= 0) {
+                                convNow.messages[idx] =
+                                    convNow.messages[idx].copy(reaction = reaction)
+                                messagesVersion++
+                                persistConversations()
+                            }
+                        }
+                    val onReactionStable = remember {
+                        { msg: ChatMessage, reaction: String ->
+                            onReactionLatest.value(msg, reaction)
+                        }
+                    }
+                    val onHighlightsLatest =
+                        rememberUpdatedState<(ChatMessage, List<TextHighlight>) -> Unit> { msg, highlights ->
+                            val convNow = activeConversation()
+                            val idx = convNow?.messages
+                                ?.indexOfFirst { it.id == msg.id } ?: -1
+                            if (convNow != null && idx >= 0) {
+                                convNow.messages[idx] =
+                                    convNow.messages[idx].copy(highlights = highlights)
+                                messagesVersion++
+                                persistConversations()
+                            }
+                        }
+                    val onHighlightsStable = remember {
+                        { msg: ChatMessage, highlights: List<TextHighlight> ->
+                            onHighlightsLatest.value(msg, highlights)
+                        }
+                    }
                     Box(Modifier.weight(1f).fillMaxWidth()) {
                         WallpaperBackground(wallpaperColor, wallpaperUri)
                     if (!loaded) {
@@ -7240,45 +7355,24 @@ fun ChatApp() {
                             streamingText = streamingText,
                             sending = sending,
                             scrollKey = messages.size to streamingText.length,
-                            onQuoteMessage = { msg ->
-                                pendingQuote =
-                                    (if (msg.role == "user") "Você" else "IA") to msg.text
-                            },
-                            onQuoteText = { author, trecho ->
-                                pendingQuote = author to trecho
-                            },
+                            onQuoteMessage = onQuoteMessageStable,
+                            onQuoteText = onQuoteTextStable,
                             onSaveToFolder = if (activeConversation()?.folders.isNullOrEmpty()) null
-                            else ({ msg -> saveToFolderMsg = msg }),
+                            else onSaveToFolderStable,
                             fontScale = fontScale,
-                            onEditMessage = { msg -> editingMsg = msg },
-                            onRegenerateMessage = { msg -> regenerateMessage(msg) },
-                            onBranchMessage = { msg -> branchFromMessage(msg) },
-                            onDeleteMessage = { msg -> deletingMsg = msg },
+                            onEditMessage = onEditMessageStable,
+                            onRegenerateMessage = onRegenerateStable,
+                            onBranchMessage = onBranchStable,
+                            onDeleteMessage = onDeleteMessageStable,
                             bubbleStyle = bubbleStyle,
                             showAvatars = showAvatars,
                             userAvatarUri = userAvatarUri,
                             aiAvatarUri = aiAvatarUri,
                             messageSpacing = messageSpacing,
-                            onSpeakMessage = { msg -> toggleSpeak(msg) },
-                            onReactionChange = { msg, reaction ->
-                                val conv = activeConversation()
-                                val idx = conv?.messages?.indexOfFirst { it.id == msg.id } ?: -1
-                                if (conv != null && idx >= 0) {
-                                    conv.messages[idx] = conv.messages[idx].copy(reaction = reaction)
-                                    messagesVersion++
-                                    persistConversations()
-                                }
-                            },
+                            onSpeakMessage = onSpeakMessageStable,
+                            onReactionChange = onReactionStable,
                             speakingMsgId = speakingMsgId,
-                            onHighlightsChange = { msg, highlights ->
-                                val conv = activeConversation()
-                                val idx = conv?.messages?.indexOfFirst { it.id == msg.id } ?: -1
-                                if (conv != null && idx >= 0) {
-                                    conv.messages[idx] = conv.messages[idx].copy(highlights = highlights)
-                                    messagesVersion++
-                                    persistConversations()
-                                }
-                            }
+                            onHighlightsChange = onHighlightsStable
                         )
                     }
                     // Sem barra (v3.7): só o ícone flutuante
@@ -7634,8 +7728,8 @@ fun ChatApp() {
 
                     // Caixa de digitar
                     Composer(
-                        input = input,
-                        onInputChange = { input = it },
+                        inputState = inputState,
+                        onInputChange = { inputState.value = it },
                         agents = allAgents(),
                         onAgentSelectorOpen = { refreshNoteAgents() },
                         agentId = agentId,
@@ -7678,10 +7772,10 @@ fun ChatApp() {
                                         "Escolha um modelo no seletor Modelo antes de enviar."
                                 )
                             } else {
-                            val text = input
+                            val text = inputState.value
                             val atts = pendingAttachments.toList()
                             val quote = pendingQuote
-                            input = ""
+                            inputState.value = ""
                             pendingAttachments.clear()
                             pendingQuote = null
                             if (callActive && atts.isEmpty() &&
@@ -7755,8 +7849,8 @@ fun ChatApp() {
                 quickPrompts = quickPrompts,
                 onPromptPick = { prompt ->
                     attachSheetOpen = false
-                    input = if (input.isBlank()) prompt.text
-                    else input.trimEnd() + " " + prompt.text
+                    inputState.value = if (inputState.value.isBlank()) prompt.text
+                    else inputState.value.trimEnd() + " " + prompt.text
                 },
                 compareEnabled = compareEnabled,
                 onCompareClick = {
@@ -10010,9 +10104,30 @@ private fun MessageList(
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
+    // Avisa o fundo do tema que a conversa está rolando, para a
+    // animação dele congelar durante a rolagem (fluidez, v3.23.7).
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
+            ConversationScroll.scrolling = scrolling
+        }
+    }
+    // Rolagem automática (fluidez, v3.23.7): mensagem nova leva ao
+    // fim como antes; já o crescimento da resposta chegando só puxa
+    // se ele já estiver perto do fim — rolando para cima no meio da
+    // resposta, a tela não briga mais com ele.
+    val lastMessageCount = remember { object { var value = -1 } }
     LaunchedEffect(scrollKey, extra) {
         val total = messages.size + extra
-        if (total > 0) listState.animateScrollToItem(total - 1)
+        if (total > 0) {
+            val newMessage = messages.size != lastMessageCount.value
+            lastMessageCount.value = messages.size
+            val lastVisible = listState.layoutInfo.visibleItemsInfo
+                .lastOrNull()?.index ?: -1
+            val nearBottom = lastVisible >= total - 3
+            if (newMessage || nearBottom) {
+                listState.animateScrollToItem(total - 1)
+            }
+        }
     }
     LazyColumn(
         state = listState,
@@ -10028,7 +10143,7 @@ private fun MessageList(
         ),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)
     ) {
-        items(messages, key = { it.id }) { msg ->
+        items(messages, key = { it.id }, contentType = { it.role }) { msg ->
             MessageBubble(
                 msg, onQuoteMessage = onQuoteMessage, onQuoteText = onQuoteText,
                 onSaveToFolder = onSaveToFolder, onHighlightsChange = onHighlightsChange,
@@ -10041,7 +10156,7 @@ private fun MessageList(
             )
         }
         if (sending) {
-            item(key = "streaming") {
+            item(key = "streaming", contentType = "streaming") {
                 if (streamingText.isEmpty()) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
                         Surface(
@@ -10065,7 +10180,12 @@ private fun MessageList(
                     }
                 } else {
                     MessageBubble(
-                        ChatMessage(role = "assistant", text = streamingText),
+                        // Id fixo: o balão da resposta chegando é o
+                        // mesmo a cada pedaço, sem remontar do zero.
+                        ChatMessage(
+                            id = "streaming",
+                            role = "assistant", text = streamingText
+                        ),
                         onQuoteMessage = null,
                         onQuoteText = null,
                         bubbleStyle = bubbleStyle, showAvatars = showAvatars,
@@ -10204,15 +10324,20 @@ private fun MessageBubble(
     // Vídeos do YouTube citados na mensagem viram player embutido em largura
     // total, logo abaixo do balão. Durante o streaming (sem callbacks) não
     // mostra, para não piscar com link ainda incompleto.
-    val youTubeVideos = remember(msg.text, isError, onQuoteMessage) {
-        if (!isError && onQuoteMessage != null) extractYouTubeVideos(msg.text)
-        else emptyList()
+    // Balão pronto guardado (fluidez, v3.23.7): a varredura de
+    // vídeo/link do texto fica em cache por mensagem; rolar de volta
+    // não varre o texto de novo. No streaming (sem callbacks) não
+    // mostra, para não piscar com link ainda incompleto.
+    val scanned = remember(msg.id, msg.text, isError, onQuoteMessage) {
+        if (!isError && onQuoteMessage != null) {
+            cachedBubbleScan(msg.id, msg.text)
+        } else {
+            emptyList<com.cysarnujon.chat.ui.YouTubeVideo>() to emptyList<String>()
+        }
     }
+    val youTubeVideos = scanned.first
     // Links de site (fora o YouTube) viram cartão de prévia abaixo do balão.
-    val previewLinks = remember(msg.text, isError, onQuoteMessage) {
-        if (!isError && onQuoteMessage != null) extractPreviewLinks(msg.text)
-        else emptyList()
-    }
+    val previewLinks = scanned.second
 
     // Posição do balão guardada FORA do estado do Compose (lista 8,
     // v3.23.6): antes era mutableState e cada quadro da rolagem escrevia
@@ -10445,11 +10570,30 @@ private fun MessageBubble(
                                 modifier = Modifier.align(Alignment.Start)
                             ) {
                                 Text(
-                                    text = remember(msg.text, msg.highlights, codeBg) {
-                                        applyHighlights(
-                                            markdownToAnnotated(msg.text, codeBg),
-                                            msg.highlights
-                                        )
+                                    // Texto formatado + marca-texto
+                                    // guardados por mensagem (fluidez,
+                                    // v3.23.7): remontar o balão ao
+                                    // rolar não reformata o texto. A
+                                    // chave inclui texto e marcações,
+                                    // então editar ou marcar refaz só
+                                    // este balão. No streaming (sem
+                                    // callbacks) formata direto.
+                                    text = remember(
+                                        msg.id, msg.text, msg.highlights, codeBg
+                                    ) {
+                                        if (onQuoteMessage != null) {
+                                            cachedBubbleText(
+                                                msg.id, msg.text,
+                                                msg.highlights, codeBg
+                                            )
+                                        } else {
+                                            applyHighlights(
+                                                markdownToAnnotated(
+                                                    msg.text, codeBg
+                                                ),
+                                                msg.highlights
+                                            )
+                                        }
                                     },
                                     style = MaterialTheme.typography.bodyLarge.copy(
                                         fontSize = (16f * fontScale).sp,
@@ -10966,6 +11110,58 @@ private val bubbleBitmapCache =
         ): Boolean = size > 24
     }
 
+/**
+ * Cache do balão pronto (fluidez, v3.23.7): texto já formatado com
+ * marca-texto e varredura de vídeo/link, por mensagem. Antes tudo
+ * era refeito cada vez que o balão reentrava na tela rolando.
+ */
+private val bubbleTextCache =
+    object : LinkedHashMap<String, androidx.compose.ui.text.AnnotatedString>(
+        32, 0.75f, true
+    ) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<
+                String, androidx.compose.ui.text.AnnotatedString>?
+        ): Boolean = size > 160
+    }
+
+private fun cachedBubbleText(
+    msgId: String,
+    text: String,
+    highlights: List<TextHighlight>,
+    codeBg: Color
+): androidx.compose.ui.text.AnnotatedString {
+    val key = msgId + "|" + text.length + "|" + text.hashCode() +
+        "|" + highlights.hashCode() + "|" + codeBg.value
+    synchronized(bubbleTextCache) { bubbleTextCache[key]?.let { return it } }
+    val formatted = applyHighlights(markdownToAnnotated(text, codeBg), highlights)
+    synchronized(bubbleTextCache) { bubbleTextCache[key] = formatted }
+    return formatted
+}
+
+private val bubbleScanCache =
+    object : LinkedHashMap<
+        String,
+        Pair<List<com.cysarnujon.chat.ui.YouTubeVideo>, List<String>>
+    >(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<
+                String,
+                Pair<List<com.cysarnujon.chat.ui.YouTubeVideo>, List<String>>>?
+        ): Boolean = size > 160
+    }
+
+private fun cachedBubbleScan(
+    msgId: String,
+    text: String
+): Pair<List<com.cysarnujon.chat.ui.YouTubeVideo>, List<String>> {
+    val key = msgId + "|" + text.length + "|" + text.hashCode()
+    synchronized(bubbleScanCache) { bubbleScanCache[key]?.let { return it } }
+    val scanned = extractYouTubeVideos(text) to extractPreviewLinks(text)
+    synchronized(bubbleScanCache) { bubbleScanCache[key] = scanned }
+    return scanned
+}
+
 private fun cachedBubbleBitmap(
     key: String,
     decode: () -> android.graphics.Bitmap?
@@ -11036,13 +11232,36 @@ fun MessageAvatar(uriString: String, isUser: Boolean) {
 @Composable
 private fun WallpaperBackground(colorHex: String, uriString: String) {
     val context = LocalContext.current
+    // Papel de parede reduzido e guardado (fluidez, v3.23.7): antes
+    // decodificava em tamanho cheio na thread principal atrás da
+    // conversa inteira. Agora reduz para no máximo ~1600px no maior
+    // lado, uma vez, igual ao avatar.
     val bitmap = remember(uriString) {
-        if (uriString.isBlank()) null else try {
-            context.contentResolver.openInputStream(Uri.parse(uriString))?.use {
-                android.graphics.BitmapFactory.decodeStream(it)
+        if (uriString.isBlank()) null else cachedBubbleBitmap(
+            "wallpaper:$uriString"
+        ) {
+            try {
+                val bounds = android.graphics.BitmapFactory.Options().apply {
+                    inJustDecodeBounds = true
+                }
+                context.contentResolver.openInputStream(
+                    Uri.parse(uriString)
+                )?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, bounds)
+                }
+                val options = android.graphics.BitmapFactory.Options().apply {
+                    inSampleSize = bitmapSampleSize(
+                        bounds.outWidth, bounds.outHeight, 1600
+                    )
+                }
+                context.contentResolver.openInputStream(
+                    Uri.parse(uriString)
+                )?.use {
+                    android.graphics.BitmapFactory.decodeStream(it, null, options)
+                }
+            } catch (_: Exception) {
+                null
             }
-        } catch (_: Exception) {
-            null
         }
     }
     val color = remember(colorHex) {
@@ -11355,7 +11574,7 @@ private fun AttachmentChip(att: Attachment, onRemove: () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Composer(
-    input: String,
+    inputState: androidx.compose.runtime.State<String>,
     onInputChange: (String) -> Unit,
     agents: List<AgentType> = AGENTS,
     onAgentSelectorOpen: () -> Unit = {},
@@ -11381,6 +11600,9 @@ private fun Composer(
     activeSkillCount: Int = 0,
     onBrainClick: () -> Unit = {}
 ) {
+    // Lido aqui dentro (fluidez, v3.23.7): digitar recompõe só o
+    // Composer, não a conversa inteira.
+    val input = inputState.value
     Column(
         modifier = Modifier
             .fillMaxWidth()

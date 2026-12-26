@@ -65,6 +65,16 @@ fun applyHighlights(base: AnnotatedString, highlights: List<TextHighlight>): Ann
 }
 
 /** Markdown básico para as respostas: negrito, itálico, código, títulos e listas. */
+// Regex fixas (fluidez, v3.23.7): antes eram criadas de novo a cada
+// linha de cada balão remontado na rolagem.
+private val CODE_LANG_REGEX = Regex("[a-zA-Z0-9_+-]{1,20}")
+private val HEADING_REGEX = Regex("^(#{1,3})\\s+(.*)$")
+private val BULLET_REGEX = Regex("^\\s*[-*]\\s+(.*)$")
+private val NUMBERED_REGEX = Regex("^\\s*(\\d+)[.)]\\s+(.*)$")
+private val INLINE_REGEX = Regex(
+    "(\\[[^\\]]+\\]\\(https?://[^)\\s]+\\)|https?://[^\\s<>\\]]+|`[^`]+`|\\*\\*[^*]+\\*\\*|\\*[^*\\n]+\\*)"
+)
+
 fun markdownToAnnotated(text: String, codeBackground: Color): AnnotatedString {
     return buildAnnotatedString {
         val parts = text.split("```")
@@ -73,7 +83,7 @@ fun markdownToAnnotated(text: String, codeBackground: Color): AnnotatedString {
                 // Bloco de código (primeira linha pode ser a linguagem)
                 val nl = part.indexOf('\n')
                 val code = if (nl >= 0 && part.substring(0, nl).trim()
-                        .matches(Regex("[a-zA-Z0-9_+-]{1,20}"))
+                        .matches(CODE_LANG_REGEX)
                 ) part.substring(nl + 1) else part
                 withStyle(
                     SpanStyle(
@@ -115,9 +125,9 @@ private fun AnnotatedString.Builder.appendInlineBlock(text: String, codeBackgrou
             return@forEachIndexed
         }
         var line = rawLine
-        val heading = Regex("^(#{1,3})\\s+(.*)$").find(line)
-        val bullet = Regex("^\\s*[-*]\\s+(.*)$").find(line)
-        val numbered = Regex("^\\s*(\\d+)[.)]\\s+(.*)$").find(line)
+        val heading = HEADING_REGEX.find(line)
+        val bullet = BULLET_REGEX.find(line)
+        val numbered = NUMBERED_REGEX.find(line)
         when {
             heading != null -> {
                 line = heading.groupValues[2]
@@ -140,9 +150,7 @@ private fun AnnotatedString.Builder.appendInlineBlock(text: String, codeBackgrou
 
 private fun AnnotatedString.Builder.appendInline(text: String, codeBackground: Color) {
     var rest = text
-    val pattern = Regex(
-        "(\\[[^\\]]+\\]\\(https?://[^)\\s]+\\)|https?://[^\\s<>\\]]+|`[^`]+`|\\*\\*[^*]+\\*\\*|\\*[^*\\n]+\\*)"
-    )
+    val pattern = INLINE_REGEX
     while (rest.isNotEmpty()) {
         val match = pattern.find(rest)
         if (match == null) {

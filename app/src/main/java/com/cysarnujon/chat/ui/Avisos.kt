@@ -87,6 +87,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.7" to "Conversa fluida sem tirar função: balão pronto guardado, redesenho só do que mudou e fundo do tema desenhado uma vez.",
         "v3.23.6" to "Rolagem dos balões arrumada e esta aba de Versões nos Avisos.",
         "v3.23.5" to "Separação em módulos, etapa 3: seções de Configurações em arquivo próprio.",
         "v3.23.4" to "Separação em módulos, etapa 2: temas e aparência em arquivo próprio.",
@@ -151,6 +152,25 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Conversa fluida, sem tirar função (v3.23.7)",
+        "Comparando com as primeiras versões, o " +
+            "balão de hoje monta muita coisa ao voltar " +
+            "para a tela rolando. Agora o balão pronto " +
+            "fica guardado (texto formatado, marca-" +
+            "texto e procura de vídeo/link), digitar e " +
+            "receber a resposta redesenham só o que " +
+            "mudou, a resposta chegando não puxa mais a " +
+            "tela se você rolar para cima no meio, e o " +
+            "fundo do tema é desenhado uma vez e " +
+            "guardado, com a animação pausada durante " +
+            "a rolagem. Papel de parede também fica " +
+            "reduzido e guardado. Seleção de texto, " +
+            "marca-texto com cor, menu, citar " +
+            "arrastando, reação, prévia de link e " +
+            "vídeo e temas continuam iguais. Nada foi " +
+            "removido."
+    )
     Aviso(
         "Rolagem dos balões e aba de Versões (v3.23.6)",
         "A rolagem da conversa ficou leve: os balões " +

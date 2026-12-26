@@ -3249,7 +3249,7 @@ fun ChatApp() {
         if (geminiKey.isNullOrBlank() ||
             (callActive && currentProvider().id != "gemini")
         ) {
-            speaker.speak(text, if (callActive) 0.25f else 1f) { finishOnce() }
+            speaker.speak(text, if (callActive) 0.125f else 1f) { finishOnce() }
             return
         }
         scope.launch {
@@ -3287,7 +3287,7 @@ fun ChatApp() {
                 )
                 if (callActive) callStatus = message
                 if (gen == speakGeneration) {
-                    speaker.speak(text, if (callActive) 0.25f else 1f) { finishOnce() }
+                    speaker.speak(text, if (callActive) 0.125f else 1f) { finishOnce() }
                 }
             }
         }

@@ -94,6 +94,7 @@ fun AvisosSection(store: Store, keyVersion: Int) {
     Spacer(Modifier.height(16.dp))
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.18" to "Voz do aparelho na chamada mais baixa: metade do volume anterior.",
         "v3.23.17" to "Ganho da voz pela metade nos dois caminhos, na chamada e ao ouvir mensagem.",
         "v3.23.16" to "Volume da chamada em 0,25 nos dois caminhos.",
         "v3.23.15" to "Volume da chamada em 0,50 nos dois caminhos.",
@@ -230,6 +231,15 @@ fun AvisosSection(store: Store, keyVersion: Int) {
         return
     }
 
+    Aviso(
+        "Voz do aparelho na chamada mais baixa (v3.23.18)",
+        "Quem fala na chamada comum é a voz " +
+            "do aparelho, e ela baixou pela " +
+            "metade: de 0,25 para 0,125. A voz " +
+            "ao vivo do Gemini e ouvir mensagem " +
+            "fora da chamada não mudaram, e o " +
+            "botão do celular continua mandando."
+    )
     Aviso(
         "Ganho da voz pela metade (v3.23.17)",
         "O ganho da voz baixou de 1,0 para 0,5 " +

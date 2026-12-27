@@ -271,6 +271,7 @@ fun SidebarContent(
                         "voz" -> "Voz"
                         "comandos" -> "Comandos"
                         "nao_consegui" -> "Não consegui"
+                        "oi" -> "Oi"
                         "projetos" -> "Projetos futuros"
                         "equipe" -> "Equipe"
                         "grupos" -> "Grupos"

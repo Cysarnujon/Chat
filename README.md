@@ -6,6 +6,8 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.45
+A checagem de atualização agora roda em segundo plano também, com o app fechado: a cada 1 hora com rede o WorkManager chama o app, que consulta a última Release do GitHub e mostra a notificação de versão nova quando houver uma. Assim uma atualização sempre aparece a notificação, não só na abertura do aplicativo.
 ## Novidades da v3.23.44
 O aviso de versão nova não espera mais 12 horas: o aplicativo verifica ao abrir e, se a versão nova saiu desde a última abertura, a notificação aparece já nessa abertura (uma vez por versão).
 

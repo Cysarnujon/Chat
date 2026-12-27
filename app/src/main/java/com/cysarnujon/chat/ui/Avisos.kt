@@ -302,6 +302,18 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Verificação periódica de atualização em segundo plano (v3.23.45)",
+        "Agora a checagem de atualização roda em segundo plano " +
+            "também, com o app fechado: a cada 1 hora com rede " +
+            "o WorkManager chama o app, que consulta a última " +
+            "Release do GitHub e mostra a notificação de " +
+            "versão nova quando houver uma. Assim uma atualização " +
+            "sempre aparece a notificação, não só na abertura do " +
+            "aplicativo. A verificação na abertura e a de cada " +
+            "hora mantêm a mesma regra: uma notificação por " +
+            "versão. Versão 3.23.45, versionCode 97."
+    )
+    Aviso(
         "Aviso de atualização aparece na próxima abertura (v3.23.44)",
         "Corrigido o atraso do aviso de versão nova: com " +
             "o intervalo de 12 horas entre verificações, " +

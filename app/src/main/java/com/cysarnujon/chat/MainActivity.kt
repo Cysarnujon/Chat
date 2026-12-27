@@ -1296,6 +1296,10 @@ fun ChatApp() {
         // v3.23.41: ao abrir o app, verifica se saiu versão
         // nova (no máximo 1x a cada 12h) e avisa por
         // notificação, sem ele precisar caçar o botão.
+        // v3.23.45: agenda também a verificação
+        // periódica em segundo plano (1h, com rede),
+        // que roda mesmo com o app fechado.
+        Updater.enqueuePeriodicCheck(context)
         scope.launch(Dispatchers.IO) {
             Updater.maybeNotifyUpdate(context)
         }

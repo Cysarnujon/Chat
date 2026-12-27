@@ -15,7 +15,13 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import com.cysarnujon.chat.MainActivity
+import java.util.concurrent.TimeUnit
 import java.io.File
 import java.security.MessageDigest
 import okhttp3.OkHttpClient
@@ -166,6 +172,35 @@ object Updater {
             CheckResult.Error(
                 "Não consegui verificar a atualização. Confira sua internet e tente de novo."
             )
+        }
+    }
+
+    /**
+     * Agenda a verificação periódica em segundo plano
+     * (v3.23.45): a cada 1h com rede, mesmo com o app
+     * fechado. Chamar ao abrir o app é seguro — o
+     * ExistingPeriodicWorkPolicy.UPDATE só atualiza a
+     * agenda, sem duplicar.
+     */
+    fun enqueuePeriodicCheck(context: Context) {
+        try {
+            val request = PeriodicWorkRequestBuilder<UpdateCheckWorker>(
+                1, TimeUnit.HOURS
+            )
+                .setConstraints(
+                    Constraints.Builder()
+                        .setRequiredNetworkType(NetworkType.CONNECTED)
+                        .build()
+                )
+                .build()
+            WorkManager.getInstance(context)
+                .enqueueUniquePeriodicWork(
+                    "chat_update_check",
+                    ExistingPeriodicWorkPolicy.UPDATE,
+                    request
+                )
+        } catch (_: Exception) {
+            // Sem agenda: a verificação ao abrir continua valendo.
         }
     }
 

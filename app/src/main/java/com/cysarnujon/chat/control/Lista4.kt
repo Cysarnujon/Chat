@@ -86,6 +86,17 @@ object Lista4 {
         val updatedAt: Long
     )
 
+    /**
+     * Aviso do organizador de tópicos (v3.23.32, pedido dele):
+     * erro, quantas faltam, quando tenta de novo e término
+     * ficam guardados aqui e aparecem na aba Tópicos, nunca
+     * como mensagem na conversa.
+     */
+    data class TopicNotice(
+        val text: String,
+        val createdAt: Long
+    )
+
     /** Passo do plano numerado (item: plano + refazer daqui). */
     data class PlanStep(
         val text: String,
@@ -133,6 +144,7 @@ object Lista4 {
     private const val MAX_TOPICS = 200
     private const val MAX_TOPIC_REFS = 30
     private const val MAX_PENDING_TOPIC_MSGS = 300
+    private const val MAX_TOPIC_NOTICES = 50
     private const val MAX_PLAN_STEPS = 30
     private const val MAX_COMPACT_SUMMARIES = 40
 
@@ -812,6 +824,45 @@ object Lista4 {
         pending.takeLast(MAX_PENDING_TOPIC_MSGS)
             .forEach { arr.put(it) }
         saveArray(context, "pending_topic_messages", arr)
+    }
+
+    /** Avisos do organizador, mais novo primeiro. */
+    @Synchronized
+    fun topicNotices(context: Context): List<TopicNotice> {
+        val arr = loadArray(context, "topic_notices")
+        val out = mutableListOf<TopicNotice>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val text = o.optString("text")
+            if (text.isBlank()) continue
+            out.add(
+                TopicNotice(
+                    text = text,
+                    createdAt = o.optLong("createdAt", 0L)
+                )
+            )
+        }
+        return out.sortedByDescending { it.createdAt }
+            .take(MAX_TOPIC_NOTICES)
+    }
+
+    /** Guarda 1 aviso do organizador, com teto dos mais novos. */
+    @Synchronized
+    fun addTopicNotice(context: Context, text: String) {
+        val clean = text.trim().take(1_000)
+        if (clean.isBlank()) return
+        val items = (listOf(
+            TopicNotice(clean, System.currentTimeMillis())
+        ) + topicNotices(context)).take(MAX_TOPIC_NOTICES)
+        val arr = JSONArray()
+        items.forEach { notice ->
+            arr.put(
+                JSONObject()
+                    .put("text", notice.text)
+                    .put("createdAt", notice.createdAt)
+            )
+        }
+        saveArray(context, "topic_notices", arr)
     }
 
     // ---------- plano numerado ----------

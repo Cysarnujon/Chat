@@ -134,6 +134,40 @@ fun TopicosSection() {
         mutableStateOf<Set<String>>(emptySet())
     }
     @Suppress("UNUSED_EXPRESSION") refresh
+    // Avisos do organizador (v3.23.32, pedido dele): erro,
+    // quantas faltam, quando tenta de novo e término ficam
+    // aqui na aba Tópicos, mais novo primeiro, com data e
+    // hora, e não entram mais na conversa.
+    val notices = Lista4.topicNotices(context)
+    if (notices.isNotEmpty()) {
+        Text(
+            "Avisos do organizador",
+            style = MaterialTheme.typography.bodyLarge
+                .copy(fontWeight = FontWeight.SemiBold),
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+        notices.forEach { notice ->
+            Column(
+                Modifier.fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    fmtTime(notice.createdAt),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    notice.text,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            }
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outline
+                    .copy(alpha = 0.35f)
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+    }
     val topics = Lista4.topics(context)
         .sortedBy { it.path.lowercase() }
     if (topics.isEmpty()) {

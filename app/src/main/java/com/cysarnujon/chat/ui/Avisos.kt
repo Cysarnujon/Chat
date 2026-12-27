@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.32" to "Avisos do agente Tópicos fora da conversa: erro ao organizar, quantas mensagens faltam, quando tenta de novo e terminei de organizar com quantos assuntos não entram mais na conversa, nem na organização automática nem na pedida por você, no texto e nas chamadas. Esses avisos ficam guardados no aparelho e aparecem na aba Tópicos da barra lateral, mais novo primeiro, com data e hora. O erro continua registrado no Não consegui também, a organização continua por trás do mesmo jeito, e perguntar se já organizou continua respondendo o estado. Conversa, chamada, GitHub com o seu Sim, pesquisa sem pedir permissão e os 5 desativados iguais.",
         "v3.23.31" to "Pesquisa sem pedir permissão: com o navegador ativado, pesquisa comum e pesquisa profunda rodam direto, sem pergunta de sim ou não, sem botão Sim e Não e sem confirmação pendente; saiu a confirmação por chavinha, por regra do Cérebro e o plano com aprovação da pesquisa profunda, que agora mostra o plano no detalhe da execução e já pesquisa. Quando pesquisar: pergunta que ela sabe responder, responde direto sem pesquisar; só pesquisa fato atual, preço, notícia ou link, ou quando você pede para pesquisar, e responde com o que achou e as fontes. Vale no texto, na chamada comum e na chamada ao vivo. O seu Sim para ação sensível e para enviar correção pelo GitHub continua, e os 5 desativados continuam desativados.",
         "v3.23.30" to "5 itens desativados a seu pedido, parando de valer de verdade e registrados aqui em Avisos: 1. Comandos ativos desativado, as chavinhas não bloqueiam mais nada. 2. Permissões desativado, livre, perguntar e bloqueado por ferramenta não valem mais; o seu Sim para ação sensível e para enviar correção pelo GitHub continua. 3. Controlar celular desativado, ela não toca, não escreve, não abre aplicativo e não vê a tela. 4. Notebook desativado, ela não manda comando para o notebook; pareamento salvo continua guardado. 5. TV desativada, ela não controla a TV; pareamento salvo continua guardado. Dispositivos saiu das Configurações por ficar vazio. Bolinha da chamada, notificações, Ei Chat e e-mail para o Trevor continuam, agora em Configurações, Voz. Conversa, chamada, GitHub com o seu Sim, agentes, Cérebro, Avisos e atualização iguais.",
         "v3.23.29" to "Limitações do grupo 1 tiradas: sem teto de alterações nem de arquivos novos por proposta, arquivo novo até 200.000 caracteres, texto e código em geral, binário novo só de anexo seu, substituir arquivo inteiro, renomear e mover, repositório escolhível em Configurações, GitHub, proposta salva no aparelho em fila sem o sim expirar, o que sai e o que entra inteiro no detalhe, listar e buscar com continuação, compilação acompanhada sozinha com aviso e trecho do erro, rede com mais espera e nova tentativa, arquivo grande lido pelo caminho certo. Proteções iguais: sim antes de enviar, nunca sobrescrever como novo, nunca apagar função, workflows e segredo bloqueados.",
@@ -293,6 +294,32 @@ fun AvisosSection(
         }
         return
     }
+
+    Aviso(
+        "Avisos do Tópicos na aba Tópicos (v3.23.32)",
+        "Os avisos do agente Tópicos saíram da " +
+            "conversa e ficam na aba Tópicos da barra " +
+            "lateral, ao lado de Equipe e Grupos, a seu " +
+            "pedido. Erro ao organizar, quantas " +
+            "mensagens faltam, quando tenta de novo e " +
+            "terminei de organizar com quantos " +
+            "assuntos não entram mais na conversa, nem " +
+            "na organização automática em segundo " +
+            "plano nem na pedida por você, no texto, " +
+            "na chamada comum e na chamada ao vivo.\n" +
+            "Na aba Tópicos, no topo, em Avisos do " +
+            "organizador, eles ficam guardados no " +
+            "aparelho, mais novo primeiro, com data e " +
+            "hora, para você ver ali o que antes caía " +
+            "na conversa. O erro continua registrado " +
+            "no Não consegui também. A organização " +
+            "continua acontecendo por trás do mesmo " +
+            "jeito, e perguntar se já organizou " +
+            "continua respondendo o estado.\n" +
+            "O que continua igual: conversa, chamada, " +
+            "GitHub com o seu Sim, pesquisa sem pedir " +
+            "permissão e os 5 itens desativados."
+    )
 
     Aviso(
         "Pesquisa sem pedir permissão (v3.23.31)",

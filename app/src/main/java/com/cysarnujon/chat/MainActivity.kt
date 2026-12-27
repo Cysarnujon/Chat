@@ -1916,7 +1916,8 @@ fun ChatApp() {
     /**
      * Organiza os tópicos em segundo plano (v3.22.1): um por
      * vez, pausado durante a chamada, com status guardado,
-     * aviso ao terminar/falhar, erro no Não consegui e
+     * aviso ao terminar/falhar só na aba Tópicos (v3.23.32,
+     * nunca na conversa), erro no Não consegui e
      * cooldown com teto de tentativas seguidas. [manual] é o
      * pedido direto dele (pode furar o cooldown, nunca a
      * trava nem a pausa da chamada).
@@ -2056,7 +2057,8 @@ fun ChatApp() {
                         nextRetryAt = 0L
                     )
                 )
-                postAssistantNote(
+                Lista4.addTopicNotice(
+                    context,
                     "Terminei de organizar os tópicos: " +
                         doneText
                 )
@@ -2091,7 +2093,8 @@ fun ChatApp() {
                     "Não consegui organizar os tópicos: " +
                         fail
                 )
-                postAssistantNote(
+                Lista4.addTopicNotice(
+                    context,
                     "Não consegui organizar os tópicos " +
                         "agora: " + fail.take(300) +
                         "\nFaltam " + remaining +
@@ -2116,9 +2119,9 @@ fun ChatApp() {
         }
         return "Comecei a organizar " + pending.size +
             " mensagens nos tópicos em segundo plano. " +
-            "Aviso aqui quando terminar ou se falhar; " +
-            "perguntar se já organizou só consulta, sem " +
-            "lançar de novo."
+            "O resultado fica na aba Tópicos, sem aviso " +
+            "aqui na conversa; perguntar se já organizou " +
+            "só consulta, sem lançar de novo."
     }
 
     SideEffect {
@@ -2904,7 +2907,10 @@ fun ChatApp() {
                 "organizar_topicos {acao} (acao=organizar " +
                 "para organizar; acao=consultar quando ele " +
                 "perguntar se já organizou/falta muito — " +
-                "consultar NÃO lança de novo), " +
+                "consultar NÃO lança de novo; os avisos do " +
+                "organizador ficam na aba Tópicos, nunca " +
+                "avise erro, término ou quantas faltam na " +
+                "conversa sem ele perguntar), " +
                 "github_ler {acao, caminho, consulta, " +
                 "linha_inicio, quantidade_linhas} " +
                 "(acao=listar|ler|buscar|status; " +

@@ -2213,7 +2213,11 @@ object PhoneControl {
                         "já organizou, se terminou ou se " +
                         "falta muito, use acao=consultar: só " +
                         "consulta o estado real, sem lançar " +
-                        "a organização de novo.",
+                        "a organização de novo. Os avisos do " +
+                        "organizador (erro, quantas faltam, " +
+                        "quando tenta de novo, término) ficam " +
+                        "na aba Tópicos: nunca avise isso na " +
+                        "conversa sem ele perguntar.",
                     JSONObject().put(
                         "acao",
                         strProp(
@@ -2599,6 +2603,10 @@ object PhoneControl {
             "organizar = organizar_topicos {acao=organizar}; " +
             "\"já organizou?\" = organizar_topicos " +
             "{acao=consultar} (só consulta, não relança); " +
+            "avisos do organizador de tópicos ficam na " +
+            "aba Tópicos, nunca avise erro, término ou " +
+            "quantas faltam na conversa sem ele " +
+            "perguntar; " +
             "resumo = resumo_do_dia." +
             "\nGitHub do próprio Chat (Lista 5): você TEM " +
             "acesso pelo aplicativo ao repositório " +

@@ -676,6 +676,10 @@ private val LOOSE_TOOL_NAMES = setOf(
     "plano_tarefa", "pesquisa_profunda", "buscar_conversas",
     "foco_pesquisa", "organizar_topicos", "github_ler",
     "github_propor_correcao", "github_enviar_correcao",
+    "github_criar_branch", "github_escrever_arquivo",
+    "github_editar_arquivo", "github_abrir_pr",
+    "github_status_pr", "github_aguardar_actions",
+    "github_mesclar_pr",
     "abrir_aplicativo", "tocar", "tocar_longo", "escrever",
     "deslizar", "voltar", "captura_tela", "ver_tela",
     "listar_pasta", "ler_nota", "pesquisar_internet",
@@ -701,6 +705,38 @@ private fun attemptedActionJson(text: String): Boolean {
     val m = LOOSE_ACTION_REGEX.matchEntire(t.trim())
         ?: return false
     return m.groupValues[1] in LOOSE_TOOL_NAMES
+}
+
+/**
+ * O pedido parece tarefa para executar (criar, editar,
+ * corrigir, fazer...) em vez de pergunta para responder?
+ * Usado pelo loop nativo: se ela respondeu só texto sem
+ * chamar ferramenta nenhuma num pedido assim, o app
+ * cobra a execução em vez de aceitar a conversa como fim.
+ */
+private fun looksLikeTaskRequest(text: String): Boolean {
+    val t = text.lowercase()
+    if (t.isBlank()) return false
+    val verbs = listOf(
+        "criar", "crie", "cria ", "editar", "edite", "edita ",
+        "corrigir", "corrija", "corrige ", "alterar", "altere",
+        "alterar ", "mudar", "mude", "adicionar", "adicione",
+        "remover", "remova", "apagar", "apague", "implementar",
+        "implemente", "construir", "construa", "desenvolver",
+        "desenvolva", "montar", "monte", "fazer", "faça ",
+        "atualizar", "atualize", "ajustar", "ajuste",
+        "refatorar", "incluir", "inclua", "trocar", "troque",
+        "instalar", "executar", "execute", "organizar",
+        "organize", "planejar", "planeje"
+    )
+    if (verbs.any { it in t }) return true
+    val nouns = listOf(
+        "projeto", "tela", "aba", "botão", "botao", "recurso",
+        "funcionalidade", "arquivo", "página", "pagina"
+    )
+    return nouns.any { it in t } &&
+        Regex("\\b(cria|criar|edita|editar|corrige|corrigir|faz|fazer|monta|montar|adiciona|adicionar|muda|mudar|altera|alterar)\\b")
+            .containsMatchIn(t)
 }
 
 /**
@@ -2883,6 +2919,7 @@ fun ChatApp() {
         var watchBranch = ""
         if (branch.isNotBlank() && prNumber > 0) watchBranch = branch
         var nudges = 0
+        var taskNudges = 0
         val recentResults = mutableListOf<String>()
 
         fun saveSnapshot(status: String, note: String = "") {
@@ -2970,6 +3007,19 @@ fun ChatApp() {
                     clearSnapshot()
                     return null
                 }
+                // Erro de formato no meio da tarefa (v3.23.40):
+                // o provedor rejeitou as ferramentas depois de
+                // algumas execuções. Em vez de a tarefa morrer
+                // com erro seco, volta ao caminho de texto/JSON
+                // para ela continuar de onde o histórico está.
+                if (steps > 0 && text.isBlank() &&
+                    (errorCode == 400 || errorCode == 404 ||
+                        errorCode == 422 || errorCode == 405 ||
+                        errorCode == 501)
+                ) {
+                    clearSnapshot()
+                    return null
+                }
                 streamingText = ""
                 saveSnapshot("interrompida", errorText.take(300))
                 return Triple("", errorText, errorCode)
@@ -2979,9 +3029,42 @@ fun ChatApp() {
                 val mustContinue =
                     (fixPending || watchBranch.isNotBlank()) &&
                         nudges < 5 && !attemptedActionJson(text)
-                if (mustContinue) {
-                    nudges++
-                    val nudge = if (fixPending) {
+                // v3.23.40: pedido de tarefa sem nenhuma
+                // ferramenta executada não encerra na primeira
+                // resposta em texto. O app cobra a execução
+                // chamando a ferramenta pelo nome, até 3 vezes.
+                val taskLike = looksLikeTaskRequest(userRequest)
+                val mustExecute =
+                    steps == 0 && taskLike &&
+                        taskNudges < 3 && !attemptedActionJson(text)
+                if (mustContinue || mustExecute) {
+                    if (mustExecute && !mustContinue) {
+                        taskNudges++
+                    } else {
+                        nudges++
+                    }
+                    val nudge = if (mustExecute && !mustContinue) {
+                        "[Mensagem do aplicativo] Você ainda " +
+                            "não executou NADA do pedido. Não " +
+                            "responda só com texto, plano ou " +
+                            "trecho de código: chame a " +
+                            "ferramenta pelo nome agora. Para " +
+                            "criar ou editar projeto no " +
+                            "GitHub, comece com github_ler " +
+                            "(listar a raiz e ler README e " +
+                            "configuração), depois " +
+                            "github_criar_branch, " +
+                            "github_escrever_arquivo ou " +
+                            "github_editar_arquivo na branch, " +
+                            "github_abrir_pr e " +
+                            "github_aguardar_actions; se a " +
+                            "compilação falhar, corrija na " +
+                            "mesma branch. Só termine quando " +
+                            "estiver feito e conferido, ou se " +
+                            "precisar mesmo de uma decisão " +
+                            "dele. Se o pedido não precisar " +
+                            "de ferramenta, responda normal."
+                    } else if (fixPending) {
                         "[Mensagem do aplicativo] A compilação falhou e " +
                             "o erro com arquivo e linha está no resultado " +
                             "acima. Não pare: leia o arquivo na linha " +
@@ -3014,7 +3097,20 @@ fun ChatApp() {
                     continue
                 }
                 clearSnapshot()
-                return Triple(text, null, 0)
+                // Se mesmo cobrando ela não executou nada,
+                // o fim não pode parecer sucesso: avisa claro.
+                val finalText = if (steps == 0 && taskNudges > 0 &&
+                    taskLike
+                ) {
+                    text + "\n\n⚠️ O aplicativo não executou " +
+                        "nenhuma ferramenta nesta tarefa: esse " +
+                        "modelo respondeu só com texto. Troque " +
+                        "para um modelo que aceita ferramentas " +
+                        "em Provedores e tente de novo."
+                } else {
+                    text
+                }
+                return Triple(finalText, null, 0)
             }
             steps++
             // Guarda a fala + os pedidos de ferramenta no formato
@@ -3071,6 +3167,10 @@ fun ChatApp() {
             )
             streamingText = ""
             var repeatStop = ""
+            // v3.23.40: confirmação no meio do lote não descarta
+            // o resto do lote; o pedido de Sim sai depois que
+            // as outras chamadas do turno executam.
+            var deferredConfirm: String? = null
             for (c in calls) {
                 val args = try {
                     org.json.JSONObject(c.arguments.ifBlank { "{}" })
@@ -3083,9 +3183,8 @@ fun ChatApp() {
                 val confirmText = handleConfirmationNeeded(
                     c.name, args, result
                 )
-                if (confirmText != null) {
-                    saveSnapshot("aguardando_você", confirmText)
-                    return Triple(confirmText, null, 0)
+                if (confirmText != null && deferredConfirm == null) {
+                    deferredConfirm = confirmText
                 }
                 // ---- Estado da tarefa a partir do resultado ----
                 val resBranch = result.optString("branch").trim()
@@ -3192,6 +3291,10 @@ fun ChatApp() {
                 }
                 saveSnapshot("rodando")
             }
+            if (deferredConfirm != null) {
+                saveSnapshot("aguardando_você", deferredConfirm)
+                return Triple(deferredConfirm, null, 0)
+            }
             if (repeatStop.isNotBlank()) {
                 clearSnapshot()
                 return Triple(repeatStop, null, 0)
@@ -3216,7 +3319,9 @@ fun ChatApp() {
         allowTools: Boolean = true,
         convId: String = "",
         userRequest: String = "",
-        resume: TaskResume.Snapshot? = null
+        resume: TaskResume.Snapshot? = null,
+        /** Contexto do modo nativo, sem a instrução JSON-only. */
+        nativeWebContext: String = ""
     ): Triple<String, String?, Int> {
         // Modo agente nativo (v3.23.34): primeiro tenta com as
         // ferramentas declaradas (function calling). Só as mesmas
@@ -3249,7 +3354,8 @@ fun ChatApp() {
             if (decls.length() > 0) {
                 val native = runToolAttempt(
                     attemptProvider, attemptModel, history,
-                    folderContext, extraWebContext,
+                    folderContext,
+                    nativeWebContext.ifBlank { extraWebContext },
                     ChatApi.openAiTools(decls),
                     convId, userRequest, resume
                 )
@@ -3724,6 +3830,60 @@ fun ChatApp() {
                 PhoneControl.appMapInstruction(),
                 PhoneControl.disabledInstruction(context)
             ).filter { it.isNotBlank() }.joinToString("\n\n")
+            // v3.23.40: contexto do modo nativo, separado do
+            // JSON-only acima. A instrução antiga mandava
+            // responder SOMENTE com {"agente_acao":...} (só
+            // github_ler/propor/enviar) e ia junto na chamada
+            // com function calling: o modelo obedecia o texto
+            // e nunca chamava a ferramenta, ou só conhecia o
+            // caminho da proposta com Sim. Aqui ela só manda
+            // executar pelas ferramentas, até o fim.
+            val nativeContext = listOf(
+                extraWebContext,
+                AgentTeam.instruction(context),
+                "FERRAMENTAS: você tem ferramentas pelo " +
+                    "nome (function calling). O aplicativo " +
+                    "executa de verdade e te devolve o " +
+                    "resultado real; você continua até " +
+                    "terminar. Nunca diga que fez algo sem " +
+                    "o resultado da ferramenta. Pedido de " +
+                    "criar, editar ou corrigir projeto: " +
+                    "execute já, não pare em plano, texto " +
+                    "ou trecho de código. Fluxo completo: " +
+                    "1) github_ler para mapear (listar raiz " +
+                    "e pastas, ler README e configuração, " +
+                    "buscar nome/trecho com linha e " +
+                    "contexto, ler arquivo grande por " +
+                    "partes; nunca invente caminho nem " +
+                    "trecho); 2) github_criar_branch; " +
+                    "3) github_escrever_arquivo ou " +
+                    "github_editar_arquivo na branch " +
+                    "copiando o trecho exato lido (branch " +
+                    "pode ser omitida: vale a criada nesta " +
+                    "tarefa); 4) github_abrir_pr; " +
+                    "5) github_aguardar_actions; se a " +
+                    "compilação falhar, corrija na mesma " +
+                    "branch e aguarde de novo até ficar " +
+                    "verde; 6) github_mesclar_pr só depois " +
+                    "do Sim dele, que o aplicativo pede na " +
+                    "tela. Errou ou deu 404: ache o motivo, " +
+                    "tente outro caminho sozinho e continue " +
+                    "até o fim, sem parar perguntando qual " +
+                    "ele prefere e sem oferecer lista de " +
+                    "opções no fim. Tarefa sem ferramenta " +
+                    "GitHub: use as ferramentas oferecidas " +
+                    "(chamar_agente, plano_tarefa, " +
+                    "pesquisa_profunda, buscar_conversas) " +
+                    "do mesmo jeito: execute até o fim e " +
+                    "só então responda com o resultado. " +
+                    "Pergunta que não pede ação: responda " +
+                    "normal, sem chamar ferramenta. Nunca " +
+                    ".github/workflows, nunca segredo no " +
+                    "código, nunca peça token na conversa.",
+                focusContext,
+                PhoneControl.appMapInstruction(),
+                PhoneControl.disabledInstruction(context)
+            ).filter { it.isNotBlank() }.joinToString("\n\n")
             // Retomada (v3.23.38): continua com o mesmo provedor/modelo
             // guardado quando ele ainda está pronto; senão usa o atual.
             val resumeSnap = resume
@@ -3824,7 +3984,8 @@ fun ChatApp() {
                     startProvider, routedModel, textHistory,
                     folderContext, attemptContext,
                     convId = conv.id, userRequest = userRequest,
-                    resume = resumeSnap
+                    resume = resumeSnap,
+                    nativeWebContext = nativeContext
                 )
             var via: String? = if (streamViaNote.isNotBlank()) {
                 streamViaNote
@@ -3872,7 +4033,8 @@ fun ChatApp() {
                     streamingText = ""
                     val attempt = runAttempt(
                         candidate, candidateModel, textHistory,
-                        folderContext, attemptContext
+                        folderContext, attemptContext,
+                        nativeWebContext = nativeContext
                     )
                     if (attempt.first.isNotEmpty()) {
                         finalText = attempt.first

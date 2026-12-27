@@ -302,6 +302,42 @@ fun AvisosSection(
     }
 
     Aviso(
+        "A IA executa a tarefa até o fim (v3.23.40)",
+        "Corrigido o caso de pedir para criar ou " +
+            "editar algo e a IA só responder com texto, " +
+            "sem fazer nada. A instrução que mandava " +
+            "responder só com um JSON antigo ia junto " +
+            "na chamada com ferramentas e ensinava só " +
+            "o caminho da proposta: ela obedecia o " +
+            "texto e nunca chamava a ferramenta. Agora " +
+            "o modo com ferramentas tem instrução " +
+            "própria de executar até o fim (mapear, " +
+            "criar a branch, escrever ou editar, abrir " +
+            "o PR, acompanhar a compilação, corrigir " +
+            "sozinha se falhar e mesclar só com o seu " +
+            "Sim), e se ela responder só texto num " +
+            "pedido de tarefa, o aplicativo cobra a " +
+            "execução até 3 vezes e avisa claro se o " +
+            "modelo não aceitar ferramentas. As " +
+            "ferramentas do GitHub saíram do limite " +
+            "escondido de 30 passos, que cortava o " +
+            "trabalho no meio; criar aba arquivo a " +
+            "arquivo não é mais recusado a cada passo " +
+            "(a conferência da aba inteira agora trava " +
+            "na abertura do PR); o Sim para mesclar " +
+            "não expira mais em 120 segundos; uma " +
+            "confirmação no meio de várias ações não " +
+            "descarta as outras; proposta que falha " +
+            "ao enviar volta para a fila em vez de sumir; " +
+            "listar e buscar no GitHub aceitam a branch " +
+            "da tarefa, escrever e editar sem dizer a " +
+            "branch usam a branch criada, e ver PR sem " +
+            "número lista os abertos. Tela e aparência " +
+            "não mudaram. Os 5 itens desativados " +
+            "continuam desativados. Versão 3.23.40, " +
+            "versionCode 92."
+    )
+    Aviso(
         "Parar da chamada não trava mais o chat (v3.23.39)",
         "Corrigido o caso em que você pedia algo " +
             "no chat digitado e a IA respondia " +

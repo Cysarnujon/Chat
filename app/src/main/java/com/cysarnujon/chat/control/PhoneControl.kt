@@ -869,9 +869,14 @@ object PhoneControl {
     private fun expirePendingSensitive() {
         // Proposta do GitHub não expira (v3.23.29):
         // fica na fila salva até o sim ou o não dele,
-        // só para aquela proposta exata.
+        // só para aquela proposta exata. Mesclar o PR
+        // também não expira (v3.23.40): sim atrasado
+        // mescla o PR que ele viu, não pede de novo.
         if (pendingSensitiveKey?.startsWith(
                 "github_enviar_correcao"
+            ) == true ||
+            pendingSensitiveKey?.startsWith(
+                "github_mesclar_pr"
             ) == true
         ) {
             return
@@ -2262,7 +2267,11 @@ object PhoneControl {
                         "trecho do registro onde falhou; " +
                         "acao=proposta mostra a próxima " +
                         "proposta da fila aguardando o " +
-                        "sim dele. Listar/buscar têm " +
+                        "sim dele; acao=prs lista os PRs " +
+                        "abertos. O campo branch (ou ref) " +
+                        "diz de qual branch listar/ler/" +
+                        "buscar (padrão: a principal). " +
+                        "Listar/buscar têm " +
                         "continuação (inicio, pagina, " +
                         "inicio_arquivo) sem corte " +
                         "silencioso. Use " +
@@ -2275,7 +2284,16 @@ object PhoneControl {
                         .put(
                             "acao",
                             strProp(
-                                "listar, ler, buscar ou status"
+                                "listar, ler, buscar, " +
+                                    "status, prs ou proposta"
+                            )
+                        )
+                        .put(
+                            "branch",
+                            strProp(
+                                "Branch para listar, ler " +
+                                    "ou buscar (padrão: a " +
+                                    "principal do repo)"
                             )
                         )
                         .put(
@@ -2488,8 +2506,11 @@ object PhoneControl {
                         .put(
                             "branch",
                             strProp(
-                                "Branch onde salvar (a criada " +
-                                    "com github_criar_branch)"
+                                "Branch onde salvar. Pode " +
+                                    "omitir: vale a branch " +
+                                    "criada com " +
+                                    "github_criar_branch " +
+                                    "nesta tarefa"
                             )
                         )
                         .put(
@@ -2517,7 +2538,13 @@ object PhoneControl {
                         )
                         .put(
                             "branch",
-                            strProp("Branch onde editar")
+                            strProp(
+                                "Branch onde editar. Pode " +
+                                    "omitir: vale a branch " +
+                                    "criada com " +
+                                    "github_criar_branch " +
+                                    "nesta tarefa"
+                            )
                         )
                         .put(
                             "alteracoes",
@@ -3833,7 +3860,14 @@ object PhoneControl {
         val now = System.currentTimeMillis()
         if (now - lastActionAt > NEW_TASK_GAP_MS) steps.set(0)
         lastActionAt = now
-        if (name != "ver_tela" && steps.incrementAndGet() > MAX_STEPS) {
+        // Ferramentas do GitHub não contam neste teto (v3.23.40):
+        // criar/editar projeto lê e escreve muitas vezes na mesma
+        // tarefa, e o limite de 30 cortava o trabalho no meio sem
+        // relação com o "sem limite" do loop. O loop nativo já
+        // para por laço repetido 3x e pelo limite de correções.
+        val countsStep = name != "ver_tela" &&
+            !name.startsWith("github_")
+        if (countsStep && steps.incrementAndGet() > MAX_STEPS) {
             setControlling(false, "")
             return result(
                 false,

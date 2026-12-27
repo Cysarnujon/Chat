@@ -459,9 +459,17 @@ object GithubTools {
         val path = cleanPath(args.optString("caminho"))
         val suffix = if (path.isBlank()) "" else
             "/" + encodePath(path)
+        // Branch pedida na chamada (v3.23.40): sem ela,
+        // listar a branch criada na tarefa era impossível
+        // porque esta leitura ficava presa na principal.
+        val ref = listOf("branch", "ref", "ramo")
+            .firstNotNullOfOrNull { key ->
+                args.optString(key).trim().takeIf { it.isNotBlank() }
+            } ?: BRANCH
         val http = request(
             token, "GET",
-            "/repos/${repoSlug()}/contents$suffix?ref=$BRANCH"
+            "/repos/${repoSlug()}/contents$suffix?ref=" +
+                branchQuery(ref)
         )
         if (http.code !in 200..299) {
             return httpError("listar arquivos", http)
@@ -803,9 +811,13 @@ object GithubTools {
         ).takeIf { it > 0 } ?: 5
         val shownPaths = paths.drop(startFile)
             .take(fileCount)
+        val searchRef = listOf("branch", "ref", "ramo")
+            .firstNotNullOfOrNull { key ->
+                args.optString(key).trim().takeIf { it.isNotBlank() }
+            } ?: BRANCH
         for (path in shownPaths) {
             if (budget <= 0) break
-            val (file, _) = fetchFile(token, path)
+            val (file, _) = fetchFile(token, path, searchRef)
             if (file == null) {
                 blocks.add("$path (não consegui abrir)")
                 continue
@@ -2416,7 +2428,11 @@ object GithubTools {
         val message = proposal.optString("mensagem_commit")
         val files = proposal.optJSONArray("arquivos")
             ?: JSONArray()
-        return try {
+        // O resultado fica numa variável (v3.23.40) para a
+        // proposta voltar à fila quando o envio falha: antes
+        // ela saía da fila no começo e qualquer erro no meio
+        // (rede, arquivo mudado) perdia a proposta sem enviar.
+        val outcome = try {
             // Confere se a branch não mudou nos arquivos da
             // proposta desde que ela foi mostrada.
             for (i in 0 until files.length()) {
@@ -2698,5 +2714,14 @@ object GithubTools {
                 JSONObject().put("verificado", true)
             )
         }
+        if (!outcome.optBoolean("ok", false)) {
+            synchronized(this) {
+                if (proposalQueue.none { it === proposal }) {
+                    proposalQueue.add(0, proposal)
+                    persistQueue()
+                }
+            }
+        }
+        return outcome
     }
 }

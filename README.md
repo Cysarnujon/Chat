@@ -6,6 +6,9 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.41
+O Chat agora avisa por notificação quando sai uma versão nova: ao abrir o aplicativo ele verifica no GitHub (no máximo uma vez a cada 12 horas) e mostra a notificação "Nova versão do Chat disponível" uma vez por versão; tocar nela abre o aplicativo para instalar em Configurações → Atualização.
+
 ## Novidades da v3.23.40
 A IA agora executa a tarefa até o fim em vez de só responder com texto. A instrução antiga de responder só com JSON ia junto na chamada com ferramentas e o modelo nunca chamava a ferramenta; o modo nativo ganhou instrução própria (mapear com `github_ler`, criar branch, escrever/editar, abrir PR, acompanhar o Actions, corrigir sozinha se falhar, mesclar só com o seu Sim), e pedido de tarefa sem nenhuma execução é cobrado de novo até 3 vezes, com aviso claro se o modelo não aceitar ferramentas. As ferramentas do GitHub saíram do limite escondido de 30 passos, a conferência de aba inteira passou a travar na abertura do PR (não mais arquivo a arquivo), o Sim para mesclar não expira em 120 segundos, uma confirmação não descarta as outras ações do mesmo turno, e proposta que falha ao enviar volta para a fila. Aparência não mudou; os 5 itens desativados continuam desativados.
 

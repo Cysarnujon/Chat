@@ -1,5 +1,7 @@
 package com.cysarnujon.chat.update
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -11,6 +13,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import com.cysarnujon.chat.MainActivity
 import java.io.File
 import java.security.MessageDigest
 import okhttp3.OkHttpClient
@@ -39,6 +44,16 @@ import org.json.JSONObject
 object Updater {
     private const val LATEST_RELEASE_URL =
         "https://api.github.com/repos/Cysarnujon/Chat/releases/latest"
+
+    // Aviso automático de versão nova (v3.23.41): a
+    // verificação roda no máximo a cada 12h ao abrir o app
+    // e cada versão avisa uma vez só.
+    private const val PREFS = "atualizacoes_app"
+    private const val KEY_LAST_CHECK = "ultima_verificacao"
+    private const val KEY_NOTIFIED = "versao_avisada"
+    private const val CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L
+    private const val UPDATE_CHANNEL = "atualizacoes"
+    private const val UPDATE_NOTIFICATION_ID = 1003
 
     data class ReleaseInfo(
         val version: String,
@@ -148,6 +163,89 @@ object Updater {
             CheckResult.Error(
                 "Não consegui verificar a atualização. Confira sua internet e tente de novo."
             )
+        }
+    }
+
+    /**
+     * Verifica em segundo plano e avisa por notificação quando
+     * sai versão nova (v3.23.41, pedido dele). No máximo uma
+     * verificação a cada 12h e um aviso por versão.
+     * Chamada de rede: rode fora da thread principal.
+     */
+    fun maybeNotifyUpdate(context: Context) {
+        try {
+            val prefs = context.getSharedPreferences(
+                PREFS, Context.MODE_PRIVATE
+            )
+            val now = System.currentTimeMillis()
+            if (now - prefs.getLong(KEY_LAST_CHECK, 0L) <
+                CHECK_INTERVAL_MS
+            ) {
+                return
+            }
+            prefs.edit().putLong(KEY_LAST_CHECK, now).apply()
+            val available = check(context) as? CheckResult.UpdateAvailable
+                ?: return
+            val version = available.release.version
+            if (version.isBlank() ||
+                prefs.getString(KEY_NOTIFIED, "") == version
+            ) {
+                return
+            }
+            if (notifyUpdate(context, version)) {
+                prefs.edit().putString(KEY_NOTIFIED, version).apply()
+            }
+        } catch (_: Exception) {
+            // Verificação de fundo nunca atrapalha quem abre o app.
+        }
+    }
+
+    /** Notificação "versão nova disponível"; tocar abre o Chat. */
+    private fun notifyUpdate(context: Context, version: String): Boolean {
+        val manager = context.getSystemService(
+            NotificationManager::class.java
+        ) ?: return false
+        if (Build.VERSION.SDK_INT >= 26) {
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    UPDATE_CHANNEL,
+                    "Atualizações do app",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description =
+                        "Avisa quando sai uma versão nova do Chat"
+                }
+            )
+        }
+        val open = PendingIntent.getActivity(
+            context, 9,
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or
+                PendingIntent.FLAG_IMMUTABLE
+        )
+        val text = "A versão $version já pode ser instalada. " +
+            "Abra o Chat em Configurações > Atualização " +
+            "para atualizar."
+        val notif = NotificationCompat.Builder(
+            context, UPDATE_CHANNEL
+        )
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Nova versão do Chat disponível")
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        return try {
+            NotificationManagerCompat.from(context)
+                .notify(UPDATE_NOTIFICATION_ID, notif)
+            true
+        } catch (_: SecurityException) {
+            // Sem permissão de notificação: simplesmente não avisa.
+            false
         }
     }
 

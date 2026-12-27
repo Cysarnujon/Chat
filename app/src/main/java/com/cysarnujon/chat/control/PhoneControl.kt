@@ -1050,7 +1050,15 @@ object PhoneControl {
         for (i in 0 until all.length()) {
             val decl = all.optJSONObject(i) ?: continue
             val toolName = decl.optString("name")
-            if (!CommandToggles.isDeactivatedTool(toolName)) {
+            // v3.23.42: as ferramentas de proposta foram
+            // aposentadas — o agente executa na branch e abre
+            // PR, nunca fica propondo texto para aprovar.
+            val retiredProposal = toolName in setOf(
+                "github_propor_correcao", "github_enviar_correcao"
+            )
+            if (!CommandToggles.isDeactivatedTool(toolName) &&
+                !retiredProposal
+            ) {
                 filtered.put(decl)
             }
         }
@@ -2896,31 +2904,28 @@ object PhoneControl {
             "com número, ler por partes com linha_inicio " +
             "e quantidade_linhas; nunca invente trecho " +
             "que não viu), " +
-            "github_propor_correcao mostrando o que muda " +
-            "(sem teto de alterações nem de " +
-            "arquivos novos; arquivo novo até " +
-            "200.000 caracteres, nunca sobrescreve " +
-            "arquivo que já existe; substituir " +
-            "inteiro, renomear/mover e binário só " +
-            "de anexo dele entram na proposta; " +
-            "proposta salva no aparelho, em fila, " +
-            "sem o sim expirar). Aba, seção, tela ou " +
+            "execute na branch: github_criar_branch, " +
+            "github_escrever_arquivo/github_editar_arquivo " +
+            "com o trecho exato lido, github_abrir_pr e " +
+            "github_aguardar_actions até ficar verde; " +
+            "nunca monte proposta (github_propor_correcao " +
+            "foi aposentado) e nunca escreva direto na main. " +
+            "Aba, seção, tela ou " +
             "botão que ele pedir é mudança no código " +
             "da tela: leia com github_ler onde as " +
-            "Configurações são montadas e proponha o " +
-            "trecho que cria a aba de verdade, com " +
-            "subida de versão na mesma proposta; " +
+            "Configurações são montadas e crie na branch " +
+            "o botão, o título e a tela de verdade, com " +
+            "subida de versão na mesma branch; " +
             "arquivo novo .md só quando ele pedir " +
             "arquivo ou documento, arquivo na raiz " +
             "não cria aba nenhuma. " +
-            "Esperar o sim dele, github_enviar_correcao " +
-            "confirmado=true; o aplicativo acompanha " +
+            "Mesclar na main só com o sim dele " +
+            "(github_mesclar_pr); o aplicativo acompanha " +
             "a compilação sozinho e avisa, e " +
             "github_ler acao=status mostra sucesso " +
             "com a versão ou a falha com o trecho " +
             "do erro. Nunca mexa em " +
             ".github/workflows, nunca apague função, nunca " +
-            "envie sem proposta mostrada e sim dele, nunca " +
             "peça nem mostre token na conversa." +
             "\nAgente de verdade no GitHub (v3.23.34): quando as " +
             "ferramentas nativas estiverem disponíveis, chame a " +
@@ -3128,8 +3133,6 @@ object PhoneControl {
             "foco_pesquisa {foco}; organizar_topicos {acao}; " +
             "github_ler {acao,caminho,consulta," +
             "linha_inicio,quantidade_linhas}; " +
-            "github_propor_correcao {resumo,mensagem_commit,alteracoes}; " +
-            "github_enviar_correcao {confirmado}; " +
             "github_criar_branch {nome,de}; " +
             "github_escrever_arquivo {caminho,conteudo,branch,mensagem_commit}; " +
             "github_editar_arquivo {caminho,branch,alteracoes,mensagem_commit}; " +
@@ -3855,6 +3858,27 @@ object PhoneControl {
                     "curto de parar. Não execute mais nada nesta " +
                     "tarefa e aguarde o próximo pedido dele; não " +
                     "fique repetindo que parou."
+            )
+        }
+        // Proposta aposentada (v3.23.42): ela não é mais
+        // oferecida nas declarações; se vier por texto solto,
+        // devolve o caminho certo para a IA se corrigir.
+        if (name == "github_propor_correcao" ||
+            name == "github_enviar_correcao"
+        ) {
+            return result(
+                false,
+                "github_propor_correcao e github_enviar_correcao " +
+                    "foram aposentados: não monte proposta. " +
+                    "Execute de verdade no GitHub: " +
+                    "github_criar_branch, depois " +
+                    "github_escrever_arquivo ou " +
+                    "github_editar_arquivo na branch (trecho " +
+                    "exato lido com github_ler), github_abrir_pr, " +
+                    "github_aguardar_actions e, se a compilação " +
+                    "falhar, corrija na mesma branch. Mesclar na " +
+                    "main só depois do Sim dele, com " +
+                    "github_mesclar_pr."
             )
         }
         val now = System.currentTimeMillis()

@@ -371,6 +371,78 @@ object GithubAgent {
             line.replaceFirst(Regex("^\\s*\\d+: ?"), "")
         }
 
+    /**
+     * Troca tolerante a espaços (v3.23.42): quando o trecho
+     * exato não casa por causa de indentação ou linhas em
+     * branco, compara as linhas sem espaços das pontas. Só
+     * aplica se houver exatamente um lugar igual; senão
+     * devolve null e a chamada falha ensinando as linhas.
+     */
+    private fun fuzzyLineReplace(
+        text: String,
+        find: String,
+        replace: String
+    ): String? {
+        val fileLines = text.split("\n")
+        val wanted = find.lines()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+        if (wanted.isEmpty()) return null
+        val nonBlank = fileLines.indices
+            .filter { fileLines[it].isNotBlank() }
+        val trimmed = nonBlank.map { fileLines[it].trim() }
+        val starts = trimmed.indices.filter { s ->
+            trimmed.drop(s).take(wanted.size) == wanted
+        }
+        if (starts.size != 1) return null
+        val start = nonBlank[starts[0]]
+        val end = nonBlank[starts[0] + wanted.size - 1]
+        val newSegment = if (replace.isBlank()) {
+            emptyList()
+        } else {
+            stripLineNumbers(replace).lines()
+        }
+        val out = fileLines.subList(0, start) +
+            newSegment +
+            fileLines.subList(end + 1, fileLines.size)
+        return out.joinToString("\n")
+    }
+
+    /** Linhas mais parecidas com o trecho, numeradas, p/ copiar. */
+    private fun nearestTeaching(text: String, find: String): String {
+        val fileLines = text.split("\n")
+        val wanted = find.lines()
+            .map { it.trim() }
+            .filter { it.length >= 4 }
+        if (wanted.isEmpty()) return ""
+        val scored = fileLines.indices
+            .map { i ->
+                val line = fileLines[i].trim()
+                val score = wanted.count { w ->
+                    line.isNotBlank() &&
+                        (line.contains(w) || w.contains(line))
+                }
+                i to score
+            }
+            .filter { it.second > 0 }
+            .sortedByDescending { it.second }
+            .take(5)
+        if (scored.isEmpty()) {
+            return "Nenhuma linha parecida apareceu. Busque " +
+                "com acao=buscar ou leia por partes com " +
+                "linha_inicio; não invente trecho que não viu."
+        }
+        return "Linhas mais parecidas (copie o trecho exato " +
+            "daqui, com as linhas ao redor):\n" +
+            scored.joinToString("\n") { (i, _) ->
+                val from = (i - 1).coerceAtLeast(0)
+                val to = (i + 1).coerceAtMost(fileLines.lastIndex)
+                (from..to).joinToString("\n") { j ->
+                    "${j + 1}: " + fileLines[j]
+                }
+            }
+    }
+
     private fun parseEdits(args: JSONObject): List<JSONObject>? {
         val array = args.optJSONArray("alteracoes") ?: try {
             val raw = args.optString("alteracoes").trim()
@@ -468,13 +540,26 @@ object GithubAgent {
                     }
                 }
             }
+            var fuzzyApplied = false
             if (count == 0) {
+                // v3.23.42: tolerância a espaços/indentação —
+                // o erro mais comum do modelo é copiar o
+                // trecho com a indentação errada. Se as
+                // linhas sem espaços casarem num lugar só,
+                // aplica ali mesmo em vez de desistir.
+                val fuzzy = fuzzyLineReplace(text, find, replace)
+                if (fuzzy != null && fuzzy != text) {
+                    text = fuzzy
+                    fuzzyApplied = true
+                }
+            }
+            if (count == 0 && !fuzzyApplied) {
                 return fail(
                     "O trecho antigo da alteração $number não " +
                         "existe em $path (branch $branch) na " +
-                        "versão de agora. Leia de novo com " +
-                        "github_ler e copie o trecho exato, sem " +
-                        "inventar. Nada foi salvo."
+                        "versão de agora. " +
+                        nearestTeaching(text, find) +
+                        " Nada foi salvo."
                 )
             }
             if (count > 1 && !todas) {
@@ -485,12 +570,18 @@ object GithubAgent {
                         "ou marque todas=true. Nada foi salvo."
                 )
             }
-            text = if (todas) text.replace(find, replace)
-            else text.replaceFirst(find, replace)
+            if (!fuzzyApplied) {
+                text = if (todas) text.replace(find, replace)
+                else text.replaceFirst(find, replace)
+            }
             addedParts.append('\n').append(replace)
             applied.add(
-                "alteração $number: $count troca" +
-                    (if (count > 1) "s" else "")
+                if (fuzzyApplied) {
+                    "alteração $number: 1 troca (espaços ajustados)"
+                } else {
+                    "alteração $number: $count troca" +
+                        (if (count > 1) "s" else "")
+                }
             )
         }
         if (text == remote.text) {

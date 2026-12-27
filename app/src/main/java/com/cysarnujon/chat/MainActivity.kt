@@ -3340,8 +3340,8 @@ fun ChatApp() {
                 "propor_correcao_habilidade", "plano_tarefa",
                 "pesquisa_profunda", "buscar_conversas",
                 "foco_pesquisa", "organizar_topicos",
-                "github_ler", "github_propor_correcao",
-                "github_enviar_correcao", "atualizar_aplicativo",
+                "github_ler",
+                "atualizar_aplicativo",
                 "github_criar_branch", "github_escrever_arquivo",
                 "github_editar_arquivo", "github_abrir_pr",
                 "github_status_pr", "github_aguardar_actions",
@@ -3711,9 +3711,18 @@ fun ChatApp() {
                 "por partes com linha_inicio e " +
                 "quantidade_linhas; nunca invente " +
                 "trecho que não viu), " +
-                "github_propor_correcao {resumo, " +
-                "mensagem_commit, alteracoes}, " +
-                "github_enviar_correcao {confirmado}, " +
+                "github_criar_branch {nome,de,tarefa}, " +
+                "github_escrever_arquivo {caminho," +
+                "conteudo,branch,mensagem_commit}, " +
+                "github_editar_arquivo {caminho,branch," +
+                "alteracoes,mensagem_commit} (alteracoes " +
+                "é lista JSON [{antigo,novo,todas?}] com o " +
+                "trecho exato lido), github_abrir_pr " +
+                "{branch,titulo,corpo,base}, " +
+                "github_status_pr {numero,branch}, " +
+                "github_aguardar_actions {branch,sha," +
+                "segundos}, github_mesclar_pr " +
+                "{numero,metodo,confirmado}, " +
                 "atualizar_aplicativo {} (só baixa a " +
                 "versão já publicada; gerar outra " +
                 "versão é correção pelo GitHub com " +
@@ -3732,7 +3741,7 @@ fun ChatApp() {
                 "relevantes com github_ler; 2. leia o " +
                 "README e os arquivos de configuração " +
                 "para entender a estrutura antes de " +
-                "propor; 3. busque pelo nome da tela, " +
+                "executar; 3. busque pelo nome da tela, " +
                 "função ou texto com a busca que " +
                 "devolve linhas e contexto, em vez de " +
                 "inventar caminho, e nunca afirme que " +
@@ -3740,16 +3749,18 @@ fun ChatApp() {
                 "listado e buscado; 4. leia arquivo " +
                 "grande por partes, com linha_inicio e " +
                 "quantidade_linhas, até achar o trecho " +
-                "exato, nunca invente trecho; 5. só " +
-                "proponha depois de conferir o trecho " +
-                "de verdade no arquivo de hoje e, " +
-                "antes de mostrar a proposta, confira " +
-                "se fez todos os pontos juntos do " +
-                "pedido (no Chat: botão na lista que " +
-                "abre, título no cabeçalho, tela que " +
-                "abre ao tocar, subir versão " +
+                "exato, nunca invente trecho; 5. execute " +
+                "o pedido de verdade na branch " +
+                "(github_criar_branch, escrever/editar " +
+                "copiando o trecho exato lido, " +
+                "github_abrir_pr, github_aguardar_actions " +
+                "até ficar verde) em vez de só propor " +
+                "texto, e confira se fez todos os pontos " +
+                "juntos do pedido (no Chat: botão na " +
+                "lista que abre, título no cabeçalho, " +
+                "tela que abre ao tocar, subir versão " +
                 "e registrar em Avisos e Versões na " +
-                "mesma proposta); 6. errou, deu 404 ou " +
+                "mesma branch); 6. errou, deu 404 ou " +
                 "bateu em limitação: identifique o " +
                 "motivo, tente outro caminho sozinho e " +
                 "continue até o fim, sem parar " +
@@ -3763,43 +3774,37 @@ fun ChatApp() {
                 "direta com o resultado do que ele " +
                 "pediu, sem resumo confuso e sem " +
                 "próximo passo inventado. Corrigir o " +
-                "aplicativo: leia o " +
-                "código, proponha mostrando o que muda " +
-                "(alteracoes é lista JSON: correção é " +
-                "caminho, trecho_atual exato e " +
-                "trecho_novo; arquivo novo é caminho, " +
-                "novo=true e conteudo inteiro, sem " +
-                "teto de alterações nem de arquivos " +
-                "novos, até 200.000 caracteres cada, " +
-                "nunca sobrescrevendo arquivo que já " +
-                "existe; substituir inteiro é " +
-                "substituir_inteiro=true e conteudo; " +
-                "renomear/mover é renomear_para; " +
-                "binário novo só de anexo dele é " +
-                "anexo com o nome do anexo; proposta " +
-                "salva no aparelho, em fila, sem o " +
-                "sim expirar; versão " +
-                "nova inclui subir versionCode/" +
-                "versionName e Avisos/Versões na mesma " +
-                "proposta). Aba, seção, tela ou botão " +
-                "que ele pedir é mudança no código da " +
-                "tela: leia com github_ler onde as " +
-                "Configurações são montadas (ui/" +
-                "Sidebar.kt e as seções) e proponha o " +
-                "trecho que cria a aba de verdade, com " +
-                "subida de versão na mesma proposta. " +
-                "Arquivo novo .md só quando ele pedir " +
-                "arquivo ou documento; arquivo na raiz " +
-                "não cria aba nenhuma. Espere o sim " +
-                "dele na tela e o " +
-                "aplicativo envia e acompanha a " +
-                "compilação sozinho até terminar, " +
-                "avisando por notificação; " +
-                "github_ler acao=status mostra " +
-                "sucesso com a versão ou a falha " +
-                "com o trecho do erro, e " +
-                "acao=proposta mostra a próxima " +
-                "da fila. " +
+                "aplicativo: leia o código e execute na " +
+                "branch (github_criar_branch; correção " +
+                "com github_editar_arquivo e alteracoes " +
+                "[{antigo,novo}] copiando o trecho exato " +
+                "lido; arquivo novo com " +
+                "github_escrever_arquivo e o conteudo " +
+                "inteiro; github_abrir_pr; " +
+                "github_aguardar_actions e, se a " +
+                "compilação falhar, corrija na mesma " +
+                "branch até ficar verde; versão nova " +
+                "nessa branch inclui subir " +
+                "versionCode/versionName e Avisos/" +
+                "Versões). Nunca monte proposta " +
+                "(github_propor_correcao foi aposentado) " +
+                "e nunca escreva direto na main. Aba, " +
+                "seção, tela ou botão que ele pedir é " +
+                "mudança no código da tela: leia com " +
+                "github_ler onde as Configurações são " +
+                "montadas (ui/Sidebar.kt e as seções) e " +
+                "crie na branch o botão, o título e a " +
+                "tela de verdade, com subida de versão " +
+                "na mesma branch. Arquivo novo .md só " +
+                "quando ele pedir arquivo ou documento; " +
+                "arquivo na raiz não cria aba nenhuma. " +
+                "Mesclar na main só depois do sim dele " +
+                "(github_mesclar_pr); o aplicativo " +
+                "acompanha a compilação sozinho até " +
+                "terminar, avisando por notificação; " +
+                "github_ler acao=status mostra sucesso " +
+                "com a versão ou a falha com o trecho " +
+                "do erro. " +
                 "Nunca .github/workflows, nunca apagar " +
                 "função, nunca pedir/mostrar token. Tarefa " +
                 "longa: segundo plano e avisar; antes de tarefa " +

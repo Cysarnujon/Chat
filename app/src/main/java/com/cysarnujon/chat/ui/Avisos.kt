@@ -302,6 +302,29 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Sem proposta: ela executa na branch (v3.23.42)",
+        "Corrigido o caso de pedir algo simples, como " +
+            "criar uma aba, e a IA gastar dezenas de " +
+            "ações tentando montar uma proposta com o " +
+            "trecho errado até parar, sem criar nada. " +
+            "As ferramentas de proposta foram aposentadas: " +
+            "elas não são mais oferecidas e, se vierem " +
+            "por texto, o aplicativo devolve o caminho " +
+            "certo. Agora ela sempre executa de verdade " +
+            "no GitHub: cria a branch, escreve ou edita " +
+            "os arquivos, abre o PR, acompanha a " +
+            "compilação e corrige sozinha se falhar; " +
+            "mesclar na main continua só com o seu Sim. " +
+            "A edição de arquivos também ficou tolerante " +
+            "a erro de cópia: se o trecho vier com a " +
+            "indentação errada, o aplicativo acha o " +
+            "lugar certo pelas linhas; se não achar, a " +
+            "recusa mostra as linhas mais parecidas, " +
+            "numeradas, para ela copiar o exato na " +
+            "tentativa seguinte. Versão 3.23.42, " +
+            "versionCode 94."
+    )
+    Aviso(
         "Aviso de versão nova por notificação (v3.23.41)",
         "Agora o Chat avisa sozinho quando sai uma " +
             "versão nova: ao abrir o aplicativo, ele " +

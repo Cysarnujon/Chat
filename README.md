@@ -6,6 +6,9 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.42
+Sem proposta: a IA não monta mais proposta de correção — ela executa na branch (cria, escreve/edita, abre PR, acompanha os Actions, corrige sozinha se falhar e mescla só com o seu Sim). A edição de arquivos ficou tolerante a erro de cópia de indentação/espaços e, quando o trecho não é achado, a recusa mostra as linhas mais parecidas numeradas para ela copiar o exato e continuar.
+
 ## Novidades da v3.23.41
 O Chat agora avisa por notificação quando sai uma versão nova: ao abrir o aplicativo ele verifica no GitHub (no máximo uma vez a cada 12 horas) e mostra a notificação "Nova versão do Chat disponível" uma vez por versão; tocar nela abre o aplicativo para instalar em Configurações → Atualização.
 

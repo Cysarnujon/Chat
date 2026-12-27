@@ -6,6 +6,15 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.36
+Corrigido o fechamento do aplicativo ao tocar em **Expandir para ver tudo** no
+bloco de ações da resposta. O bloco crescia sem limite dentro da lista da
+conversa e derrubava o aplicativo. Agora esse toque, que passou a se chamar
+**Ver todas as ações**, abre uma **página própria em tela cheia**, com título,
+botão de voltar, rolagem normal e o detalhe de cada ação ao tocar. Vale para o
+bloco ao vivo (enquanto ela trabalha) e para o bloco de uma resposta já
+concluída. O bloco na conversa continua compacto como estava, com rolagem dentro
+dele e o detalhe de cada ação ao tocar, só que sem o expandir que quebrava.
 ## Novidades da v3.23.35
 Corrigido o erro do Gemini no **modo agente** (function calling): o Gemini manda
 junto de cada chamada de ferramenta uma assinatura de raciocínio

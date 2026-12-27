@@ -299,6 +299,9 @@ import com.cysarnujon.chat.control.Lista4
 import com.cysarnujon.chat.ui.AvisosSection
 import com.cysarnujon.chat.ui.CommandsSection
 import com.cysarnujon.chat.ui.FailureLogSection
+import com.cysarnujon.chat.ui.ActionPageItem
+import com.cysarnujon.chat.ui.ActionPageState
+import com.cysarnujon.chat.ui.ActionsPage
 import com.cysarnujon.chat.ui.SaveFolderSection
 import com.cysarnujon.chat.ui.UpdateSection
 import com.cysarnujon.chat.ui.PromptsSection
@@ -633,6 +636,32 @@ private fun actionTitleOf(entry: String): String =
 /** Detalhe guardado da ação, para abrir ao tocar. */
 private fun actionDetailOf(entry: String): String =
     entry.substringAfter(ACTION_DETAIL_SEP, "")
+/**
+ * Título e detalhe de um passo ao vivo (v3.23.36), os mesmos do
+ * bloco da conversa, agora usados também na página própria das
+ * ações.
+ */
+private fun liveStepTitle(step: ActionSteps.Step): String = when (step.status) {
+    ActionSteps.Status.FAZENDO -> "Fazendo: " + step.title
+    ActionSteps.Status.NAO_CONSEGUI ->
+        "Não consegui: " + step.title.removeSuffix("...")
+    ActionSteps.Status.CONFIRMACAO ->
+        "Esperando sua confirmação: " + step.title.removeSuffix("...")
+    ActionSteps.Status.FEITO -> step.title.removeSuffix("...")
+}
+private fun liveStepDetail(step: ActionSteps.Step): String =
+    listOf(step.origin, step.detail)
+        .filter { it.isNotBlank() }
+        .joinToString("\n\n")
+        .ifBlank {
+            when (step.status) {
+                ActionSteps.Status.FAZENDO ->
+                    "Executando agora: " + step.title
+                ActionSteps.Status.CONFIRMACAO ->
+                    "Parou esperando sua confirmação."
+                else -> "Sem detalhe guardado desta ação."
+            }
+        }
 
 /** Ferramentas conhecidas no formato solto nome {args} (v3.23.28). */
 private val LOOSE_TOOL_NAMES = setOf(
@@ -1087,6 +1116,13 @@ fun ChatApp() {
     }
     // Tela cheia da prévia (v3.10): "celular"/"notebook".
     var activityFullscreen by remember {
+        mutableStateOf<String?>(null)
+    }
+    // Página própria das ações (v3.23.36): tocar em "Ver todas
+    // as ações" abre esta tela cheia, em vez de crescer o
+    // bloco dentro da conversa (o que fechava o aplicativo).
+    // "live" = bloco ao vivo; outro valor = id da mensagem.
+    var actionsPageSource by remember {
         mutableStateOf<String?>(null)
     }
     // Passos dela com origem (v3.14): toda ação executada
@@ -7560,6 +7596,12 @@ fun ChatApp() {
                 cancelVoiceRecording()
                 true
             }
+            actionsPageSource != null -> {
+                // Página das ações (v3.23.36): voltar fecha
+                // a página e devolve a conversa.
+                actionsPageSource = null
+                true
+            }
             activityFullscreen != null -> {
                 activityFullscreen = null
                 true
@@ -8028,7 +8070,8 @@ fun ChatApp() {
         BackHandler(
             enabled = locked || voiceRecording ||
                 (callActive && callScreenVisible) ||
-                settingsOpen || drawerState.isOpen
+                settingsOpen || drawerState.isOpen ||
+                actionsPageSource != null
         ) {
             handleAppBack()
         }
@@ -8394,7 +8437,14 @@ fun ChatApp() {
                             onSpeakMessage = onSpeakMessageStable,
                             onReactionChange = onReactionStable,
                             speakingMsgId = speakingMsgId,
-                            onHighlightsChange = onHighlightsStable
+                            onHighlightsChange = onHighlightsStable,
+                            // Página própria das ações (v3.23.36).
+                            onOpenLiveActions = {
+                                actionsPageSource = "live"
+                            },
+                            onOpenMessageActions = { msg ->
+                                actionsPageSource = msg.id
+                            }
                         )
                     }
                     // Sem barra (v3.7): só o ícone flutuante
@@ -9137,6 +9187,82 @@ fun ChatApp() {
             }
         }
 
+        // Página própria das ações (v3.23.36): lista completa em
+        // tela cheia, com título, botão de voltar e detalhe de
+        // cada ação ao tocar. Vale para o bloco ao vivo e para
+        // o bloco de uma resposta já concluída.
+        val actionsPageKey = actionsPageSource
+        if (actionsPageKey != null) {
+            val livePage = actionsPageKey == "live"
+            // Bloco ao vivo aberto enquanto ela trabalha: os passos
+            // chegam em tempo real. Terminando a resposta, a página
+            // passa a mostrar as ações guardadas na resposta final.
+            val liveActive = livePage &&
+                (sending || pendingChoiceLabel.isNotBlank())
+            val liveNow = if (liveActive) {
+                actionSteps.filter { it.atMs >= sendingStartedAt }
+            } else {
+                emptyList()
+            }
+            val msgNow = when {
+                !livePage -> activeConversation()?.messages
+                    ?.firstOrNull { it.id == actionsPageKey }
+                liveNow.isEmpty() && !liveActive ->
+                    activeConversation()?.messages
+                    ?.lastOrNull {
+                        it.role == "assistant" &&
+                            it.actions.isNotEmpty()
+                    }
+                else -> null
+            }
+            val pageItems = if (liveNow.isNotEmpty()) {
+                liveNow.map { step ->
+                    ActionPageItem(
+                        title = liveStepTitle(step),
+                        detail = liveStepDetail(step),
+                        state = when (step.status) {
+                            ActionSteps.Status.FAZENDO ->
+                                ActionPageState.FAZENDO
+                            ActionSteps.Status.FEITO ->
+                                ActionPageState.FEITO
+                            ActionSteps.Status.NAO_CONSEGUI ->
+                                ActionPageState.ERRO
+                            ActionSteps.Status.CONFIRMACAO ->
+                                ActionPageState.CONFIRMACAO
+                        }
+                    )
+                }
+            } else {
+                msgNow?.actions.orEmpty().map { entry ->
+                    ActionPageItem(
+                        title = actionTitleOf(entry),
+                        detail = actionDetailOf(entry)
+                    )
+                }
+            }
+            val pageSubtitle = buildString {
+                append(
+                    if (pageItems.size == 1) "1 ação"
+                    else "${pageItems.size} ações"
+                )
+                if (liveActive) {
+                    append(" · em andamento")
+                } else if (!msgNow?.execStatus.isNullOrBlank()) {
+                    append(" · ")
+                    append(msgNow?.execStatus)
+                }
+            }
+            ActionsPage(
+                title = if (liveActive) {
+                    "O que ela está fazendo"
+                } else {
+                    "Ações desta resposta"
+                },
+                subtitle = pageSubtitle,
+                items = pageItems,
+                onBack = { actionsPageSource = null }
+            )
+        }
 
         // Tela do que ela está fazendo (v3.10, imagem
         // aprovada por ele): dividida em Celular (cima) e
@@ -10922,7 +11048,11 @@ private fun MessageList(
     showAvatars: Boolean = false,
     userAvatarUri: String = "",
     aiAvatarUri: String = "",
-    messageSpacing: String = "normal"
+    messageSpacing: String = "normal",
+    // Página própria das ações (v3.23.36): o bloco ao vivo e o
+    // bloco da resposta concluída abrem a lista completa lá.
+    onOpenLiveActions: (() -> Unit)? = null,
+    onOpenMessageActions: ((ChatMessage) -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
@@ -10974,7 +11104,10 @@ private fun MessageList(
                 onSpeakMessage = onSpeakMessage, onReactionChange = onReactionChange,
                 speaking = speakingMsgId == msg.id,
                 bubbleStyle = bubbleStyle, showAvatars = showAvatars,
-                userAvatarUri = userAvatarUri, aiAvatarUri = aiAvatarUri
+                userAvatarUri = userAvatarUri, aiAvatarUri = aiAvatarUri,
+                onOpenActionsPage = onOpenMessageActions?.let { open ->
+                    { open(msg) }
+                }
             )
         }
         if (sending) {
@@ -11029,13 +11162,11 @@ private fun MessageList(
                 // os processos desta resposta, geral para
                 // qualquer execução. Bloco compacto:
                 // cerca de 5 itens, rolagem dentro dele,
-                // expandir para ver tudo, item atual
-                // sempre visível e detalhe aberto na
-                // hora; tocar em outro item abre o dele.
+                // "Ver todas as ações" abre a página
+                // própria (v3.23.36), item atual sempre
+                // visível e detalhe aberto na hora;
+                // tocar em outro item abre o dele.
                 if (liveSteps.isNotEmpty()) {
-                    var liveExpandedAll by remember {
-                        mutableStateOf(false)
-                    }
                     var liveOpenStep by remember {
                         mutableStateOf(-1L)
                     }
@@ -11048,9 +11179,7 @@ private fun MessageList(
                         if (lastStep != null) {
                             liveOpenStep = lastStep.id
                         }
-                        if (!liveExpandedAll) {
-                            liveScroll.animateScrollTo(100000)
-                        }
+                        liveScroll.animateScrollTo(100000)
                     }
                     Spacer(Modifier.height(6.dp))
                     Surface(
@@ -11067,15 +11196,7 @@ private fun MessageList(
                         ) {
                             Column(
                                 Modifier
-                                    .then(
-                                        if (liveExpandedAll) {
-                                            Modifier
-                                        } else {
-                                            Modifier.heightIn(
-                                                max = 190.dp
-                                            )
-                                        }
-                                    )
+                                    .heightIn(max = 190.dp)
                                     .verticalScroll(liveScroll),
                                 verticalArrangement =
                                     Arrangement.spacedBy(5.dp)
@@ -11139,31 +11260,7 @@ private fun MessageList(
                                             }
                                             Spacer(Modifier.width(8.dp))
                                             Text(
-                                                when (step.status) {
-                                                    ActionSteps.Status
-                                                        .FAZENDO ->
-                                                        "Fazendo: " +
-                                                            step.title
-                                                    ActionSteps.Status
-                                                        .NAO_CONSEGUI ->
-                                                        "Não consegui: " +
-                                                            step.title
-                                                                .removeSuffix(
-                                                                    "..."
-                                                                )
-                                                    ActionSteps.Status
-                                                        .CONFIRMACAO ->
-                                                        "Esperando sua " +
-                                                            "confirmação: " +
-                                                            step.title
-                                                                .removeSuffix(
-                                                                    "..."
-                                                                )
-                                                    ActionSteps.Status
-                                                        .FEITO ->
-                                                        step.title
-                                                            .removeSuffix("...")
-                                                },
+                                                liveStepTitle(step),
                                                 style = MaterialTheme
                                                     .typography.bodyMedium
                                                     .copy(fontSize = 13.sp),
@@ -11187,25 +11284,8 @@ private fun MessageList(
                                             )
                                         }
                                         if (liveOpenStep == step.id) {
-                                            val detailText = listOf(
-                                                step.origin,
-                                                step.detail
-                                            ).filter {
-                                                it.isNotBlank()
-                                            }.joinToString("\n\n")
-                                                .ifBlank {
-                                                    when (step.status) {
-                                                        ActionSteps.Status.FAZENDO ->
-                                                            "Executando agora: " +
-                                                                step.title
-                                                        ActionSteps.Status.CONFIRMACAO ->
-                                                            "Parou esperando " +
-                                                                "sua confirmação."
-                                                        else ->
-                                                            "Sem detalhe " +
-                                                                "guardado desta ação."
-                                                    }
-                                                }
+                                            val detailText =
+                                                liveStepDetail(step)
                                             Text(
                                                 detailText,
                                                 style = MaterialTheme
@@ -11254,12 +11334,8 @@ private fun MessageList(
                             }
                             if (liveSteps.size > 5) {
                                 Text(
-                                    if (liveExpandedAll) {
-                                        "Recolher bloco"
-                                    } else {
-                                        "Expandir para ver tudo " +
-                                            "(${liveSteps.size} itens)"
-                                    },
+                                    "Ver todas as ações " +
+                                        "(${liveSteps.size} itens)",
                                     style = MaterialTheme
                                         .typography.bodyMedium
                                         .copy(fontSize = 13.sp),
@@ -11268,8 +11344,7 @@ private fun MessageList(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            liveExpandedAll =
-                                                !liveExpandedAll
+                                            onOpenLiveActions?.invoke()
                                         }
                                         .padding(
                                             vertical = 4.dp,
@@ -11391,7 +11466,9 @@ private fun MessageBubble(
     bubbleStyle: String = "arredondado",
     showAvatars: Boolean = false,
     userAvatarUri: String = "",
-    aiAvatarUri: String = ""
+    aiAvatarUri: String = "",
+    // Abre a página própria com todas as ações (v3.23.36).
+    onOpenActionsPage: (() -> Unit)? = null
 ) {
     val isUser = msg.role == "user"
     val isError = msg.role == "error"
@@ -11713,15 +11790,15 @@ private fun MessageBubble(
                     // Ações na conversa (v3.6/3.23.27):
                     // recolhidas; abrindo, bloco compacto
                     // com cerca de 5 itens, rolagem dentro
-                    // dele, expandir para ver tudo e
-                    // detalhe de cada ação ao tocar.
+                    // dele e detalhe de cada ação ao tocar.
+                    // "Ver todas as ações" abre a página
+                    // própria (v3.23.36): antes o expandir
+                    // crescia o bloco dentro da lista e
+                    // fechava o aplicativo.
                     if (msg.actions.isNotEmpty() ||
                         msg.execStatus.isNotBlank()
                     ) {
                         var actionsOpen by remember(msg.id) {
-                            mutableStateOf(false)
-                        }
-                        var actionsExpandedAll by remember(msg.id) {
                             mutableStateOf(false)
                         }
                         var openActionIndex by remember(msg.id) {
@@ -11757,13 +11834,7 @@ private fun MessageBubble(
                                 Modifier
                                     .align(Alignment.Start)
                                     .fillMaxWidth()
-                                    .then(
-                                        if (actionsExpandedAll) {
-                                            Modifier
-                                        } else {
-                                            Modifier.heightIn(max = 190.dp)
-                                        }
-                                    )
+                                    .heightIn(max = 190.dp)
                                     .verticalScroll(actionsScroll)
                                     .padding(start = 8.dp, top = 2.dp)
                             ) {
@@ -11821,20 +11892,15 @@ private fun MessageBubble(
                             }
                             if (msg.actions.size > 5) {
                                 Text(
-                                    if (actionsExpandedAll) {
-                                        "Recolher bloco"
-                                    } else {
-                                        "Expandir para ver tudo " +
-                                            "(${msg.actions.size} itens)"
-                                    },
+                                    "Ver todas as ações " +
+                                        "(${msg.actions.size} itens)",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
                                         .align(Alignment.Start)
                                         .clip(RoundedCornerShape(8.dp))
                                         .clickable {
-                                            actionsExpandedAll =
-                                                !actionsExpandedAll
+                                            onOpenActionsPage?.invoke()
                                         }
                                         .padding(
                                             vertical = 4.dp,
@@ -13635,4 +13701,3 @@ private fun decodeDataUrl(dataUrl: String): android.graphics.Bitmap? {
  * primeira vez), estado, desconectar e revogar. Mesmo
  * padrão compacto das Configurações, sem bloco.
  */
-

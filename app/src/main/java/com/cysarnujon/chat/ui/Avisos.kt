@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.36" to "Ações em página própria: o toque em Expandir para ver tudo, agora Ver todas as ações, não expande mais o bloco dentro da conversa (era isso que fechava o aplicativo) e abre uma página em tela cheia com título, botão de voltar, rolagem normal e o detalhe de cada ação ao tocar. Vale para o bloco ao vivo e para o bloco de uma resposta já concluída; o bloco na conversa continua compacto, com rolagem dentro dele. Versão 3.23.36, versionCode 88.",
         "v3.23.35" to "Gemini no modo agente: a assinatura de raciocínio (thought_signature) das chamadas de ferramenta agora é guardada e devolvida igual em cada rodada, no mesmo formato do provedor (extra_content.google.thought_signature no OpenRouter e thoughtSignature no formato nativo). Sem ela o Gemini recusava a rodada seguinte com 400 (Function call is missing a thought_signature). Quando o provedor não manda a assinatura, nada é inventado, e os outros modelos (Groq, OpenRouter com outros modelos etc.) continuam iguais. Busca do Gemini com googleSearch e chamada ao vivo conferidas: não precisam do campo. Versão 3.23.35, versionCode 87.",
         "v3.23.34" to "Agente que faz no GitHub: o aplicativo agora fala com a IA do jeito que os agentes de verdade falam (function calling nativo): ela pede a ferramenta pelo nome, o aplicativo executa, devolve o resultado real e ela continua até terminar, em vez de escrever JSON no texto. Com isso ela cria branch, cria e edita arquivos de verdade (lendo antes o trecho exato, sem cortes: 120.000 caracteres por página, até 400.000), commita, abre o pull request, acompanha a compilação até ficar verde, lê o erro e corrige na mesma branch quando falha, e mescla quando você toca em Sim. Só a mesclagem pede o seu Sim. Se o modelo não aceitar ferramentas, o chat continua no modo antigo. Os 5 desativados e o resto do aplicativo iguais.",
         "v3.23.33" to "Agente Código aprendeu a encontrar as coisas em qualquer projeto, no Chat ou em outro repositório: antes de falar qualquer coisa, lista a raiz e as pastas, lê o README e os arquivos de configuração, busca pelo nome da tela, função ou texto com as linhas que voltam em vez de inventar caminho, lê arquivo grande por partes até achar o trecho exato, só propõe depois de conferir o trecho de verdade e todos os pontos juntos do pedido, e se der erro ou 404 identifica o motivo e tenta outro caminho até o fim, sem parar perguntando e sem misturar erro velho com leitura que deu certo. Vale no texto, na chamada comum e na chamada ao vivo. Memória, Cérebro e o seu Sim para ação sensível e para enviar correção pelo GitHub iguais.",
@@ -298,6 +299,31 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Ações em página própria (v3.23.36)",
+        "Corrigido o fechamento do aplicativo " +
+            "ao tocar em Expandir para ver tudo " +
+            "no bloco de ações. O bloco crescia " +
+            "sem limite dentro da lista da " +
+            "conversa e derrubava o aplicativo. " +
+            "Agora esse toque, que virou Ver " +
+            "todas as ações, abre uma página " +
+            "própria em tela cheia, com título, " +
+            "botão de voltar, rolagem normal e o " +
+            "detalhe de cada ação ao tocar. Vale " +
+            "para o bloco ao vivo (Executou N " +
+            "ações enquanto ela trabalha) e para " +
+            "o bloco de uma resposta já " +
+            "concluída.\n" +
+            "O bloco na conversa continua " +
+            "compacto como estava, com rolagem " +
+            "dentro dele e o detalhe de cada ação " +
+            "ao tocar, só que sem o expandir que " +
+            "fechava o aplicativo. Voltar fecha a " +
+            "página e devolve a conversa. O resto " +
+            "do aplicativo continua igual. Versão " +
+            "3.23.36, versionCode 88."
+    )
     Aviso(
         "Gemini no modo agente (v3.23.35)",
         "Corrigido o erro do Gemini no modo " +

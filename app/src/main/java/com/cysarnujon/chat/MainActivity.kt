@@ -2702,20 +2702,43 @@ fun ChatApp() {
             // do provedor, para a próxima rodada ter contexto.
             val toolCallsJson = org.json.JSONArray()
             for (c in calls) {
-                toolCallsJson.put(
-                    org.json.JSONObject()
-                        .put("id", c.id)
-                        .put("type", "function")
-                        .put(
-                            "function",
-                            org.json.JSONObject()
-                                .put("name", c.name)
-                                .put(
-                                    "arguments",
-                                    c.arguments.ifBlank { "{}" }
+                val item = org.json.JSONObject()
+                    .put("id", c.id)
+                    .put("type", "function")
+                    .put(
+                        "function",
+                        org.json.JSONObject()
+                            .put("name", c.name)
+                            .put(
+                                "arguments",
+                                c.arguments.ifBlank { "{}" }
+                            )
+                    )
+                // v3.23.35: devolve a assinatura de raciocínio do
+                // Gemini (thought_signature) exatamente como veio, no
+                // mesmo campo do provedor. O Gemini exige isso a cada
+                // rodada com ferramenta; se o provedor não mandou,
+                // não inventa nada.
+                if (c.thoughtSignature.isNotBlank()) {
+                    when (c.signatureField) {
+                        "extra_content" -> item.put(
+                            "extra_content",
+                            org.json.JSONObject().put(
+                                "google",
+                                org.json.JSONObject().put(
+                                    "thought_signature",
+                                    c.thoughtSignature
                                 )
+                            )
                         )
-                )
+                        "thought_signature" ->
+                            item.put("thought_signature", c.thoughtSignature)
+                        else -> item.put(
+                            "thoughtSignature", c.thoughtSignature
+                        )
+                    }
+                }
+                toolCallsJson.put(item)
             }
             wireTail.add(
                 org.json.JSONObject()

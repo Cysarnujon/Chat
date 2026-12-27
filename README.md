@@ -6,6 +6,17 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.35
+Corrigido o erro do Gemini no **modo agente** (function calling): o Gemini manda
+junto de cada chamada de ferramenta uma assinatura de raciocínio
+(`thought_signature`) e exige que ela volte igual na rodada seguinte. O aplicativo
+não guardava essa assinatura, então a primeira resposta funcionava e a rodada
+seguinte, com ferramenta no histórico, quebrava com **400 — Function call is
+missing a thought_signature**. Agora a assinatura é guardada e devolvida no mesmo
+formato do provedor (`extra_content.google.thought_signature` no OpenRouter,
+`thoughtSignature` no nativo). Se o provedor não mandar, nada é inventado e os
+outros modelos continuam iguais. A busca do Gemini com googleSearch e a chamada
+ao vivo foram conferidas: não usam esse campo.
 ## Novidades da v3.23.34
 
 O aplicativo agora usa **function calling nativo**: a IA pede a ferramenta pelo

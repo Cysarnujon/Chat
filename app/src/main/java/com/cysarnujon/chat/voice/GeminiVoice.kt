@@ -903,6 +903,14 @@ class GeminiLiveCall(
      * Pedido de ferramenta do modelo (controle do celular, v2.5):
      * executa fora da thread do WebSocket (gestos/esperas bloqueiam)
      * e devolve toolResponse para a IA continuar falando/agindo.
+     *
+     * v3.23.35: conferido o thought_signature do Gemini aqui. Na API
+     * Live (BidiGenerateContent) o histórico fica no servidor e o
+     * protocolo não tem campo de assinatura em functionCalls nem em
+     * functionResponses (só em Part, que não é usado neste caminho);
+     * a assinatura é gerida pelo próprio servidor. Por isso nada muda
+     * aqui — o problema é só no chat (ChatApi/MainActivity), onde o
+     * histórico é remontado pelo aplicativo.
      */
     private fun handleToolCalls(calls: JSONArray) {
         val handler = onToolCall ?: return

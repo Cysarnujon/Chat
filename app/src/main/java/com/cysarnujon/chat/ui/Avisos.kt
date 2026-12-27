@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.35" to "Gemini no modo agente: a assinatura de raciocínio (thought_signature) das chamadas de ferramenta agora é guardada e devolvida igual em cada rodada, no mesmo formato do provedor (extra_content.google.thought_signature no OpenRouter e thoughtSignature no formato nativo). Sem ela o Gemini recusava a rodada seguinte com 400 (Function call is missing a thought_signature). Quando o provedor não manda a assinatura, nada é inventado, e os outros modelos (Groq, OpenRouter com outros modelos etc.) continuam iguais. Busca do Gemini com googleSearch e chamada ao vivo conferidas: não precisam do campo. Versão 3.23.35, versionCode 87.",
         "v3.23.34" to "Agente que faz no GitHub: o aplicativo agora fala com a IA do jeito que os agentes de verdade falam (function calling nativo): ela pede a ferramenta pelo nome, o aplicativo executa, devolve o resultado real e ela continua até terminar, em vez de escrever JSON no texto. Com isso ela cria branch, cria e edita arquivos de verdade (lendo antes o trecho exato, sem cortes: 120.000 caracteres por página, até 400.000), commita, abre o pull request, acompanha a compilação até ficar verde, lê o erro e corrige na mesma branch quando falha, e mescla quando você toca em Sim. Só a mesclagem pede o seu Sim. Se o modelo não aceitar ferramentas, o chat continua no modo antigo. Os 5 desativados e o resto do aplicativo iguais.",
         "v3.23.33" to "Agente Código aprendeu a encontrar as coisas em qualquer projeto, no Chat ou em outro repositório: antes de falar qualquer coisa, lista a raiz e as pastas, lê o README e os arquivos de configuração, busca pelo nome da tela, função ou texto com as linhas que voltam em vez de inventar caminho, lê arquivo grande por partes até achar o trecho exato, só propõe depois de conferir o trecho de verdade e todos os pontos juntos do pedido, e se der erro ou 404 identifica o motivo e tenta outro caminho até o fim, sem parar perguntando e sem misturar erro velho com leitura que deu certo. Vale no texto, na chamada comum e na chamada ao vivo. Memória, Cérebro e o seu Sim para ação sensível e para enviar correção pelo GitHub iguais.",
         "v3.23.32" to "Avisos do agente Tópicos fora da conversa: erro ao organizar, quantas mensagens faltam, quando tenta de novo e terminei de organizar com quantos assuntos não entram mais na conversa, nem na organização automática nem na pedida por você, no texto e nas chamadas. Esses avisos ficam guardados no aparelho e aparecem na aba Tópicos da barra lateral, mais novo primeiro, com data e hora. O erro continua registrado no Não consegui também, a organização continua por trás do mesmo jeito, e perguntar se já organizou continua respondendo o estado. Conversa, chamada, GitHub com o seu Sim, pesquisa sem pedir permissão e os 5 desativados iguais.",
@@ -297,6 +298,38 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Gemini no modo agente (v3.23.35)",
+        "Corrigido o erro do Gemini no modo " +
+            "agente (o do thought_signature). " +
+            "Quando a IA pedia uma ferramenta, o " +
+            "Gemini manda junto uma assinatura " +
+            "de raciocínio (thought_signature) e " +
+            "exige que ela volte igual na rodada " +
+            "seguinte. O aplicativo não guardava " +
+            "essa assinatura, então a primeira " +
+            "resposta funcionava e a rodada " +
+            "seguinte, com ferramenta no " +
+            "histórico, quebrava com 400 " +
+            "(Function call is missing a " +
+            "thought_signature).\n" +
+            "Agora a assinatura é guardada em " +
+            "cada chamada de ferramenta e " +
+            "devolvida no mesmo formato em que " +
+            "veio: extra_content.google." +
+            "thought_signature no OpenRouter e " +
+            "thoughtSignature no formato nativo. " +
+            "Se o provedor não mandar a " +
+            "assinatura, nada é inventado, e os " +
+            "outros modelos (Groq, OpenRouter " +
+            "com outros modelos etc.) continuam " +
+            "iguais.\n" +
+            "A busca do Gemini com googleSearch " +
+            "e a chamada ao vivo foram conferidas: " +
+            "elas não usam esse campo e continuam " +
+            "como estavam. Versão 3.23.35, " +
+            "versionCode 87."
+    )
     Aviso(
         "Agente que faz no GitHub (v3.23.34)",
         "Agora o aplicativo conversa com a IA " +

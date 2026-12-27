@@ -33,7 +33,20 @@ data class ToolCall(
     val id: String,
     val name: String,
     /** Argumentos em JSON, como o modelo mandou (texto). */
-    val arguments: String
+    val arguments: String,
+    /**
+     * Assinatura de raciocínio do Gemini (thought_signature), quando o
+     * provedor manda junto da chamada (v3.23.35). Precisa voltar igual na
+     * mensagem assistant da rodada seguinte; sem ela o Gemini recusa a
+     * rodada com 400 "Function call is missing a thought_signature".
+     */
+    val thoughtSignature: String = "",
+    /**
+     * Onde a assinatura veio, para devolver no mesmo formato:
+     * "extra_content" (OpenRouter e OpenAI compatível: extra_content.google.thought_signature),
+     * "thoughtSignature" (formato nativo) ou "thought_signature".
+     */
+    val signatureField: String = ""
 )
 
 object ChatApi {
@@ -392,7 +405,9 @@ object ChatApi {
                             ToolCall(
                                 id = acc.id.ifBlank { "call_${acc.index}" },
                                 name = acc.name,
-                                arguments = acc.args.toString().ifBlank { "{}" }
+                                arguments = acc.args.toString().ifBlank { "{}" },
+                                thoughtSignature = acc.thoughtSignature,
+                                signatureField = acc.signatureField
                             )
                         }.filter { it.name.isNotBlank() }
                         if (calls.isNotEmpty()) {
@@ -511,6 +526,28 @@ object ChatApi {
         var id: String = ""
         var name: String = ""
         val args = StringBuilder()
+        var thoughtSignature: String = ""
+        var signatureField: String = ""
+    }
+
+    /**
+     * Lê a assinatura de raciocínio (thought_signature) de um pedaço de
+     * tool_call, no formato que o provedor usou. Devolve (assinatura, campo)
+     * ou ("", "") quando não veio nenhuma — nesse caso não inventamos nada.
+     */
+    private fun signatureOf(item: JSONObject): Pair<String, String> {
+        val extra = item.optJSONObject("extra_content")
+        if (extra != null) {
+            val google = extra.optJSONObject("google") ?: extra
+            val sig = strOf(google, "thought_signature")
+                .ifBlank { strOf(google, "thoughtSignature") }
+            if (sig.isNotBlank()) return sig to "extra_content"
+        }
+        val native = strOf(item, "thoughtSignature")
+        if (native.isNotBlank()) return native to "thoughtSignature"
+        val snake = strOf(item, "thought_signature")
+        if (snake.isNotBlank()) return snake to "thought_signature"
+        return "" to ""
     }
 
     /**
@@ -534,6 +571,9 @@ object ChatApi {
         if (text.isNotEmpty()) full.append(text)
         val calls = delta.optJSONArray("tool_calls")
         if (calls != null) {
+            // A assinatura pode vir no próprio item ou, em alguns
+            // provedores, solta no delta quando há uma única chamada.
+            val deltaSig = signatureOf(delta)
             for (i in 0 until calls.length()) {
                 val item = calls.optJSONObject(i) ?: continue
                 val index = if (item.has("index")) item.optInt("index", i) else i
@@ -545,6 +585,19 @@ object ChatApi {
                 if (name.isNotBlank() && acc.name.isBlank()) acc.name = name
                 val argsPart = strOf(fn, "arguments")
                 if (argsPart.isNotEmpty()) acc.args.append(argsPart)
+                if (acc.thoughtSignature.isBlank()) {
+                    var (sig, field) = signatureOf(item)
+                    if (sig.isBlank() && calls.length() == 1 &&
+                        deltaSig.first.isNotBlank()
+                    ) {
+                        sig = deltaSig.first
+                        field = deltaSig.second
+                    }
+                    if (sig.isNotBlank()) {
+                        acc.thoughtSignature = sig
+                        acc.signatureField = field
+                    }
+                }
             }
         }
         return text
@@ -555,6 +608,12 @@ object ChatApi {
      * generateContent + tools:[{googleSearch:{}}]. Devolve o texto e se
      * houve grounding (groundingChunks), SEM anexar lista de fontes no fim
      * (pedido do usuário: só se ele pedir). Sem streaming.
+     *
+     * v3.23.35: aqui só vai a busca do Google (googleSearch), sem
+     * functionDeclarations e sem histórico de chamada de ferramenta; é
+     * uma chamada única, então o Gemini não pede thought_signature. A
+     * assinatura só é exigida quando há functionCall no histórico, que
+     * é o caminho do streamChat (tools + wireTail), já tratado lá.
      */
     private fun geminiSearchChat(
         apiKey: String,

@@ -302,6 +302,21 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Aviso de versão nova por notificação (v3.23.41)",
+        "Agora o Chat avisa sozinho quando sai uma " +
+            "versão nova: ao abrir o aplicativo, ele " +
+            "verifica no GitHub (no máximo uma vez a " +
+            "cada 12 horas) e, se houver atualização, " +
+            "mostra uma notificação \"Nova versão do " +
+            "Chat disponível\". Toque nela para abrir " +
+            "o aplicativo e instalar em Configurações " +
+            "> Atualização. Cada versão avisa uma vez " +
+            "só. Sem permissão de notificação no " +
+            "Android, nada é mostrado e a verificação " +
+            "manual continua igual. Versão 3.23.41, " +
+            "versionCode 93."
+    )
+    Aviso(
         "A IA executa a tarefa até o fim (v3.23.40)",
         "Corrigido o caso de pedir para criar ou " +
             "editar algo e a IA só responder com texto, " +

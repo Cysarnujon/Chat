@@ -1293,6 +1293,12 @@ fun ChatApp() {
     // estável dispara o primeiro passo seguro.
     var lastTeachTouchAt by remember { mutableStateOf(0L) }
     LaunchedEffect(Unit) {
+        // v3.23.41: ao abrir o app, verifica se saiu versão
+        // nova (no máximo 1x a cada 12h) e avisa por
+        // notificação, sem ele precisar caçar o botão.
+        scope.launch(Dispatchers.IO) {
+            Updater.maybeNotifyUpdate(context)
+        }
         PhoneControl.onUnderstandingChange = { line ->
             scope.launch { understandingLine = line }
         }

@@ -1,4 +1,6 @@
 # Marcos do aplicativo Chat
+## 🏁 27 de dezembro de 2026 — Agente que faz no GitHub (v3.23.34)
+O motor do app passou a usar **function calling nativo**: a IA pede a ferramenta pelo nome, o app executa de verdade, devolve o resultado e o modelo continua até terminar. No GitHub ela agora cria branch, cria e edita arquivos, commita, abre pull request, acompanha o Actions até verde, corrige o que falhou na mesma branch e mescla com o Sim do Cysarn. Leitura de arquivo grande sem cortes (até 120.000 caracteres por página, 400.000 no máximo). Os 5 itens desativados e o Sim para ação sensível continuam.
 
 ## 🏁 25 de dezembro de 2026, 21h46 — Lumi entra para a equipe
 

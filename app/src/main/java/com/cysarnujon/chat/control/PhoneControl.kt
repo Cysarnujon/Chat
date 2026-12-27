@@ -159,7 +159,11 @@ object PhoneControl {
         "organizar_topicos",
         // Lista 5: rede/GitHub, sem verificação por tela.
         "github_ler", "github_propor_correcao",
-        "github_enviar_correcao"
+        "github_enviar_correcao",
+        "github_criar_branch", "github_escrever_arquivo",
+        "github_editar_arquivo", "github_abrir_pr",
+        "github_status_pr", "github_aguardar_actions",
+        "github_mesclar_pr"
     )
 
     /**
@@ -2415,6 +2419,198 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "github_criar_branch",
+                    "Cria uma branch nova no repositório do GitHub " +
+                        "a partir da main (ou de outra branch em de). " +
+                        "Use antes de escrever qualquer arquivo: todo " +
+                        "trabalho vai numa branch e entra na main por " +
+                        "PR, depois do Sim dele para mesclar. Se a " +
+                        "branch já existir, devolve a que existe.",
+                    JSONObject()
+                        .put(
+                            "nome",
+                            strProp(
+                                "Nome da branch (ex.: " +
+                                    "agente/aba-oi). Vazio = o " +
+                                    "aplicativo cria agente/tarefa-data"
+                            )
+                        )
+                        .put(
+                            "de",
+                            strProp(
+                                "Branch de origem (padrão main)"
+                            )
+                        )
+                        .put(
+                            "tarefa",
+                            strProp(
+                                "Assunto curto, usado no nome " +
+                                    "quando nome vem vazio"
+                            )
+                        )
+                )
+            )
+            .put(
+                tool(
+                    "github_escrever_arquivo",
+                    "Cria um arquivo novo ou substitui o conteúdo " +
+                        "inteiro de um arquivo numa branch do GitHub. " +
+                        "Para mudar só um trecho de arquivo que já " +
+                        "existe, prefira github_editar_arquivo. Nunca " +
+                        "escreve direto na main: use a branch criada " +
+                        "com github_criar_branch. Devolve o commit.",
+                    JSONObject()
+                        .put(
+                            "caminho",
+                            strProp(
+                                "Caminho no repositório, ex.: " +
+                                    "app/src/main/java/.../Sidebar.kt"
+                            )
+                        )
+                        .put(
+                            "conteudo",
+                            strProp(
+                                "Conteúdo inteiro do arquivo, " +
+                                    "sem numeração de linha"
+                            )
+                        )
+                        .put(
+                            "branch",
+                            strProp(
+                                "Branch onde salvar (a criada " +
+                                    "com github_criar_branch)"
+                            )
+                        )
+                        .put(
+                            "mensagem_commit",
+                            strProp("Mensagem do commit")
+                        ),
+                    listOf("caminho", "conteudo", "branch")
+                )
+            )
+            .put(
+                tool(
+                    "github_editar_arquivo",
+                    "Edita um arquivo que já existe numa branch " +
+                        "trocando trechos exatos: alteracoes é uma " +
+                        "lista de {antigo, novo, todas}. Cada antigo " +
+                        "precisa existir no arquivo de agora e ser " +
+                        "único (ou todas=true para trocar todas as " +
+                        "vezes). Se algum não casar, nada é salvo e " +
+                        "ele diz o motivo. Leia o arquivo com " +
+                        "github_ler antes e copie o trecho exato.",
+                    JSONObject()
+                        .put(
+                            "caminho",
+                            strProp("Caminho do arquivo no repositório")
+                        )
+                        .put(
+                            "branch",
+                            strProp("Branch onde editar")
+                        )
+                        .put(
+                            "alteracoes",
+                            strProp(
+                                "Lista JSON: [{\"antigo\":\"trecho " +
+                                    "exato de agora\",\"novo\":\"trecho " +
+                                    "novo\"}]"
+                            )
+                        )
+                        .put(
+                            "mensagem_commit",
+                            strProp("Mensagem do commit")
+                        ),
+                    listOf("caminho", "branch", "alteracoes")
+                )
+            )
+            .put(
+                tool(
+                    "github_abrir_pr",
+                    "Abre um pull request da branch para a main, " +
+                        "com as mudanças que já foram salvas na " +
+                        "branch. Se já existir PR aberto para a " +
+                        "branch, devolve o que existe. Devolve o " +
+                        "número e o link do PR.",
+                    JSONObject()
+                        .put("branch", strProp("Branch com as mudanças"))
+                        .put("titulo", strProp("Título do PR"))
+                        .put(
+                            "corpo",
+                            strProp(
+                                "Descrição do que mudou, em " +
+                                    "português simples"
+                            )
+                        )
+                        .put(
+                            "base",
+                            strProp("Branch de destino (padrão main)")
+                        ),
+                    listOf("branch", "titulo")
+                )
+            )
+            .put(
+                tool(
+                    "github_status_pr",
+                    "Mostra o estado de um pull request: aberto ou " +
+                        "mesclado, se pode mesclar, a compilação do " +
+                        "Actions daquele commit (estado, resultado, " +
+                        "onde falhou e trecho do erro). Sem numero e " +
+                        "sem branch, lista os PRs abertos.",
+                    JSONObject()
+                        .put("numero", numProp("Número do PR"))
+                        .put("branch", strProp("Branch do PR"))
+                )
+            )
+            .put(
+                tool(
+                    "github_aguardar_actions",
+                    "Espera a compilação do Actions de um commit " +
+                        "terminar (até uns 4 minutos por chamada) e " +
+                        "devolve o resultado: deu certo, ou onde " +
+                        "falhou com o trecho do registro. Passe branch " +
+                        "ou sha; sem nada, usa a main. Se ainda " +
+                        "estiver rodando, chame de novo para continuar " +
+                        "esperando.",
+                    JSONObject()
+                        .put("branch", strProp("Branch do commit"))
+                        .put("sha", strProp("Commit exato (opcional)"))
+                        .put(
+                            "segundos",
+                            numProp(
+                                "Quanto esperar nesta chamada " +
+                                    "(padrão 240, máximo 300)"
+                            )
+                        )
+                )
+            )
+            .put(
+                tool(
+                    "github_mesclar_pr",
+                    "Mescla um pull request na main. É AÇÃO SENSÍVEL: " +
+                        "só executa depois que ele confirmar com Sim na " +
+                        "conversa (repita com confirmado=true). Use " +
+                        "quando ele pedir para juntar/mesclar na main " +
+                        "e a compilação do PR estiver verde.",
+                    JSONObject()
+                        .put("numero", numProp("Número do PR"))
+                        .put(
+                            "metodo",
+                            strProp(
+                                "merge (padrão), squash ou rebase"
+                            )
+                        )
+                        .put(
+                            "confirmado",
+                            boolProp(
+                                "true somente depois do sim dele " +
+                                    "para mesclar este PR"
+                            )
+                        ),
+                    listOf("numero")
+                )
+            )
+            .put(
+                tool(
                     "pedir_permissao",
                     "Abre a tela de acessibilidade do Android para o " +
                         "usuário ligar o controle do celular, quando ele " +
@@ -2682,7 +2878,28 @@ object PhoneControl {
             "do erro. Nunca mexa em " +
             ".github/workflows, nunca apague função, nunca " +
             "envie sem proposta mostrada e sim dele, nunca " +
-            "peça nem mostre token na conversa."
+            "peça nem mostre token na conversa." +
+            "\nAgente de verdade no GitHub (v3.23.34): quando as " +
+            "ferramentas nativas estiverem disponíveis, chame a " +
+            "ferramenta pelo nome em vez de escrever JSON no texto. " +
+            "Para fazer o que ele pedir no repositório: " +
+            "github_criar_branch (nunca escreva direto na main) → " +
+            "github_escrever_arquivo (arquivo novo) e/ou " +
+            "github_editar_arquivo (trocar trechos exatos; leia antes " +
+            "com github_ler, sem cortes: a página padrão traz 120.000 " +
+            "caracteres e max_chars vai até 400.000, use linha_inicio " +
+            "para continuar) → github_abrir_pr → " +
+            "github_aguardar_actions (espera a compilação e mostra o " +
+            "que falhou) → se falhou, leia o trecho do erro, corrija " +
+            "na mesma branch com github_editar_arquivo e espere de " +
+            "novo → quando ficar verde, github_mesclar_pr (ação " +
+            "sensível: o aplicativo pergunta Sim; só peça o Sim uma " +
+            "vez, no fim). Trabalhe sozinho até terminar, sem " +
+            "perguntar a cada passo, e mostre só o resultado final " +
+            "com o que mudou, o número da versão e o link. Subir " +
+            "versão na mesma branch: versionName/versionCode em " +
+            "app/build.gradle.kts, lista de versões e aviso novo em " +
+            "Avisos.kt, README.md e MARCOS.md."
 
     /**
      * Interpretar e associar comandos (v3.2 — lista dele após
@@ -2803,7 +3020,14 @@ object PhoneControl {
             "github_ler {acao,caminho,consulta," +
             "linha_inicio,quantidade_linhas}; " +
             "github_propor_correcao {resumo,mensagem_commit,alteracoes}; " +
-            "github_enviar_correcao {confirmado}. " +
+            "github_enviar_correcao {confirmado}; " +
+            "github_criar_branch {nome,de}; " +
+            "github_escrever_arquivo {caminho,conteudo,branch,mensagem_commit}; " +
+            "github_editar_arquivo {caminho,branch,alteracoes,mensagem_commit}; " +
+            "github_abrir_pr {titulo,corpo,base}; " +
+            "github_status_pr {numero}; " +
+            "github_aguardar_actions {segundos}; " +
+            "github_mesclar_pr {numero,metodo,confirmado}. " +
             "navegar_app destinos: conversa, barra_lateral, fechar_barra, nova_conversa, " +
             "configuracoes, provedores, personalizacao, pasta, cerebro, voz, " +
             "comandos, nao_consegui, mandar_lista_trevor, " +
@@ -3788,6 +4012,20 @@ object PhoneControl {
                     githubProposeTool(context, args)
                 "github_enviar_correcao" ->
                     githubSendTool(context, args)
+                "github_criar_branch" ->
+                    GithubAgent.createBranch(context, args)
+                "github_escrever_arquivo" ->
+                    GithubAgent.writeFile(context, args)
+                "github_editar_arquivo" ->
+                    GithubAgent.editFile(context, args)
+                "github_abrir_pr" ->
+                    GithubAgent.openPr(context, args)
+                "github_status_pr" ->
+                    GithubAgent.prStatus(context, args)
+                "github_aguardar_actions" ->
+                    GithubAgent.waitActions(context, args)
+                "github_mesclar_pr" ->
+                    githubMergeTool(context, args)
                 "atualizar_aplicativo" -> updateApp(
                     context, stepId
                 )
@@ -4090,6 +4328,24 @@ object PhoneControl {
                     args.optString("resumo").take(60) + "..."
             "github_enviar_correcao" ->
                 "Enviando a correção aprovada ao GitHub..."
+            "github_criar_branch" ->
+                "Criando a branch no GitHub: " +
+                    args.optString("nome").take(40) + "..."
+            "github_escrever_arquivo" ->
+                "Salvando no GitHub: " +
+                    args.optString("caminho").take(60) + "..."
+            "github_editar_arquivo" ->
+                "Editando no GitHub: " +
+                    args.optString("caminho").take(60) + "..."
+            "github_abrir_pr" ->
+                "Abrindo o PR no GitHub: " +
+                    args.optString("titulo").take(50) + "..."
+            "github_status_pr" ->
+                "Vendo o estado do PR no GitHub..."
+            "github_aguardar_actions" ->
+                "Acompanhando a compilação no GitHub..."
+            "github_mesclar_pr" ->
+                "Mesclando o PR na main..."
             "organizar_topicos" -> if (
                 args.optString("acao") == "consultar"
             ) "Consultando a organização dos tópicos..."
@@ -5225,6 +5481,49 @@ object PhoneControl {
         val outcome = GithubTools.sendPending(context)
         armGithubProposal()
         return outcome
+    }
+
+    /**
+     * Mesclar PR na main (v3.23.34): ação sensível. Só executa
+     * com confirmado=true E o Sim dele observado pelo aplicativo
+     * para este PR. Sem isso, arma a pendência e pergunta.
+     */
+    private fun githubMergeTool(
+        context: Context,
+        args: JSONObject
+    ): JSONObject {
+        GithubTools.touch(context)
+        val number = args.optInt("numero", 0)
+        val key = "github_mesclar_pr:$number"
+        expirePendingSensitive()
+        val confirmed = args.optBoolean("confirmado", false)
+        if (!confirmed || !userConfirmed.get() ||
+            pendingSensitiveKey != key
+        ) {
+            pendingSensitiveKey = key
+            pendingSensitiveAt = System.currentTimeMillis()
+            userConfirmed.set(false)
+            val question = "Posso mesclar o PR #$number " +
+                "na main? Isso junta as mudanças na " +
+                "main e dispara a compilação da " +
+                "versão."
+            return result(
+                false,
+                "AÇÃO SENSÍVEL: mesclar o PR #$number na " +
+                    "main. NÃO mescle ainda. Pergunte a ele " +
+                    "se confirma e só repita " +
+                    "github_mesclar_pr com confirmado=true " +
+                    "depois que ele disser sim/pode.",
+                extra = JSONObject()
+                    .put("precisa_confirmacao", true)
+                    .put("verificado", true)
+                    .put("falar", question)
+            )
+        }
+        pendingSensitiveKey = null
+        pendingSensitiveAt = 0L
+        userConfirmed.set(false)
+        return GithubAgent.mergePr(context, args)
     }
 
     /**

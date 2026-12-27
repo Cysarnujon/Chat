@@ -24,7 +24,17 @@ sealed class StreamEvent {
     data class Delta(val text: String) : StreamEvent()
     data class Done(val fullText: String) : StreamEvent()
     data class Error(val messagePt: String, val code: Int = 0) : StreamEvent()
+    /** Chamadas de ferramenta nativas (function calling) devolvidas pelo modelo. */
+    data class ToolCalls(val calls: List<ToolCall>) : StreamEvent()
 }
+
+/** Uma ferramenta que o modelo pediu para executar (function calling). */
+data class ToolCall(
+    val id: String,
+    val name: String,
+    /** Argumentos em JSON, como o modelo mandou (texto). */
+    val arguments: String
+)
 
 object ChatApi {
     private val client = OkHttpClient.Builder()
@@ -111,7 +121,8 @@ object ChatApi {
         folderContext: String = "",
         webContext: String = "",
         memoryText: String = "",
-        brainText: String = ""
+        brainText: String = "",
+        wireTail: List<JSONObject> = emptyList()
     ): JSONArray {
         val messages = JSONArray()
         messages.put(
@@ -160,7 +171,67 @@ object ChatApi {
                 )
             }
         }
+        // Mensagens já no formato do provedor (function calling):
+        // chamadas de ferramenta do modelo e os resultados reais.
+        for (extra in wireTail) messages.put(extra)
         return messages
+    }
+
+    /**
+     * Converte as declarações de ferramentas do aplicativo (formato
+     * do Gemini Live, tipos em MAIÚSCULA) para o formato de
+     * function calling compatível com OpenAI (tools:[{type:"function"...}]),
+     * que todos os provedores do app aceitam no /chat/completions.
+     */
+    fun openAiTools(declarations: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until declarations.length()) {
+            val decl = declarations.optJSONObject(i) ?: continue
+            val name = strOf(decl, "name")
+            if (name.isBlank()) continue
+            val params = lowerSchema(
+                decl.optJSONObject("parameters") ?: JSONObject()
+            )
+            if (!params.has("type")) params.put("type", "object")
+            if (!params.has("properties")) params.put("properties", JSONObject())
+            val fn = JSONObject()
+                .put("name", name)
+                .put("description", strOf(decl, "description"))
+                .put("parameters", params)
+            out.put(JSONObject().put("type", "function").put("function", fn))
+        }
+        return out
+    }
+
+    /** Tipos em minúscula e só os campos de esquema que os provedores aceitam. */
+    private fun lowerSchema(schema: JSONObject): JSONObject {
+        val out = JSONObject()
+        val type = strOf(schema, "type")
+        if (type.isNotBlank()) out.put("type", type.lowercase())
+        val desc = strOf(schema, "description")
+        if (desc.isNotBlank()) out.put("description", desc)
+        schema.optJSONObject("properties")?.let { props ->
+            val copy = JSONObject()
+            val keys = props.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = props.optJSONObject(k)
+                if (v != null) copy.put(k, lowerSchema(v))
+            }
+            out.put("properties", copy)
+        }
+        schema.optJSONArray("required")?.let { out.put("required", it) }
+        schema.optJSONArray("enum")?.let { out.put("enum", it) }
+        schema.optJSONObject("items")?.let {
+            out.put("items", lowerSchema(it))
+        }
+        return out
+    }
+
+    /** Texto de um campo JSON sem confundir null com a palavra "null". */
+    private fun strOf(obj: JSONObject?, key: String): String {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return ""
+        return obj.optString(key)
     }
 
 
@@ -182,7 +253,11 @@ object ChatApi {
         memoryText: String = "",
         brainText: String = "",
         /** Contexto de pesquisa já feito pelo app (links da chamada, v2.3). */
-        extraWebContext: String = ""
+        extraWebContext: String = "",
+        /** Ferramentas nativas (function calling), já no formato OpenAI. */
+        tools: JSONArray? = null,
+        /** Mensagens extras no formato do provedor (chamadas e resultados de ferramenta). */
+        wireTail: List<JSONObject> = emptyList()
     ): Flow<StreamEvent> = callbackFlow {
         // Busca na internet vale para TODOS os provedores/modelos.
         // Gemini: primeiro tenta o grounding nativo (googleSearch); se ele
@@ -236,9 +311,15 @@ object ChatApi {
         }
         val body = JSONObject()
             .put("model", model)
-            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext, memoryText, brainText))
+            .put("messages", buildMessagesJson(provider, model, agent, history, folderContext, webContext, memoryText, brainText, wireTail))
             .put("temperature", temperature.toDouble().coerceIn(0.0, 2.0))
             .put("stream", true)
+            .apply {
+                if (tools != null && tools.length() > 0) {
+                    put("tools", tools)
+                    put("tool_choice", "auto")
+                }
+            }
             .toString()
 
         val request = Request.Builder()
@@ -281,20 +362,47 @@ object ChatApi {
                         close()
                         return
                     }
+                    // Acumulador das chamadas de ferramenta que chegam
+                    // em pedaços (índice -> id/nome/argumentos).
+                    val toolAcc = sortedMapOf<Int, ToolAcc>()
                     try {
-                        while (!source.exhausted()) {
-                            val line = source.readUtf8Line() ?: break
-                            val trimmed = line.trim()
-                            if (!trimmed.startsWith("data:")) continue
-                            val data = trimmed.removePrefix("data:").trim()
-                            if (data == "[DONE]") break
-                            val delta = parseDelta(data)
-                            if (delta.isNotEmpty()) {
-                                full.append(delta)
-                                trySend(StreamEvent.Delta(delta))
+                        val contentType = resp.header("Content-Type").orEmpty()
+                        if (!contentType.contains("event-stream")) {
+                            // Alguns provedores ignoram stream=true e devolvem
+                            // um JSON único: trata igual (texto e ferramentas).
+                            val raw = try { source.readUtf8().orEmpty() } catch (_: Exception) { "" }
+                            if (raw.isNotBlank()) {
+                                val text = absorbChunk(raw, full, toolAcc)
+                                if (text.isNotEmpty()) trySend(StreamEvent.Delta(text))
+                            }
+                        } else {
+                            while (!source.exhausted()) {
+                                val line = source.readUtf8Line() ?: break
+                                val trimmed = line.trim()
+                                if (!trimmed.startsWith("data:")) continue
+                                val data = trimmed.removePrefix("data:").trim()
+                                if (data == "[DONE]") break
+                                val text = absorbChunk(data, full, toolAcc)
+                                if (text.isNotEmpty()) {
+                                    trySend(StreamEvent.Delta(text))
+                                }
                             }
                         }
-                        if (full.isEmpty()) {
+                        val calls = toolAcc.values.map { acc ->
+                            ToolCall(
+                                id = acc.id.ifBlank { "call_${acc.index}" },
+                                name = acc.name,
+                                arguments = acc.args.toString().ifBlank { "{}" }
+                            )
+                        }.filter { it.name.isNotBlank() }
+                        if (calls.isNotEmpty()) {
+                            trySend(StreamEvent.ToolCalls(calls))
+                            if (full.isEmpty()) {
+                                trySend(StreamEvent.Done(""))
+                            } else {
+                                trySend(StreamEvent.Done(full.toString() + sourcesSuffix))
+                            }
+                        } else if (full.isEmpty()) {
                             trySend(
                                 StreamEvent.Error(
                                     "O ${provider.name} não devolveu texto. Confira o modelo escolhido ou tente outro."
@@ -399,21 +507,47 @@ object ChatApi {
         return sb.toString().trim()
     }
 
-    private fun parseDelta(data: String): String {
-        return try {
-            val obj = JSONObject(data)
-            val choices = obj.optJSONArray("choices") ?: return ""
-            if (choices.length() == 0) return ""
-            val first = choices.getJSONObject(0)
-            val delta = first.optJSONObject("delta")
-            val content = delta?.optString("content").orEmpty()
-            if (content.isNotEmpty()) return content
-            // Alguns provedores mandam message em vez de delta.
-            val message = first.optJSONObject("message")
-            message?.optString("content").orEmpty()
-        } catch (_: Exception) {
-            ""
+    private class ToolAcc(val index: Int) {
+        var id: String = ""
+        var name: String = ""
+        val args = StringBuilder()
+    }
+
+    /**
+     * Lê 1 pedaço (SSE "data:" ou JSON inteiro) e acumula texto e
+     * chamadas de ferramenta. Devolve o texto novo deste pedaço.
+     */
+    private fun absorbChunk(
+        data: String,
+        full: StringBuilder,
+        toolAcc: MutableMap<Int, ToolAcc>
+    ): String {
+        val obj = try { JSONObject(data) } catch (_: Exception) { return "" }
+        val choices = obj.optJSONArray("choices") ?: return ""
+        if (choices.length() == 0) return ""
+        val first = choices.optJSONObject(0) ?: return ""
+        // Alguns provedores mandam message em vez de delta.
+        val delta = first.optJSONObject("delta")
+            ?: first.optJSONObject("message")
+            ?: return ""
+        val text = strOf(delta, "content")
+        if (text.isNotEmpty()) full.append(text)
+        val calls = delta.optJSONArray("tool_calls")
+        if (calls != null) {
+            for (i in 0 until calls.length()) {
+                val item = calls.optJSONObject(i) ?: continue
+                val index = if (item.has("index")) item.optInt("index", i) else i
+                val acc = toolAcc.getOrPut(index) { ToolAcc(index) }
+                val id = strOf(item, "id")
+                if (id.isNotBlank() && acc.id.isBlank()) acc.id = id
+                val fn = item.optJSONObject("function")
+                val name = strOf(fn, "name")
+                if (name.isNotBlank() && acc.name.isBlank()) acc.name = name
+                val argsPart = strOf(fn, "arguments")
+                if (argsPart.isNotEmpty()) acc.args.append(argsPart)
+            }
         }
+        return text
     }
 
     /**

@@ -47,13 +47,20 @@ object GithubTools {
 
     const val OWNER = "Cysarnujon"
     const val REPO = "Chat"
-    private const val BRANCH = "main"
+    const val BRANCH = "main"
     private const val API = "https://api.github.com"
 
     val toolNames = setOf(
         "github_ler",
         "github_propor_correcao",
-        "github_enviar_correcao"
+        "github_enviar_correcao",
+        "github_criar_branch",
+        "github_escrever_arquivo",
+        "github_editar_arquivo",
+        "github_abrir_pr",
+        "github_status_pr",
+        "github_aguardar_actions",
+        "github_mesclar_pr"
     )
 
     private val client = OkHttpClient.Builder()
@@ -66,7 +73,7 @@ object GithubTools {
     // Cysarnujon/Chat, campo em Configurações, GitHub.
     @Volatile private var currentOwner: String = OWNER
     @Volatile private var currentRepo: String = REPO
-    private fun repoSlug(): String = "$currentOwner/$currentRepo"
+    fun repoSlug(): String = "$currentOwner/$currentRepo"
 
     private fun resolveRepo(context: Context) {
         val raw = try {
@@ -191,7 +198,7 @@ object GithubTools {
     fun attachmentNames(): List<String> =
         registeredAttachments.map { it.name }
 
-    private fun result(
+    fun result(
         ok: Boolean,
         message: String,
         extra: JSONObject = JSONObject()
@@ -204,7 +211,7 @@ object GithubTools {
             "Veio do GitHub, repositório ${repoSlug()}."
         )
 
-    private fun noToken(): JSONObject = result(
+    fun noToken(): JSONObject = result(
         false,
         "Ainda falta o token do GitHub. Diga curto para ele " +
             "colar o token em Configurações, na seção GitHub, " +
@@ -221,7 +228,7 @@ object GithubTools {
             )
     )
 
-    private fun token(context: Context): String? =
+    fun token(context: Context): String? =
         try {
             Store(context).getKey("github")
                 ?.takeIf { it.isNotBlank() }
@@ -229,12 +236,12 @@ object GithubTools {
             null
         }
 
-    private class HttpResult(
+    class HttpResult(
         val code: Int,
         val body: String
     )
 
-    private fun request(
+    fun request(
         token: String,
         method: String,
         path: String,
@@ -276,7 +283,7 @@ object GithubTools {
         throw lastError ?: IOException("erro de rede")
     }
 
-    private fun httpError(action: String, http: HttpResult): JSONObject {
+    fun httpError(action: String, http: HttpResult): JSONObject {
         val detail = try {
             JSONObject(http.body).optString("message")
         } catch (_: Exception) {
@@ -308,17 +315,21 @@ object GithubTools {
         )
     }
 
-    private fun encodePath(path: String): String =
+    /** Nome de branch codificado para a query (?ref=...). */
+    fun branchQuery(branch: String): String =
+        encodePath(branch.trim().ifBlank { BRANCH })
+
+    fun encodePath(path: String): String =
         path.trim().trim('/').split("/")
             .joinToString("/") {
                 URLEncoder.encode(it, "UTF-8")
                     .replace("+", "%20")
             }
 
-    private fun cleanPath(raw: String): String =
+    fun cleanPath(raw: String): String =
         raw.trim().trim('/').replace("\\", "/")
 
-    private fun pathProblem(
+    fun pathProblem(
         path: String,
         binary: Boolean = false
     ): String? {
@@ -393,7 +404,7 @@ object GithubTools {
         }
     }
 
-    private fun looksSecret(
+    fun looksSecret(
         token: String,
         text: String
     ): Boolean =
@@ -419,6 +430,8 @@ object GithubTools {
                 "buscar" -> searchCode(token, args)
                 "status", "status_actions", "actions" ->
                     actionsStatus(token)
+                "prs", "pulls", "prs_abertos" ->
+                    GithubAgent.listPrs(context, args)
                 "proposta", "proposta_pendente", "fila" ->
                     pendingProposalResult()
                 else -> result(
@@ -509,7 +522,7 @@ object GithubTools {
         )
     }
 
-    private class FileContent(
+    class FileContent(
         val path: String,
         val sha: String,
         val text: String
@@ -572,14 +585,15 @@ object GithubTools {
         }
     }
 
-    private fun fetchFile(
+    fun fetchFile(
         token: String,
-        path: String
+        path: String,
+        ref: String = BRANCH
     ): Pair<FileContent?, JSONObject?> {
         val http = request(
             token, "GET",
             "/repos/${repoSlug()}/contents/" +
-                encodePath(path) + "?ref=$BRANCH"
+                encodePath(path) + "?ref=" + branchQuery(ref)
         )
         if (http.code !in 200..299) {
             return null to httpError("ler $path", http)
@@ -637,16 +651,21 @@ object GithubTools {
                 JSONObject().put("verificado", true)
             )
         }
-        val (file, error) = fetchFile(token, path)
+        val ref = listOf("branch", "ref", "ramo")
+            .firstNotNullOfOrNull { key ->
+                args.optString(key).trim().takeIf { it.isNotBlank() }
+            } ?: BRANCH
+        val (file, error) = fetchFile(token, path, ref)
         if (error != null) return error
         file ?: return result(
             false, "Não consegui ler $path.",
             JSONObject().put("verificado", true)
         )
-        // Leitura por partes (v3.23.27): arquivo grande não
-        // é parede. linha_inicio/quantidade_linhas pedem o
-        // pedaço certo; sem isso, os primeiros 30.000
-        // caracteres, avisando o total e como continuar.
+        // Leitura sem corte escondido (v3.23.34): arquivo que
+        // cabe volta inteiro; arquivo grande volta em páginas
+        // generosas (padrão 120.000 caracteres por leitura,
+        // ajustável até 400.000), com a linha exata para
+        // continuar de onde parou.
         val allLines = file.text.split("\n")
         val totalLines = allLines.size
         val startLine = listOf(
@@ -655,75 +674,73 @@ object GithubTools {
         ).firstNotNullOfOrNull { key ->
             args.optInt(key, 0).takeIf { it > 0 }
         }
-        val lineCount = listOf(
+        val maxChars = listOf(
+            "max_chars", "limite_caracteres", "caracteres"
+        ).firstNotNullOfOrNull { key ->
+            args.optInt(key, 0).takeIf { it > 0 }
+        }?.coerceIn(2_000, 400_000) ?: 120_000
+        val wantedLines = listOf(
             "quantidade_linhas", "linhas", "quantidade"
         ).firstNotNullOfOrNull { key ->
             args.optInt(key, 0).takeIf { it > 0 }
-        } ?: 200
-        val maxChars = 30_000
-        if (startLine != null) {
-            val from = (startLine - 1).coerceIn(0, totalLines)
-            val to = (from + lineCount).coerceAtMost(totalLines)
-            var shown = allLines.subList(from, to)
-                .mapIndexed { i, line ->
-                    "${from + i + 1}: $line"
-                }.joinToString("\n")
-            var shownTo = to
-            if (shown.length > maxChars) {
-                shown = shown.take(maxChars)
-                shownTo = from + shown.count { it == '\n' } + 1
-            }
-            val rest = if (shownTo < totalLines) {
-                "\n[continua: peça acao=ler caminho=" +
-                    "$path linha_inicio=${shownTo + 1} " +
-                    "quantidade_linhas=$lineCount]"
+        } ?: Int.MAX_VALUE
+        val from = ((startLine ?: 1) - 1)
+            .coerceIn(0, maxOf(0, totalLines - 1))
+        val numbered = startLine != null
+        val sb = StringBuilder()
+        var i = from
+        var shownTo = from
+        while (i < totalLines && (i - from) < wantedLines) {
+            val line = if (numbered) {
+                "${i + 1}: ${allLines[i]}"
             } else {
-                "\n[fim do arquivo]"
+                allLines[i]
             }
-            return result(
-                true,
-                "Arquivo ${file.path} (linhas " +
-                    "${from + 1} a $shownTo de " +
-                    "$totalLines linhas, " +
-                    "${file.text.length} caracteres):\n" +
-                    shown + rest,
-                JSONObject()
-                    .put("detalhe", shown)
-                    .put("caminho", file.path)
-                    .put("total_linhas", totalLines)
-            )
+            val extra = if (sb.isEmpty()) line.length
+            else line.length + 1
+            if (sb.isNotEmpty() && sb.length + extra > maxChars) break
+            if (sb.isNotEmpty()) sb.append('\n')
+            sb.append(line)
+            i++
+            shownTo = i
         }
-        val shown = file.text.take(maxChars)
-        val truncated = file.text.length > maxChars
-        val shownLines = shown.count { it == '\n' } + 1
+        if (shownTo <= from && totalLines > 0) {
+            // Uma linha só maior que a página: mostra o pedaço que cabe.
+            val line = if (numbered) {
+                "${from + 1}: ${allLines[from]}"
+            } else {
+                allLines[from]
+            }
+            sb.append(line.take(maxChars))
+            shownTo = from + 1
+        }
+        val truncated = shownTo < totalLines
+        val rest = if (truncated) {
+            "\n[continua: peça acao=ler caminho=$path" +
+                (if (ref != BRANCH) " branch=$ref" else "") +
+                " linha_inicio=${shownTo + 1} " +
+                "max_chars=$maxChars; " +
+                "o arquivo tem $totalLines linhas]"
+        } else {
+            ""
+        }
+        val header = "Arquivo ${file.path}" +
+            (if (ref != BRANCH) " (branch $ref)" else "") +
+            " (${file.text.length} caracteres, " +
+            "$totalLines linhas, mostrando " +
+            "${from + 1} a $shownTo):\n"
+        val body = sb.toString()
         return result(
             true,
-            "Arquivo ${file.path} " +
-                "(${file.text.length} caracteres, " +
-                "$totalLines linhas" +
-                (if (truncated) {
-                    ", mostrando o começo até a " +
-                        "linha $shownLines"
-                } else {
-                    ""
-                }) + "):\n$shown" +
-                if (truncated) {
-                    "\n[arquivo cortado nesta leitura: " +
-                        "ele tem $totalLines linhas. " +
-                        "Para ver o resto, peça acao=ler " +
-                        "caminho=$path " +
-                        "linha_inicio=${shownLines + 1} " +
-                        "quantidade_linhas=200, ou " +
-                        "acao=buscar com o nome/trecho " +
-                        "para achar a linha certa. " +
-                        "Não invente trecho que não viu.]"
-                } else {
-                    ""
-                },
+            header + body + rest,
             JSONObject()
-                .put("detalhe", shown)
+                .put("detalhe", body)
                 .put("caminho", file.path)
+                .put("sha", file.sha)
                 .put("total_linhas", totalLines)
+                .put("mostrando_de", from + 1)
+                .put("mostrando_ate", shownTo)
+                .put("cortado", truncated)
         )
     }
 
@@ -896,7 +913,7 @@ object GithubTools {
     }
 
     /** Trecho do registro onde a compilação falhou. */
-    private fun failureLogExcerpt(
+    fun failureLogExcerpt(
         token: String,
         runId: Long
     ): String {
@@ -1166,7 +1183,7 @@ object GithubTools {
         )
     }
 
-    private fun latestRelease(token: String): String {
+    fun latestRelease(token: String): String {
         return try {
             val http = request(
                 token, "GET",
@@ -1179,7 +1196,7 @@ object GithubTools {
         }
     }
 
-    private fun failedSteps(token: String, runId: Long): String {
+    fun failedSteps(token: String, runId: Long): String {
         if (runId <= 0) return ""
         return try {
             val http = request(
@@ -1943,7 +1960,7 @@ object GithubTools {
         return edits
     }
 
-    private fun secretRefusal(): JSONObject = result(
+    fun secretRefusal(): JSONObject = result(
         false,
         "Não montei a proposta: o texto parece conter " +
             "senha, código, PIN ou chave. Nunca coloque " +

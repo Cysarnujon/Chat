@@ -1,0 +1,928 @@
+package com.cysarnujon.chat.control
+
+import android.content.Context
+import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Agente no GitHub (v3.23.34): escrita de verdade, como pediu.
+ *
+ * O agente lê o código (github_ler), cria uma branch, escreve ou
+ * edita arquivos de verdade na branch, abre o PR, acompanha o
+ * Actions até terminar e só mescla na main depois do Sim dele.
+ * Sem pedir autorização a cada passo: só mesclar na main é
+ * sensível e passa pelo Sim.
+ *
+ * Regras impostas aqui, não só na instrução:
+ * - nunca escreve direto na main/master (só por PR + merge com Sim);
+ * - caminho em .github/workflows é recusado sempre;
+ * - texto com cara de segredo (token/chave) é recusado;
+ * - nada é dito como feito sem a resposta do GitHub.
+ */
+object GithubAgent {
+
+    private fun jsonOf(http: GithubTools.HttpResult): JSONObject? =
+        try {
+            JSONObject(http.body)
+        } catch (_: Exception) {
+            null
+        }
+
+    private fun detailOf(http: GithubTools.HttpResult): String =
+        jsonOf(http)?.optString("message").orEmpty()
+
+    private fun owner(): String = GithubTools.repoSlug().substringBefore("/")
+
+    private fun cleanBranch(raw: String): String =
+        raw.trim().removePrefix("refs/heads/").trim('/')
+
+    private fun isMain(branch: String): Boolean =
+        branch == "main" || branch == "master" || branch.isBlank()
+
+    private fun branchProblem(name: String): String? {
+        if (name.isBlank()) return "Faltou o nome da branch."
+        if (!Regex("[A-Za-z0-9._/-]{1,90}").matches(name) ||
+            name.contains("..") || name.contains("//") ||
+            name.startsWith("/") || name.endsWith("/") ||
+            name.endsWith(".lock")
+        ) {
+            return "Nome de branch inválido: $name. Use letras, " +
+                "números, hífen e barra (ex.: agente/aba-oi)."
+        }
+        return null
+    }
+
+    private fun slug(raw: String): String = raw.lowercase()
+        .replace(Regex("[^a-z0-9]+"), "-")
+        .trim('-').take(28).ifBlank { "tarefa" }
+
+    private fun fail(message: String, extra: JSONObject = JSONObject()): JSONObject =
+        GithubTools.result(false, message, extra.put("verificado", true))
+
+    /** Cabeça (último commit) de uma branch. */
+    private fun headSha(
+        token: String,
+        branch: String
+    ): Pair<String?, JSONObject?> {
+        val http = GithubTools.request(
+            token, "GET",
+            "/repos/${GithubTools.repoSlug()}/git/ref/heads/" +
+                GithubTools.encodePath(branch)
+        )
+        if (http.code == 404) {
+            return null to fail(
+                "Não achei a branch $branch no repositório " +
+                    "${GithubTools.repoSlug()}."
+            )
+        }
+        if (http.code !in 200..299) {
+            return null to GithubTools.httpError(
+                "ver a branch $branch", http
+            )
+        }
+        val sha = jsonOf(http)?.optJSONObject("object")
+            ?.optString("sha").orEmpty()
+        if (sha.isBlank()) {
+            return null to fail(
+                "O GitHub não devolveu o commit da branch $branch."
+            )
+        }
+        return sha to null
+    }
+
+    private class RemoteFile(val sha: String, val text: String)
+
+    /** Arquivo numa branch: null/null = não existe. */
+    private fun fileAt(
+        token: String,
+        path: String,
+        branch: String
+    ): Pair<RemoteFile?, JSONObject?> {
+        val http = GithubTools.request(
+            token, "GET",
+            "/repos/${GithubTools.repoSlug()}/contents/" +
+                GithubTools.encodePath(path) + "?ref=" +
+                GithubTools.branchQuery(branch)
+        )
+        if (http.code == 404) return null to null
+        if (http.code !in 200..299) {
+            return null to GithubTools.httpError(
+                "ler $path na branch $branch", http
+            )
+        }
+        val obj = jsonOf(http) ?: return null to fail(
+            "Resposta inesperada do GitHub ao ler $path."
+        )
+        if (obj.optString("type") != "file") {
+            return null to fail(
+                "$path não é arquivo; é pasta. Use github_ler " +
+                    "acao=listar nela."
+            )
+        }
+        var encoded = obj.optString("content").replace("\n", "")
+        if (encoded.isBlank()) {
+            val blob = GithubTools.request(
+                token, "GET",
+                "/repos/${GithubTools.repoSlug()}/git/blobs/" +
+                    obj.optString("sha")
+            )
+            if (blob.code in 200..299) {
+                encoded = jsonOf(blob)?.optString("content")
+                    .orEmpty().replace("\n", "")
+            }
+        }
+        val text = if (encoded.isBlank()) "" else String(
+            Base64.decode(encoded, Base64.DEFAULT),
+            Charsets.UTF_8
+        )
+        return RemoteFile(obj.optString("sha"), text) to null
+    }
+
+    private fun putFile(
+        token: String,
+        path: String,
+        branch: String,
+        text: String,
+        sha: String?,
+        message: String
+    ): JSONObject {
+        val body = JSONObject()
+            .put("message", message.ifBlank {
+                (if (sha == null) "Criar " else "Atualizar ") + path
+            })
+            .put(
+                "content",
+                Base64.encodeToString(
+                    text.toByteArray(Charsets.UTF_8),
+                    Base64.NO_WRAP
+                )
+            )
+            .put("branch", branch)
+        if (sha != null) body.put("sha", sha)
+        val put = GithubTools.request(
+            token, "PUT",
+            "/repos/${GithubTools.repoSlug()}/contents/" +
+                GithubTools.encodePath(path),
+            body
+        )
+        if (put.code !in 200..299) {
+            return fail(
+                "Não consegui salvar $path na branch $branch " +
+                    "(erro ${put.code}" +
+                    (detailOf(put).takeIf { it.isNotBlank() }
+                        ?.let { ": $it" }.orEmpty()) +
+                    "). " + when (put.code) {
+                        409 -> "O arquivo mudou no GitHub no meio " +
+                            "do caminho: leia de novo e repita."
+                        413 -> "O arquivo é grande demais para " +
+                            "esta via (limite de 1 MB)."
+                        else -> "Nada foi salvo."
+                    }
+            )
+        }
+        val commit = jsonOf(put)?.optJSONObject("commit")
+            ?.optString("sha").orEmpty()
+        return GithubTools.result(
+            true,
+            "Salvei $path na branch $branch (" +
+                (if (sha == null) "arquivo novo" else "atualizado") +
+                ", ${text.length} caracteres). Commit " +
+                commit.take(12) + ".",
+            JSONObject()
+                .put("caminho", path)
+                .put("branch", branch)
+                .put("commit", commit)
+                .put("detalhe", "$path · commit ${commit.take(12)}")
+        )
+    }
+
+    // ---- Ferramentas ----
+
+    /** Cria uma branch nova a partir de outra (padrão main). */
+    fun createBranch(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        val raw = listOf("nome", "branch", "nome_branch")
+            .firstNotNullOfOrNull { key ->
+                args.optString(key).trim().takeIf { it.isNotBlank() }
+            }
+        val base = listOf("de", "base", "branch_base")
+            .firstNotNullOfOrNull { key ->
+                args.optString(key).trim().takeIf { it.isNotBlank() }
+            } ?: GithubTools.BRANCH
+        val name = cleanBranch(
+            raw ?: (
+                "agente/" + slug(args.optString("tarefa")) +
+                    "-" + SimpleDateFormat(
+                        "MMdd-HHmm", Locale.US
+                    ).format(Date())
+                )
+        )
+        branchProblem(name)?.let { return fail(it) }
+        val (baseSha, baseErr) = headSha(token, base)
+        if (baseErr != null) return baseErr
+        val http = GithubTools.request(
+            token, "POST",
+            "/repos/${GithubTools.repoSlug()}/git/refs",
+            JSONObject()
+                .put("ref", "refs/heads/$name")
+                .put("sha", baseSha)
+        )
+        if (http.code == 422) {
+            val (existing, _) = headSha(token, name)
+            if (existing != null) {
+                return GithubTools.result(
+                    true,
+                    "A branch $name já existe (commit " +
+                        existing.take(12) + "). Pode escrever " +
+                        "nela com github_escrever_arquivo ou " +
+                        "github_editar_arquivo com branch=$name.",
+                    JSONObject()
+                        .put("branch", name)
+                        .put("sha", existing)
+                        .put("detalhe", name)
+                )
+            }
+            return GithubTools.httpError(
+                "criar a branch $name", http
+            )
+        }
+        if (http.code !in 200..299) {
+            return GithubTools.httpError(
+                "criar a branch $name", http
+            )
+        }
+        return GithubTools.result(
+            true,
+            "Criei a branch $name a partir de $base (commit " +
+                baseSha.orEmpty().take(12) + "). Agora " +
+                "escreva ou edite os arquivos com branch=$name " +
+                "e depois abra o PR com github_abrir_pr.",
+            JSONObject()
+                .put("branch", name)
+                .put("sha", baseSha)
+                .put("detalhe", name)
+        )
+    }
+
+    /** Cria ou substitui um arquivo inteiro numa branch. */
+    fun writeFile(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        val path = GithubTools.cleanPath(
+            args.optString("caminho").ifBlank {
+                args.optString("path")
+            }
+        )
+        GithubTools.pathProblem(path)?.let { return fail(it) }
+        val branch = cleanBranch(
+            args.optString("branch").ifBlank {
+                args.optString("ref")
+            }.ifBlank { GithubTools.BRANCH }
+        )
+        if (isMain(branch)) {
+            return fail(
+                "Não escrevo direto na $branch por esta " +
+                    "ferramenta. Crie uma branch com " +
+                    "github_criar_branch, escreva nela e abra " +
+                    "um PR com github_abrir_pr; na main só " +
+                    "entra pelo PR, depois do Sim dele para " +
+                    "mesclar. Nada foi salvo."
+            )
+        }
+        val text = when {
+            args.has("conteudo") -> args.optString("conteudo")
+            args.has("content") -> args.optString("content")
+            else -> return fail(
+                "Faltou o conteúdo do arquivo (campo conteudo). " +
+                    "Nada foi salvo."
+            )
+        }
+        if (GithubTools.looksSecret(token, text)) {
+            return GithubTools.secretRefusal()
+        }
+        val (remote, readErr) = fileAt(token, path, branch)
+        if (readErr != null) return readErr
+        val sha = args.optString("sha").trim()
+            .takeIf { it.isNotBlank() } ?: remote?.sha
+        return putFile(
+            token, path, branch, text, sha,
+            args.optString("mensagem_commit")
+        )
+    }
+
+    private fun occurrences(text: String, find: String): Int {
+        if (find.isEmpty()) return 0
+        var count = 0
+        var from = 0
+        while (true) {
+            val at = text.indexOf(find, from)
+            if (at < 0) break
+            count++
+            from = at + find.length
+        }
+        return count
+    }
+
+    /** Tira "123: " do começo das linhas, caso o modelo copie numerado. */
+    private fun stripLineNumbers(text: String): String =
+        text.split("\n").joinToString("\n") { line ->
+            line.replaceFirst(Regex("^\\s*\\d+: ?"), "")
+        }
+
+    private fun parseEdits(args: JSONObject): List<JSONObject>? {
+        val array = args.optJSONArray("alteracoes") ?: try {
+            val raw = args.optString("alteracoes").trim()
+            if (raw.isBlank()) null else JSONArray(raw)
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        val edits = mutableListOf<JSONObject>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: return null
+            edits.add(item)
+        }
+        return edits
+    }
+
+    private fun pick(obj: JSONObject, keys: List<String>): String? =
+        keys.firstOrNull { obj.has(it) && !obj.isNull(it) }
+            ?.let { obj.optString(it) }
+
+    /**
+     * Edita um arquivo numa branch trocando trechos exatos
+     * (alteracoes:[{antigo, novo, todas?}]). Cada trecho antigo
+     * precisa existir e ser único (ou todas=true). Nada é salvo
+     * se alguma alteração não casar.
+     */
+    fun editFile(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        val path = GithubTools.cleanPath(
+            args.optString("caminho").ifBlank {
+                args.optString("path")
+            }
+        )
+        GithubTools.pathProblem(path)?.let { return fail(it) }
+        val branch = cleanBranch(
+            args.optString("branch").ifBlank {
+                args.optString("ref")
+            }.ifBlank { GithubTools.BRANCH }
+        )
+        if (isMain(branch)) {
+            return fail(
+                "Não edito direto na $branch por esta ferramenta. " +
+                    "Crie uma branch com github_criar_branch, " +
+                    "edite nela e abra um PR com github_abrir_pr; " +
+                    "na main só entra pelo PR, depois do Sim " +
+                    "dele para mesclar. Nada foi salvo."
+            )
+        }
+        val edits = parseEdits(args) ?: return fail(
+            "Faltou a lista alteracoes: " +
+                "[{\"antigo\":\"trecho exato de agora\"," +
+                "\"novo\":\"trecho novo\"}]. Nada foi salvo."
+        )
+        if (edits.isEmpty()) return fail(
+            "A lista alteracoes veio vazia. Nada foi salvo."
+        )
+        val (remote, readErr) = fileAt(token, path, branch)
+        if (readErr != null) return readErr
+        if (remote == null) {
+            return fail(
+                "$path não existe na branch $branch. Para " +
+                    "criar arquivo novo use github_escrever_arquivo " +
+                    "com o conteúdo inteiro. Nada foi salvo."
+            )
+        }
+        var text = remote.text
+        val applied = mutableListOf<String>()
+        edits.forEachIndexed { index, edit ->
+            val number = index + 1
+            val rawFind = pick(
+                edit, listOf("antigo", "buscar", "de", "old")
+            ) ?: return fail(
+                "A alteração $number não tem o trecho antigo " +
+                    "(campo antigo). Nada foi salvo."
+            )
+            val replace = pick(
+                edit, listOf("novo", "substituir", "para", "new")
+            ) ?: ""
+            if (rawFind.isBlank()) {
+                return fail(
+                    "O trecho antigo da alteração $number está " +
+                        "vazio. Nada foi salvo."
+                )
+            }
+            val todas = edit.optBoolean("todas", false)
+            var find = rawFind
+            var count = occurrences(text, find)
+            if (count == 0) {
+                val stripped = stripLineNumbers(rawFind)
+                if (stripped != rawFind) {
+                    val c2 = occurrences(text, stripped)
+                    if (c2 > 0) {
+                        find = stripped
+                        count = c2
+                    }
+                }
+            }
+            if (count == 0) {
+                return fail(
+                    "O trecho antigo da alteração $number não " +
+                        "existe em $path (branch $branch) na " +
+                        "versão de agora. Leia de novo com " +
+                        "github_ler e copie o trecho exato, sem " +
+                        "inventar. Nada foi salvo."
+                )
+            }
+            if (count > 1 && !todas) {
+                return fail(
+                    "O trecho antigo da alteração $number " +
+                        "aparece $count vezes em $path. Inclua " +
+                        "mais linhas em volta para ficar único " +
+                        "ou marque todas=true. Nada foi salvo."
+                )
+            }
+            text = if (todas) text.replace(find, replace)
+            else text.replaceFirst(find, replace)
+            applied.add(
+                "alteração $number: $count troca" +
+                    (if (count > 1) "s" else "")
+            )
+        }
+        if (text == remote.text) {
+            return fail(
+                "As alterações não mudaram nada em $path. " +
+                    "Nada foi salvo."
+            )
+        }
+        if (GithubTools.looksSecret(token, text)) {
+            return GithubTools.secretRefusal()
+        }
+        val out = putFile(
+            token, path, branch, text, remote.sha,
+            args.optString("mensagem_commit")
+        )
+        if (out.optBoolean("ok", false)) {
+            out.put(
+                "mensagem",
+                "Editei $path na branch $branch (" +
+                    applied.joinToString("; ") + "). Commit " +
+                    out.optString("commit").take(12) + "."
+            )
+        }
+        return out
+    }
+
+    /** Abre um PR da branch para a main (ou devolve o que já existe). */
+    fun openPr(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        val branch = cleanBranch(
+            args.optString("branch").ifBlank {
+                args.optString("head")
+            }
+        )
+        if (branch.isBlank()) {
+            return fail("Faltou a branch do PR (campo branch).")
+        }
+        if (isMain(branch)) {
+            return fail(
+                "O PR precisa sair de uma branch diferente da " +
+                    "main. Crie uma branch com github_criar_branch."
+            )
+        }
+        val base = cleanBranch(
+            args.optString("base").ifBlank { GithubTools.BRANCH }
+        )
+        val existing = GithubTools.request(
+            token, "GET",
+            "/repos/${GithubTools.repoSlug()}/pulls?state=open&head=" +
+                GithubTools.encodePath(owner()) + ":" +
+                GithubTools.encodePath(branch)
+        )
+        if (existing.code in 200..299) {
+            val list = try {
+                JSONArray(existing.body)
+            } catch (_: Exception) {
+                JSONArray()
+            }
+            val first = list.optJSONObject(0)
+            if (first != null) {
+                return GithubTools.result(
+                    true,
+                    "Já existe PR aberto para a branch $branch: " +
+                        "#" + first.optInt("number") + " " +
+                        first.optString("title") + ". " +
+                        first.optString("html_url"),
+                    JSONObject()
+                        .put("numero", first.optInt("number"))
+                        .put("url", first.optString("html_url"))
+                        .put("branch", branch)
+                        .put("detalhe", first.optString("html_url"))
+                )
+            }
+        }
+        val title = args.optString("titulo").trim()
+            .ifBlank { "Mudanças da branch $branch" }
+        val create = GithubTools.request(
+            token, "POST",
+            "/repos/${GithubTools.repoSlug()}/pulls",
+            JSONObject()
+                .put("title", title)
+                .put("head", branch)
+                .put("base", base)
+                .put("body", args.optString("corpo"))
+        )
+        if (create.code !in 200..299) {
+            val detail = detailOf(create)
+            if (create.code == 422 &&
+                detail.contains("No commits between", true)
+            ) {
+                return fail(
+                    "A branch $branch ainda não tem nenhuma " +
+                        "mudança em relação à $base, então não " +
+                        "há PR para abrir. Escreva ou edite os " +
+                        "arquivos na branch primeiro."
+                )
+            }
+            return GithubTools.httpError("abrir o PR", create)
+        }
+        val obj = jsonOf(create) ?: JSONObject()
+        val number = obj.optInt("number")
+        return GithubTools.result(
+            true,
+            "Abri o PR #$number na main: $title. " +
+                obj.optString("html_url") + ". A Actions " +
+                "compila o PR; acompanhe com " +
+                "github_aguardar_actions branch=$branch (ou " +
+                "github_status_pr numero=$number).",
+            JSONObject()
+                .put("numero", number)
+                .put("url", obj.optString("html_url"))
+                .put("branch", branch)
+                .put("detalhe", "PR #$number · " +
+                    obj.optString("html_url"))
+        )
+    }
+
+    /** Lista PRs abertos do repositório. */
+    fun listPrs(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        val state = args.optString("estado").trim()
+            .ifBlank { "open" }
+        val http = GithubTools.request(
+            token, "GET",
+            "/repos/${GithubTools.repoSlug()}/pulls" +
+                "?state=$state&per_page=20"
+        )
+        if (http.code !in 200..299) {
+            return GithubTools.httpError("listar os PRs", http)
+        }
+        val list = try {
+            JSONArray(http.body)
+        } catch (_: Exception) {
+            JSONArray()
+        }
+        if (list.length() == 0) {
+            return GithubTools.result(
+                true,
+                "Não há PR ${if (state == "open") "aberto" else state} " +
+                    "no repositório agora.",
+                JSONObject().put("detalhe", "Sem PR.")
+            )
+        }
+        val lines = mutableListOf<String>()
+        for (i in 0 until list.length()) {
+            val pr = list.optJSONObject(i) ?: continue
+            lines.add(
+                "#" + pr.optInt("number") + " " +
+                    pr.optString("title") + " (branch " +
+                    pr.optJSONObject("head")?.optString("ref") +
+                    ", estado " + pr.optString("state") + ")"
+            )
+        }
+        return GithubTools.result(
+            true,
+            "PRs do repositório:\n" + lines.joinToString("\n"),
+            JSONObject().put("detalhe", lines.joinToString("\n"))
+        )
+    }
+
+    /** Estado de um PR: checks, compilação e onde falhou. */
+    fun prStatus(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        val number = args.optInt("numero", 0)
+        val branch = cleanBranch(
+            args.optString("branch").ifBlank {
+                args.optString("head")
+            }
+        )
+        var pr: JSONObject? = null
+        if (number > 0) {
+            val http = GithubTools.request(
+                token, "GET",
+                "/repos/${GithubTools.repoSlug()}/pulls/$number"
+            )
+            if (http.code !in 200..299) {
+                return GithubTools.httpError("ver o PR #$number", http)
+            }
+            pr = jsonOf(http)
+        } else if (branch.isNotBlank()) {
+            val http = GithubTools.request(
+                token, "GET",
+                "/repos/${GithubTools.repoSlug()}/pulls" +
+                    "?state=all&head=" +
+                    GithubTools.encodePath(owner()) + ":" +
+                    GithubTools.encodePath(branch)
+            )
+            if (http.code in 200..299) {
+                pr = try {
+                    JSONArray(http.body).optJSONObject(0)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+        if (pr == null) {
+            return fail(
+                "Não achei PR " + (if (number > 0) "#$number" else
+                    "para a branch $branch") + ". Use " +
+                    "github_abrir_pr para abrir um, ou " +
+                    "github_status_pr sem argumentos para ver os " +
+                    "abertos."
+            )
+        }
+        val sha = pr.optJSONObject("head")
+            ?.optString("sha").orEmpty()
+        val sb = StringBuilder()
+        sb.append("PR #").append(pr.optInt("number")).append(": ")
+            .append(pr.optString("title"))
+            .append("\nEstado: ").append(pr.optString("state"))
+            .append(if (pr.optBoolean("merged", false)) " (mesclado)" else "")
+            .append("\nBranch: ")
+            .append(pr.optJSONObject("head")?.optString("ref"))
+            .append(" → ")
+            .append(pr.optJSONObject("base")?.optString("ref"))
+            .append("\nPode mesclar: ")
+            .append(pr.optString("mergeable_state"))
+            .append("\n").append(pr.optString("html_url"))
+        val runInfo = runForSha(token, sha)
+        if (runInfo != null) {
+            sb.append("\n\nCompilação: ")
+                .append(runInfo.optString("name"))
+                .append("\nEstado: ")
+                .append(runInfo.optString("status"))
+                .append("\nResultado: ")
+                .append(
+                    runInfo.optString("conclusion")
+                        .ifBlank { "ainda rodando" }
+                )
+                .append("\n").append(runInfo.optString("html_url"))
+            if (runInfo.optString("status") == "completed" &&
+                runInfo.optString("conclusion") != "success"
+            ) {
+                val failed = GithubTools.failedSteps(
+                    token, runInfo.optLong("id")
+                )
+                if (failed.isNotBlank()) {
+                    sb.append("\nOnde falhou: ").append(failed)
+                }
+                val excerpt = GithubTools.failureLogExcerpt(
+                    token, runInfo.optLong("id")
+                )
+                if (excerpt.isNotBlank()) {
+                    sb.append("\nTrecho do registro:\n")
+                        .append(excerpt.take(2000))
+                }
+            }
+        } else {
+            sb.append("\n\nAinda não achei execução do Actions " +
+                "para o commit ${sha.take(12)}.")
+        }
+        return GithubTools.result(
+            true,
+            sb.toString(),
+            JSONObject()
+                .put("detalhe", sb.toString())
+                .put("numero", pr.optInt("number"))
+                .put("sha", sha)
+        )
+    }
+
+    private fun runForSha(
+        token: String,
+        sha: String
+    ): JSONObject? {
+        if (sha.isBlank()) return null
+        val http = GithubTools.request(
+            token, "GET",
+            "/repos/${GithubTools.repoSlug()}/actions/runs" +
+                "?head_sha=$sha&per_page=5"
+        )
+        if (http.code !in 200..299) return null
+        val runs = jsonOf(http)?.optJSONArray("workflow_runs")
+            ?: return null
+        if (runs.length() == 0) return null
+        // Prefere uma já concluída com falha/sucesso; senão a primeira.
+        for (i in 0 until runs.length()) {
+            val r = runs.optJSONObject(i) ?: continue
+            if (r.optString("status") == "completed") return r
+        }
+        return runs.optJSONObject(0)
+    }
+
+    /**
+     * Espera a compilação do commit terminar (até segundos,
+     * padrão 240, máximo 300) e devolve o resultado com o erro
+     * quando falha. Sem sha nem branch, usa a main.
+     */
+    fun waitActions(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        var sha = args.optString("sha").trim()
+        val branch = cleanBranch(
+            args.optString("branch").ifBlank {
+                args.optString("ref")
+            }
+        )
+        if (sha.isBlank() && branch.isNotBlank()) {
+            val (head, err) = headSha(token, branch)
+            if (err != null) return err
+            sha = head.orEmpty()
+        }
+        if (sha.isBlank()) {
+            val (head, err) = headSha(token, GithubTools.BRANCH)
+            if (err != null) return err
+            sha = head.orEmpty()
+        }
+        val seconds = args.optInt("segundos", 240)
+            .coerceIn(20, 300)
+        val deadline = System.currentTimeMillis() +
+            seconds * 1000L
+        var run: JSONObject? = null
+        while (true) {
+            val http = GithubTools.request(
+                token, "GET",
+                "/repos/${GithubTools.repoSlug()}/actions/runs" +
+                    "?head_sha=$sha&per_page=5"
+            )
+            if (http.code in 200..299) {
+                val runs = jsonOf(http)
+                    ?.optJSONArray("workflow_runs")
+                if (runs != null && runs.length() > 0) {
+                    var chosen: JSONObject? = null
+                    for (i in 0 until runs.length()) {
+                        val r = runs.optJSONObject(i) ?: continue
+                        if (r.optString("status") == "completed") {
+                            chosen = r
+                            break
+                        }
+                        if (chosen == null) chosen = r
+                    }
+                    run = chosen
+                    if (chosen?.optString("status") == "completed") {
+                        break
+                    }
+                }
+            }
+            if (System.currentTimeMillis() >= deadline) break
+            try {
+                Thread.sleep(10_000L)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        val r = run ?: return fail(
+            "Ainda não apareceu execução do Actions para o " +
+                "commit ${sha.take(12)}" +
+                (if (branch.isNotBlank()) " (branch $branch)" else "") +
+                ". Confira se houve push de verdade e tente de " +
+                "novo com github_aguardar_actions."
+        )
+        val status = r.optString("status")
+        val conclusion = r.optString("conclusion")
+        val url = r.optString("html_url")
+        val runId = r.optLong("id")
+        if (status != "completed") {
+            return GithubTools.result(
+                true,
+                "A compilação do commit ${sha.take(12)} ainda " +
+                    "está rodando ($status). $url — chame " +
+                    "github_aguardar_actions de novo para " +
+                    "continuar esperando.",
+                JSONObject()
+                    .put("status", status)
+                    .put("sha", sha)
+                    .put("detalhe", url)
+            )
+        }
+        if (conclusion == "success") {
+            val release = GithubTools.latestRelease(token)
+            return GithubTools.result(
+                true,
+                "Compilação deu certo (commit ${sha.take(12)}). " +
+                    (if (release.isNotBlank())
+                        "Última versão publicada: $release."
+                    else "") + " $url",
+                JSONObject()
+                    .put("status", status)
+                    .put("conclusao", conclusion)
+                    .put("sha", sha)
+                    .put("detalhe", url)
+            )
+        }
+        val failed = GithubTools.failedSteps(token, runId)
+        val excerpt = GithubTools.failureLogExcerpt(token, runId)
+        val sb = StringBuilder()
+            .append("A compilação do commit ${sha.take(12)} ")
+            .append("falhou ($conclusion). ")
+            .append(url)
+        if (failed.isNotBlank()) {
+            sb.append("\nOnde falhou: ").append(failed)
+        }
+        if (excerpt.isNotBlank()) {
+            sb.append("\nTrecho do registro:\n")
+                .append(excerpt.take(2500))
+        }
+        sb.append("\nLeia o erro, corrija na mesma branch e " +
+            "aguarde de novo.")
+        return fail(
+            sb.toString(),
+            JSONObject()
+                .put("status", status)
+                .put("conclusao", conclusion)
+                .put("sha", sha)
+                .put("detalhe", sb.toString())
+        )
+    }
+
+    /** Mescla o PR na main (chamado só depois do Sim dele). */
+    fun mergePr(context: Context, args: JSONObject): JSONObject {
+        GithubTools.touch(context)
+        val token = GithubTools.token(context)
+            ?: return GithubTools.noToken()
+        val number = args.optInt("numero", 0)
+        if (number <= 0) {
+            return fail("Faltou o número do PR (campo numero).")
+        }
+        val method = args.optString("metodo").trim().lowercase()
+            .let {
+                if (it in setOf("merge", "squash", "rebase")) it
+                else "merge"
+            }
+        val http = GithubTools.request(
+            token, "PUT",
+            "/repos/${GithubTools.repoSlug()}/pulls/$number/merge",
+            JSONObject().put("merge_method", method)
+        )
+        if (http.code == 405) {
+            return fail(
+                "O GitHub não deixou mesclar o PR #$number agora: " +
+                    (detailOf(http).ifBlank {
+                        "conflito ou checks pendentes"
+                    }) + ". Confira com github_status_pr " +
+                    "numero=$number. Nada foi mesclado."
+            )
+        }
+        if (http.code == 409) {
+            return fail(
+                "O PR #$number não está pronto para mesclar " +
+                    "(ainda em rascunho ou sem commits). " +
+                    "Nada foi mesclado."
+            )
+        }
+        if (http.code !in 200..299) {
+            return GithubTools.httpError(
+                "mesclar o PR #$number", http
+            )
+        }
+        val sha = jsonOf(http)?.optString("sha").orEmpty()
+        return GithubTools.result(
+            true,
+            "Mesclei o PR #$number na main (commit " +
+                sha.take(12) + "). A Actions compila a main; " +
+                "acompanhe com github_aguardar_actions (sem " +
+                "branch, usa a main).",
+            JSONObject()
+                .put("commit", sha)
+                .put("numero", number)
+                .put("detalhe", "PR #$number mesclado · commit " +
+                    sha.take(12))
+        )
+    }
+}

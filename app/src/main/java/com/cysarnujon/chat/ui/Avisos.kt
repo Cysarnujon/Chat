@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.34" to "Agente que faz no GitHub: o aplicativo agora fala com a IA do jeito que os agentes de verdade falam (function calling nativo): ela pede a ferramenta pelo nome, o aplicativo executa, devolve o resultado real e ela continua até terminar, em vez de escrever JSON no texto. Com isso ela cria branch, cria e edita arquivos de verdade (lendo antes o trecho exato, sem cortes: 120.000 caracteres por página, até 400.000), commita, abre o pull request, acompanha a compilação até ficar verde, lê o erro e corrige na mesma branch quando falha, e mescla quando você toca em Sim. Só a mesclagem pede o seu Sim. Se o modelo não aceitar ferramentas, o chat continua no modo antigo. Os 5 desativados e o resto do aplicativo iguais.",
         "v3.23.33" to "Agente Código aprendeu a encontrar as coisas em qualquer projeto, no Chat ou em outro repositório: antes de falar qualquer coisa, lista a raiz e as pastas, lê o README e os arquivos de configuração, busca pelo nome da tela, função ou texto com as linhas que voltam em vez de inventar caminho, lê arquivo grande por partes até achar o trecho exato, só propõe depois de conferir o trecho de verdade e todos os pontos juntos do pedido, e se der erro ou 404 identifica o motivo e tenta outro caminho até o fim, sem parar perguntando e sem misturar erro velho com leitura que deu certo. Vale no texto, na chamada comum e na chamada ao vivo. Memória, Cérebro e o seu Sim para ação sensível e para enviar correção pelo GitHub iguais.",
         "v3.23.32" to "Avisos do agente Tópicos fora da conversa: erro ao organizar, quantas mensagens faltam, quando tenta de novo e terminei de organizar com quantos assuntos não entram mais na conversa, nem na organização automática nem na pedida por você, no texto e nas chamadas. Esses avisos ficam guardados no aparelho e aparecem na aba Tópicos da barra lateral, mais novo primeiro, com data e hora. O erro continua registrado no Não consegui também, a organização continua por trás do mesmo jeito, e perguntar se já organizou continua respondendo o estado. Conversa, chamada, GitHub com o seu Sim, pesquisa sem pedir permissão e os 5 desativados iguais.",
         "v3.23.31" to "Pesquisa sem pedir permissão: com o navegador ativado, pesquisa comum e pesquisa profunda rodam direto, sem pergunta de sim ou não, sem botão Sim e Não e sem confirmação pendente; saiu a confirmação por chavinha, por regra do Cérebro e o plano com aprovação da pesquisa profunda, que agora mostra o plano no detalhe da execução e já pesquisa. Quando pesquisar: pergunta que ela sabe responder, responde direto sem pesquisar; só pesquisa fato atual, preço, notícia ou link, ou quando você pede para pesquisar, e responde com o que achou e as fontes. Vale no texto, na chamada comum e na chamada ao vivo. O seu Sim para ação sensível e para enviar correção pelo GitHub continua, e os 5 desativados continuam desativados.",
@@ -295,6 +296,36 @@ fun AvisosSection(
         }
         return
     }
+
+    Aviso(
+        "Agente que faz no GitHub (v3.23.34)",
+        "Agora o aplicativo conversa com a IA " +
+            "do jeito que os agentes de verdade " +
+            "conversam (function calling): ela " +
+            "pede a ferramenta pelo nome, o " +
+            "aplicativo executa, devolve o " +
+            "resultado real e ela continua até " +
+            "terminar, em vez de escrever JSON no " +
+            "texto e torcer para o aplicativo " +
+            "entender.\n" +
+            "Com isso ela faz o que você pedir no " +
+            "GitHub: cria uma branch, cria e edita " +
+            "arquivos de verdade (lendo antes o " +
+            "trecho exato, sem cortes: 120.000 " +
+            "caracteres por página e até 400.000 " +
+            "no máximo), commita, abre o pull " +
+            "request, acompanha a compilação até " +
+            "ficar verde, lê o erro e corrige na " +
+            "mesma branch quando falha, e mescla " +
+            "quando você toca em Sim. Só a " +
+            "mesclagem pede o seu Sim.\n" +
+            "Se o modelo escolhido não aceitar " +
+            "ferramentas, o chat continua no modo " +
+            "antigo, sem erro. Os 5 itens " +
+            "desativados, o seu Sim para ação " +
+            "sensível e o resto do aplicativo " +
+            "continuam iguais."
+    )
 
     Aviso(
         "Agente Código encontra as coisas (v3.23.33)",

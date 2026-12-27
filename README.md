@@ -6,6 +6,14 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.34
+
+O aplicativo agora usa **function calling nativo**: a IA pede a ferramenta pelo
+nome, o aplicativo executa, devolve o resultado real e ela continua até terminar.
+No GitHub ela consegue criar branch, criar e editar arquivos (lendo antes o trecho
+exato, sem cortes), commitar, abrir pull request, acompanhar a compilação (Actions)
+até ficar verde, corrigir quando falha e mesclar com o seu **Sim**.
+
 ## Como baixar e instalar o APK
 
 O APK é compilado automaticamente pelo GitHub Actions a cada push:

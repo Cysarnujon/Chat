@@ -2553,6 +2553,214 @@ fun ChatApp() {
     }
 
     /**
+     * Ação sensível (v3.23.34): quando a ferramenta pede
+     * confirmação, guarda a pendência (Sim/Não) e devolve o texto
+     * que pergunta. Devolve null quando pode seguir sem perguntar.
+     */
+    fun handleConfirmationNeeded(
+        name: String,
+        args: org.json.JSONObject,
+        result: org.json.JSONObject
+    ): String? {
+        if (!result.optBoolean("precisa_confirmacao", false)) return null
+        // Atualizar já executado (instalação aberta no Android ou tela
+        // de permissão aberta) não pede Sim aqui: a confirmação é o
+        // toque em Instalar, na tela do sistema.
+        if (name == "atualizar_aplicativo" &&
+            !result.optBoolean("permissao_pergunta", false)
+        ) return null
+        if (name == "criar_agente") {
+            // Proposta conferida + Sim dele na tela (Lista 3, item 6).
+            pendingAgentCreate = args.toString()
+            pendingChoiceLabel = "Salvar o agente " +
+                args.optString("nome") + "?"
+            return "Montei o agente novo para você conferir:\n\n" +
+                result.optString("proposta") +
+                "\n\nSalvar esse agente? Toque em Sim ou Não aqui " +
+                "embaixo. Se quiser mudar algo, toque Não e me diga " +
+                "o que ajustar."
+        }
+        if (name in setOf(
+                "propor_habilidade",
+                "propor_correcao_habilidade",
+                "github_propor_correcao",
+                "github_enviar_correcao"
+            )
+        ) {
+            pendingLista4Text = name to args.toString()
+            pendingChoiceLabel = "Confirmar?"
+            return result.optString("proposta")
+                .ifBlank { result.optString("falar") }
+                .ifBlank { result.optString("mensagem") } +
+                "\n\nToque em Sim ou Não aqui embaixo."
+        }
+        if (name in Notebook.toolNames) {
+            pendingNotebookText = name to args.toString()
+            pendingChoiceLabel = "Confirmar no notebook?"
+            return "Isso é uma ação sensível no notebook. Você " +
+                "confirma? Toque em Sim ou Não aqui embaixo."
+        }
+        // Permissão por ferramenta e ação genérica (v3.23.28):
+        // pergunta própria para mostrar, botões Sim/Não e ação
+        // guardada. O texto interno da trava nunca entra na conversa.
+        pendingToolText = name to args.toString()
+        val question = result.optString("falar")
+            .ifBlank { result.optString("proposta") }
+            .ifBlank { "Posso fazer isso?" }
+        pendingChoiceLabel = question
+        return question + "\n\nToque em Sim ou Não aqui embaixo, " +
+            "ou responda sim ou não."
+    }
+
+    /**
+     * Modo agente nativo (v3.23.34): function calling de verdade,
+     * como Cue/Muse/OpenCode. O modelo pede a ferramenta pelo nome,
+     * o app executa de verdade, devolve o resultado real e repete
+     * até ele responder ou pedir confirmação. Devolve null quando o
+     * provedor/modelo não aceitou ferramentas (aí o chat segue no
+     * modo antigo por JSON, que funciona em qualquer modelo).
+     */
+    suspend fun runToolAttempt(
+        attemptProvider: Provider,
+        attemptModel: String,
+        history: List<ChatMessage>,
+        folderContext: String,
+        extraWebContext: String,
+        tools: org.json.JSONArray
+    ): Triple<String, String?, Int>? {
+        val key = store.getKey(attemptProvider.id).orEmpty()
+        countUsage(attemptProvider.id)
+        val wireTail = mutableListOf<org.json.JSONObject>()
+        val maxSteps = 40
+        var steps = 0
+        while (true) {
+            streamingText = ""
+            val pendingDelta = StringBuilder()
+            var lastFlushMs = 0L
+            var text = ""
+            var calls: List<com.cysarnujon.chat.net.ToolCall> = emptyList()
+            var errorText: String? = null
+            var errorCode = 0
+            try {
+                ChatApi.streamChat(
+                    provider = attemptProvider,
+                    apiKey = key,
+                    accountId = store.getExtra(attemptProvider.id),
+                    model = attemptModel,
+                    agent = freshAgent(),
+                    history = history,
+                    webSearch = webSearch,
+                    folderContext = folderContext,
+                    temperature = temperature,
+                    memoryText = memoryText,
+                    brainText = brainText(),
+                    extraWebContext = extraWebContext,
+                    tools = tools,
+                    wireTail = wireTail
+                ).collect { event ->
+                    when (event) {
+                        is StreamEvent.Delta -> {
+                            pendingDelta.append(event.text)
+                            val nowMs = System.currentTimeMillis()
+                            if (nowMs - lastFlushMs >= 60L) {
+                                lastFlushMs = nowMs
+                                streamingText += pendingDelta.toString()
+                                pendingDelta.clear()
+                            }
+                        }
+                        is StreamEvent.ToolCalls -> calls = event.calls
+                        is StreamEvent.Done -> text = event.fullText
+                        is StreamEvent.Error -> {
+                            errorText = event.messagePt
+                            errorCode = event.code
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                if (steps == 0) return null
+                return Triple("", e.message ?: "erro de rede", 0)
+            }
+            if (pendingDelta.isNotEmpty()) {
+                streamingText += pendingDelta.toString()
+                pendingDelta.clear()
+            }
+            if (errorText != null) {
+                // Modelo que não aceita ferramentas: cai para o
+                // modo antigo (JSON) em vez de dar erro.
+                if (steps == 0 && text.isBlank() &&
+                    (errorCode == 400 || errorCode == 404 ||
+                        errorCode == 422 || errorCode == 405 ||
+                        errorCode == 501 || errorCode == 0)
+                ) return null
+                return Triple("", errorText, errorCode)
+            }
+            if (calls.isEmpty()) {
+                return Triple(text, null, 0)
+            }
+            steps++
+            // Guarda a fala + os pedidos de ferramenta no formato
+            // do provedor, para a próxima rodada ter contexto.
+            val toolCallsJson = org.json.JSONArray()
+            for (c in calls) {
+                toolCallsJson.put(
+                    org.json.JSONObject()
+                        .put("id", c.id)
+                        .put("type", "function")
+                        .put(
+                            "function",
+                            org.json.JSONObject()
+                                .put("name", c.name)
+                                .put(
+                                    "arguments",
+                                    c.arguments.ifBlank { "{}" }
+                                )
+                        )
+                )
+            }
+            wireTail.add(
+                org.json.JSONObject()
+                    .put("role", "assistant")
+                    .put(
+                        "content",
+                        if (text.isBlank()) org.json.JSONObject.NULL
+                        else text
+                    )
+                    .put("tool_calls", toolCallsJson)
+            )
+            streamingText = ""
+            for (c in calls) {
+                val args = try {
+                    org.json.JSONObject(c.arguments.ifBlank { "{}" })
+                } catch (_: Exception) {
+                    org.json.JSONObject()
+                }
+                val result = withContext(Dispatchers.IO) {
+                    PhoneControl.execute(context, c.name, args)
+                }
+                val confirmText = handleConfirmationNeeded(
+                    c.name, args, result
+                )
+                if (confirmText != null) {
+                    return Triple(confirmText, null, 0)
+                }
+                wireTail.add(
+                    org.json.JSONObject()
+                        .put("role", "tool")
+                        .put("tool_call_id", c.id)
+                        .put("content", result.toString().take(180_000))
+                )
+            }
+            if (steps >= maxSteps) {
+                return Triple(
+                    "Parei depois de $maxSteps passos de ferramenta " +
+                        "sem terminar. Me diga como quer continuar.",
+                    null, 0
+                )
+            }
+        }
+    }
+
+    /**
      * Uma tentativa com um provedor/modelo. Devolve (texto final, erro, código).
      * Texto parcial com erro volta como final + erro (comportamento da v1.7).
      */
@@ -2561,8 +2769,46 @@ fun ChatApp() {
         attemptModel: String,
         history: List<ChatMessage>,
         folderContext: String,
-        extraWebContext: String = ""
+        extraWebContext: String = "",
+        allowTools: Boolean = true
     ): Triple<String, String?, Int> {
+        // Modo agente nativo (v3.23.34): primeiro tenta com as
+        // ferramentas declaradas (function calling). Só as mesmas
+        // ações permitidas no chat; as desativadas nem entram.
+        if (allowTools) {
+            val nativeAllowed = setOf(
+                "chamar_agente", "criar_agente", "gerar_avatar_agente",
+                "tarefa_segundo_plano", "registrar_iniciativa",
+                "resumo_do_dia", "propor_habilidade",
+                "propor_correcao_habilidade", "plano_tarefa",
+                "pesquisa_profunda", "buscar_conversas",
+                "foco_pesquisa", "organizar_topicos",
+                "github_ler", "github_propor_correcao",
+                "github_enviar_correcao", "atualizar_aplicativo",
+                "github_criar_branch", "github_escrever_arquivo",
+                "github_editar_arquivo", "github_abrir_pr",
+                "github_status_pr", "github_aguardar_actions",
+                "github_mesclar_pr"
+            )
+            val decls = org.json.JSONArray()
+            val allDecl = PhoneControl.toolDeclarations(context)
+            for (i in 0 until allDecl.length()) {
+                val decl = allDecl.optJSONObject(i) ?: continue
+                val n = decl.optString("name")
+                if (n in nativeAllowed ||
+                    n in Notebook.toolNames ||
+                    n in TvControl.toolNames
+                ) decls.put(decl)
+            }
+            if (decls.length() > 0) {
+                val native = runToolAttempt(
+                    attemptProvider, attemptModel, history,
+                    folderContext, extraWebContext,
+                    ChatApi.openAiTools(decls)
+                )
+                if (native != null) return native
+            }
+        }
         val key = store.getKey(attemptProvider.id).orEmpty()
         countUsage(attemptProvider.id)
         var finalText = ""
@@ -2604,6 +2850,7 @@ fun ChatApp() {
                         }
                     }
                     is StreamEvent.Done -> finalText = event.fullText
+                    is StreamEvent.ToolCalls -> Unit
                     is StreamEvent.Error -> {
                         errorText = event.messagePt
                         errorCode = event.code
@@ -3126,6 +3373,10 @@ fun ChatApp() {
             var activeProvider = provider
             var activeModel = routedModel
             val notebookActions = mutableListOf<String>()
+            // Ações feitas pelo modo nativo (v3.23.34) entram
+            // aqui para aparecerem junto da mensagem.
+            notebookActions.addAll(pendingCallActions.toList())
+            pendingCallActions.clear()
             // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
             if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
                 val candidates = PROVIDERS.filter { candidate ->
@@ -3210,7 +3461,8 @@ fun ChatApp() {
                                         "conferindo as aspas " +
                                         "e as chaves do fim."
                                 ),
-                                folderContext, attemptContext
+                                folderContext, attemptContext,
+                                allowTools = false
                             )
                             if (retry.first.isNotBlank()) {
                                 finalText = retry.first
@@ -3253,6 +3505,13 @@ fun ChatApp() {
                                 "github_ler",
                                 "github_propor_correcao",
                                 "github_enviar_correcao",
+                                "github_criar_branch",
+                                "github_escrever_arquivo",
+                                "github_editar_arquivo",
+                                "github_abrir_pr",
+                                "github_status_pr",
+                                "github_aguardar_actions",
+                                "github_mesclar_pr",
                                 "atualizar_aplicativo"
                             )
                     if (!allowedHere) {
@@ -3279,7 +3538,8 @@ fun ChatApp() {
                                         "responda normal, " +
                                         "sem JSON."
                                 ),
-                                folderContext, attemptContext
+                                folderContext, attemptContext,
+                                allowTools = false
                             )
                             if (retry.first.isNotBlank()) {
                                 finalText = retry.first
@@ -3348,92 +3608,11 @@ fun ChatApp() {
                         refusedProposalStreak = 0
                         lastRefusedProposal = ""
                     }
-                    if (result.optBoolean(
-                            "precisa_confirmacao", false
-                        ) &&
-                        // Atualizar já executado (instalação
-                        // aberta no Android ou tela de
-                        // permissão aberta) não pede Sim
-                        // aqui: a confirmação é o toque em
-                        // Instalar, na tela do sistema.
-                        !(name == "atualizar_aplicativo" &&
-                            !result.optBoolean(
-                                "permissao_pergunta", false
-                            ))
-                    ) {
-                        if (name == "criar_agente") {
-                            // Proposta conferida + Sim dele
-                            // na tela (Lista 3, item 6).
-                            pendingAgentCreate = args.toString()
-                            pendingChoiceLabel =
-                                "Salvar o agente " +
-                                    args.optString("nome") + "?"
-                            finalText = "Montei o agente " +
-                                "novo para você conferir:\n\n" +
-                                result.optString("proposta") +
-                                "\n\nSalvar esse agente? " +
-                                "Toque em Sim ou Não aqui " +
-                                "embaixo. Se quiser mudar " +
-                                "algo, toque Não e me diga " +
-                                "o que ajustar."
-                        } else if (name in setOf(
-                                "propor_habilidade",
-                                "propor_correcao_habilidade",
-                                "github_propor_correcao",
-                                "github_enviar_correcao"
-                            )
-                        ) {
-                            pendingLista4Text =
-                                name to args.toString()
-                            pendingChoiceLabel =
-                                "Confirmar?"
-                            finalText = result
-                                .optString("proposta")
-                                .ifBlank {
-                                    result.optString("falar")
-                                }
-                                .ifBlank {
-                                    result.optString("mensagem")
-                                } +
-                                "\n\nToque em Sim ou Não " +
-                                "aqui embaixo."
-                        } else if (
-                            name in Notebook.toolNames
-                        ) {
-                            pendingNotebookText =
-                                name to args.toString()
-                            pendingChoiceLabel =
-                                "Confirmar no notebook?"
-                            finalText = "Isso é uma ação " +
-                                "sensível no notebook. Você " +
-                                "confirma? Toque em Sim ou Não " +
-                                "aqui embaixo."
-                        } else {
-                            // Permissão por ferramenta e
-                            // ação genérica (v3.23.28):
-                            // pergunta própria para
-                            // mostrar, botões Sim/Não e
-                            // ação guardada. O texto
-                            // interno da trava nunca
-                            // entra na conversa.
-                            pendingToolText =
-                                name to args.toString()
-                            val question = result
-                                .optString("falar")
-                                .ifBlank {
-                                    result.optString(
-                                        "proposta"
-                                    )
-                                }
-                                .ifBlank {
-                                    "Posso fazer isso?"
-                                }
-                            pendingChoiceLabel = question
-                            finalText = question +
-                                "\n\nToque em Sim ou Não " +
-                                "aqui embaixo, ou responda " +
-                                "sim ou não."
-                        }
+                    val confirmText = handleConfirmationNeeded(
+                        name, args, result
+                    )
+                    if (confirmText != null) {
+                        finalText = confirmText
                         break
                     }
                     val resultFrame =
@@ -3497,7 +3676,8 @@ fun ChatApp() {
                     )
                     val next = runAttempt(
                         activeProvider, activeModel, loopHistory,
-                        folderContext, attemptContext
+                        folderContext, attemptContext,
+                        allowTools = false
                     )
                     if (next.first.isBlank()) {
                         errorText = next.second
@@ -4696,6 +4876,8 @@ fun ChatApp() {
                                             Unit
                                         is StreamEvent.Done ->
                                             reply = event.fullText
+                                        is StreamEvent.ToolCalls ->
+                                            Unit
                                         is StreamEvent.Error -> {
                                             error = event.messagePt
                                             errorCode = event.code

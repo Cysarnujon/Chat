@@ -2557,9 +2557,13 @@ object PhoneControl {
                         .put(
                             "alteracoes",
                             strProp(
-                                "Lista JSON: [{\"antigo\":\"trecho " +
-                                    "exato de agora\",\"novo\":\"trecho " +
-                                    "novo\"}]"
+                                "Lista de alterações: " +
+                                    "[{\"antigo\":\"trecho " +
+                                    "exato de agora\"," +
+                                    "\"novo\":\"trecho novo\"}] " +
+                                    "— copie o trecho lido, com " +
+                                    "as aspas do código dentro " +
+                                    "do texto"
                             )
                         )
                         .put(

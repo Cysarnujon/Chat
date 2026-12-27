@@ -302,6 +302,22 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Edição não trava mais na lista de alterações (v3.23.43)",
+        "Corrigido o caso de a IA acertar a branch e a " +
+            "edição, mas o aplicativo recusar tudo com " +
+            "\"faltou a lista alteracoes\" e repetir o " +
+            "mesmo erro até parar: a lista vinha como " +
+            "texto JSON dentro de JSON e qualquer aspas " +
+            "escapada errada fazia o aplicativo desistir. " +
+            "Agora a lista é aceita como lista de verdade, " +
+            "como texto JSON simples ou como texto com " +
+            "escape trocado — o aplicativo lê os pares " +
+            "antigo/novo mesmo com a escrita imperfeita e " +
+            "segue para a edição (com a tolerância a " +
+            "espaços da versão anterior). Versão 3.23.43, " +
+            "versionCode 95."
+    )
+    Aviso(
         "Sem proposta: ela executa na branch (v3.23.42)",
         "Corrigido o caso de pedir algo simples, como " +
             "criar uma aba, e a IA gastar dezenas de " +

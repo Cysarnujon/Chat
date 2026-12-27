@@ -443,19 +443,121 @@ object GithubAgent {
             }
     }
 
-    private fun parseEdits(args: JSONObject): List<JSONObject>? {
-        val array = args.optJSONArray("alteracoes") ?: try {
-            val raw = args.optString("alteracoes").trim()
-            if (raw.isBlank()) null else JSONArray(raw)
+    private fun tryParseEdits(text: String): List<JSONObject>? {
+        val array = try {
+            JSONArray(text)
         } catch (_: Exception) {
-            null
-        } ?: return null
+            return null
+        }
         val edits = mutableListOf<JSONObject>()
         for (i in 0 until array.length()) {
-            val item = array.optJSONObject(i) ?: return null
-            edits.add(item)
+            edits.add(array.optJSONObject(i) ?: return null)
         }
         return edits
+    }
+
+    /** Lê uma string JSON com escapes tolerantes (volta par valor+fim). */
+    private fun readLooseString(
+        text: String,
+        from: Int
+    ): Pair<String, Int>? {
+        var i = from
+        while (i < text.length && text[i].isWhitespace()) i++
+        if (i >= text.length || text[i] != '"') return null
+        i++
+        val sb = StringBuilder()
+        while (i < text.length) {
+            val c = text[i]
+            if (c == '"') return sb.toString() to (i + 1)
+            if (c == '\\' && i + 1 < text.length) {
+                when (val n = text[i + 1]) {
+                    'n' -> sb.append('\n')
+                    't' -> sb.append('\t')
+                    'r' -> sb.append('\r')
+                    else -> sb.append(n)
+                }
+                i += 2
+            } else {
+                sb.append(c)
+                i++
+            }
+        }
+        return null
+    }
+
+    /**
+     * Recuperação quando o modelo manda alteracoes como texto
+     * com escape errado (v3.23.43): extrai os pares
+     * antigo/novo na marra, sem exigir JSON perfeito.
+     */
+    private fun looseEdits(raw: String): List<JSONObject>? {
+        fun valuesOf(key: String): List<String> {
+            val out = mutableListOf<String>()
+            var idx = raw.indexOf("\"$key\"")
+            while (idx >= 0) {
+                var colon = raw.indexOf(':', idx + key.length + 2)
+                if (colon < 0) break
+                val parsed = readLooseString(raw, colon + 1)
+                if (parsed != null) {
+                    out.add(parsed.first)
+                    idx = raw.indexOf("\"$key\"", parsed.second)
+                } else {
+                    idx = raw.indexOf("\"$key\"", idx + 1)
+                }
+            }
+            return out
+        }
+        val antigos = valuesOf("antigo")
+        val novos = valuesOf("novo")
+        if (antigos.isEmpty() || antigos.size != novos.size) {
+            return null
+        }
+        return antigos.indices.map { i ->
+            JSONObject()
+                .put("antigo", antigos[i])
+                .put("novo", novos[i])
+        }
+    }
+
+    private fun parseEdits(args: JSONObject): List<JSONObject>? {
+        args.optJSONArray("alteracoes")?.let { array ->
+            val edits = mutableListOf<JSONObject>()
+            for (i in 0 until array.length()) {
+                edits.add(array.optJSONObject(i) ?: return null)
+            }
+            return edits
+        }
+        val raw = args.optString("alteracoes").trim()
+        if (raw.isBlank()) return null
+        tryParseEdits(raw)?.let { return it }
+        if (raw.startsWith("{")) {
+            tryParseEdits("[$raw]")?.let { return it }
+        }
+        looseEdits(raw)?.let { return it }
+        // Última tentativa: desfaz escape em dobro e tenta de novo.
+        val decoded = StringBuilder()
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            if (c == '\\' && i + 1 < raw.length) {
+                when (raw[i + 1]) {
+                    'n' -> decoded.append('\n')
+                    't' -> decoded.append('\t')
+                    'r' -> decoded.append('\r')
+                    else -> decoded.append(raw[i + 1])
+                }
+                i += 2
+            } else {
+                decoded.append(c)
+                i++
+            }
+        }
+        val dec = decoded.toString()
+        tryParseEdits(dec)?.let { return it }
+        if (dec.trim().startsWith("{")) {
+            tryParseEdits("[$dec]")?.let { return it }
+        }
+        return looseEdits(dec)
     }
 
     private fun pick(obj: JSONObject, keys: List<String>): String? =

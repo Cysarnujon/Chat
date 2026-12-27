@@ -308,13 +308,18 @@ object ChatApi {
             val query = buildSearchQuery(history)
             try {
                 val results = WebSearch.search(query)
-                webContext = webResultsContext(query, results)
+                // v3.23.40: soma ao contexto em vez de trocar —
+                // trocar apagava a instrução do agente e das
+                // ferramentas neste turno.
+                webContext = extraWebContext +
+                    "\n\n" + webResultsContext(query, results)
                 // Sem lista automática de "Fontes:" no fim (pedido do usuário):
                 // a IA só lista fontes se ele pedir explicitamente.
             } catch (e: Exception) {
                 // Nunca ignorar em silêncio: avisa o modelo e o usuário.
                 val aviso = e.message ?: "Não consegui pesquisar na internet agora."
-                webContext = "O usuário ligou a busca na internet, mas a pesquisa " +
+                webContext = extraWebContext + "\n\n" +
+                    "O usuário ligou a busca na internet, mas a pesquisa " +
                     "falhou agora ($aviso). Responda com o que você sabe, deixando " +
                     "claro logo no começo que a busca falhou e que a informação " +
                     "pode estar desatualizada."

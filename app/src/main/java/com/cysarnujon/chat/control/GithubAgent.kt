@@ -25,6 +25,13 @@ import java.util.Locale
  */
 object GithubAgent {
 
+    /**
+     * Branch criada pela última github_criar_branch (v3.23.40):
+     * escrever/editar/abrir PR sem o campo branch vale ela, em
+     * vez de cair na main e ser recusado no meio da tarefa.
+     */
+    @Volatile private var lastBranch: String = ""
+
     private fun jsonOf(http: GithubTools.HttpResult): JSONObject? =
         try {
             JSONObject(http.body)
@@ -42,6 +49,16 @@ object GithubAgent {
 
     private fun isMain(branch: String): Boolean =
         branch == "main" || branch == "master" || branch.isBlank()
+
+    /** Branch da chamada ou a última criada nesta tarefa. */
+    private fun branchOf(args: JSONObject): String =
+        cleanBranch(
+            listOf("branch", "ref", "head", "ramo")
+                .firstNotNullOfOrNull { key ->
+                    args.optString(key).trim()
+                        .takeIf { it.isNotBlank() }
+                } ?: lastBranch.ifBlank { GithubTools.BRANCH }
+        )
 
     private fun branchProblem(name: String): String? {
         if (name.isBlank()) return "Faltou o nome da branch."
@@ -236,6 +253,7 @@ object GithubAgent {
         if (http.code == 422) {
             val (existing, _) = headSha(token, name)
             if (existing != null) {
+                lastBranch = name
                 return GithubTools.result(
                     true,
                     "A branch $name já existe (commit " +
@@ -258,6 +276,7 @@ object GithubAgent {
             )
         }
         GithubTools.clearBuildFailures(context, name)
+        lastBranch = name
         return GithubTools.result(
             true,
             "Criei a branch $name a partir de $base (commit " +
@@ -282,11 +301,7 @@ object GithubAgent {
             }
         )
         GithubTools.pathProblem(path)?.let { return fail(it) }
-        val branch = cleanBranch(
-            args.optString("branch").ifBlank {
-                args.optString("ref")
-            }.ifBlank { GithubTools.BRANCH }
-        )
+        val branch = branchOf(args)
         if (isMain(branch)) {
             return fail(
                 "Não escrevo direto na $branch por esta " +
@@ -312,16 +327,29 @@ object GithubAgent {
         if (readErr != null) return readErr
         val sha = args.optString("sha").trim()
             .takeIf { it.isNotBlank() } ?: remote?.sha
-        // v3.23.37: pedido de aba não pode virar só título.
-        GithubTools.interfaceChangeProblem(
+        // v3.23.40: a conferência de aba inteira virou aviso
+        // aqui e trava na abertura do PR. Recusar arquivo a
+        // arquivo impedia criar aba em vários arquivos (botão
+        // num, tela noutro): cada passo sozinho parecia
+        // incompleto e nada era salvo.
+        val abaProblem = GithubTools.interfaceChangeProblem(
             text, remote?.text.orEmpty(), text
-        )?.let { problem ->
-            return fail(problem + " Nada foi salvo.")
-        }
-        return putFile(
+        )
+        val out = putFile(
             token, path, branch, text, sha,
             args.optString("mensagem_commit")
         )
+        if (abaProblem != null && out.optBoolean("ok", false)) {
+            out.put("aviso", abaProblem)
+            out.put(
+                "mensagem",
+                out.optString("mensagem") +
+                    " AVISO de aba: " + abaProblem +
+                    " Complete os pontos que faltam nesta " +
+                    "mesma branch antes de abrir o PR."
+            )
+        }
+        return out
     }
 
     private fun occurrences(text: String, find: String): Int {
@@ -378,11 +406,7 @@ object GithubAgent {
             }
         )
         GithubTools.pathProblem(path)?.let { return fail(it) }
-        val branch = cleanBranch(
-            args.optString("branch").ifBlank {
-                args.optString("ref")
-            }.ifBlank { GithubTools.BRANCH }
-        )
+        val branch = branchOf(args)
         if (isMain(branch)) {
             return fail(
                 "Não edito direto na $branch por esta ferramenta. " +
@@ -478,24 +502,77 @@ object GithubAgent {
         if (GithubTools.looksSecret(token, text)) {
             return GithubTools.secretRefusal()
         }
-        GithubTools.interfaceChangeProblem(
+        // v3.23.40: conferência de aba vira aviso aqui e
+        // trava na abertura do PR (ver writeFile).
+        val abaProblem = GithubTools.interfaceChangeProblem(
             addedParts.toString(), remote.text, text
-        )?.let { problem ->
-            return fail(problem + " Nada foi salvo.")
-        }
+        )
         val out = putFile(
             token, path, branch, text, remote.sha,
             args.optString("mensagem_commit")
         )
         if (out.optBoolean("ok", false)) {
+            val abaSuffix = if (abaProblem != null) {
+                " AVISO de aba: " + abaProblem +
+                    " Complete os pontos que faltam " +
+                    "nesta mesma branch antes de abrir o PR."
+            } else {
+                ""
+            }
             out.put(
                 "mensagem",
                 "Editei $path na branch $branch (" +
                     applied.joinToString("; ") + "). Commit " +
-                    out.optString("commit").take(12) + "."
+                    out.optString("commit").take(12) + "." +
+                    abaSuffix
             )
+            if (abaProblem != null) out.put("aviso", abaProblem)
         }
         return out
+    }
+
+    /**
+     * Conferência de aba inteira sobre a branch toda
+     * (v3.23.40): junta os arquivos .kt mudados da branch
+     * e da base e roda o mesmo validador da proposta.
+     * É aqui que a aba incompleta trava — não mais arquivo
+     * a arquivo durante a escrita.
+     */
+    private fun tabProblemForBranch(
+        token: String,
+        base: String,
+        branch: String
+    ): String? {
+        val http = GithubTools.request(
+            token, "GET",
+            "/repos/${GithubTools.repoSlug()}/compare/" +
+                "$base...$branch"
+        )
+        if (http.code !in 200..299) return null
+        val files = jsonOf(http)?.optJSONArray("files")
+            ?: return null
+        val finals = StringBuilder()
+        val olds = StringBuilder()
+        var count = 0
+        for (i in 0 until files.length()) {
+            if (count >= 30) break
+            val file = files.optJSONObject(i) ?: continue
+            val path = file.optString("filename")
+            if (!path.endsWith(".kt")) continue
+            val (headFile, _) = fileAt(token, path, branch)
+            if (headFile != null) {
+                finals.append('\n').append(headFile.text)
+                count++
+            }
+            val (baseFile, _) = fileAt(token, path, base)
+            if (baseFile != null) {
+                olds.append('\n').append(baseFile.text)
+            }
+        }
+        if (finals.isBlank()) return null
+        return GithubTools.interfaceChangeProblem(
+            finals.toString(), olds.toString(), finals.toString()
+        )
     }
 
     /** Abre um PR da branch para a main (ou devolve o que já existe). */
@@ -503,11 +580,7 @@ object GithubAgent {
         GithubTools.touch(context)
         val token = GithubTools.token(context)
             ?: return GithubTools.noToken()
-        val branch = cleanBranch(
-            args.optString("branch").ifBlank {
-                args.optString("head")
-            }
-        )
+        val branch = branchOf(args)
         if (branch.isBlank()) {
             return fail("Faltou a branch do PR (campo branch).")
         }
@@ -534,6 +607,19 @@ object GithubAgent {
             }
             val first = list.optJSONObject(0)
             if (first != null) {
+                tabProblemForBranch(token, base, branch)?.let {
+                        problem ->
+                    return fail(
+                        problem + " O PR #" +
+                            first.optInt("number") +
+                            " já existe para a branch " +
+                            branch + ", mas não deve ser " +
+                            "mesclado assim: complete os " +
+                            "pontos que faltam na mesma " +
+                            "branch e chame github_abrir_pr " +
+                            "de novo para conferir."
+                    )
+                }
                 return GithubTools.result(
                     true,
                     "Já existe PR aberto para a branch $branch: " +
@@ -575,6 +661,15 @@ object GithubAgent {
         }
         val obj = jsonOf(create) ?: JSONObject()
         val number = obj.optInt("number")
+        tabProblemForBranch(token, base, branch)?.let { problem ->
+            return fail(
+                problem + " O PR #$number foi aberto, mas " +
+                    "não deve ser mesclado assim: complete " +
+                    "os pontos que faltam na branch $branch " +
+                    "e chame github_abrir_pr de novo para " +
+                    "conferir antes de mesclar."
+            )
+        }
         return GithubTools.result(
             true,
             "Abri o PR #$number na main: $title. " +
@@ -672,6 +767,11 @@ object GithubAgent {
                     null
                 }
             }
+        }
+        if (number <= 0 && branch.isBlank()) {
+            // Sem número nem branch: lista os abertos,
+            // como a declaração da ferramenta promete.
+            return listPrs(context, args)
         }
         if (pr == null) {
             return fail(

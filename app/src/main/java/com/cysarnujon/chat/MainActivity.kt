@@ -4233,6 +4233,9 @@ fun ChatApp() {
      */
     fun resumeTask(snap: TaskResume.Snapshot) {
         if (sending) return
+        // v3.23.39: retomar é pedido novo — a trava de parada de
+        // uma tarefa anterior não vale mais.
+        PhoneControl.clearStopped()
         taskResume = null
         val conv = conversations.firstOrNull {
             it.id == snap.convId
@@ -4271,6 +4274,12 @@ fun ChatApp() {
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
+        // v3.23.39: pedido novo digitado no chat sempre executa. A
+        // trava de parada (vinda do fim de uma chamada ou de uma
+        // tarefa anterior) não pode barrar esta mensagem. O "para"
+        // dito na chamada continua valendo lá, porque o caminho da
+        // fala retorna antes de chegar aqui.
+        PhoneControl.clearStopped()
         // Retomada (v3.23.38): "continuar" com tarefa guardada retoma
         // de onde parou em vez de virar mensagem nova.
         val pendingResume = taskResume
@@ -4576,6 +4585,13 @@ fun ChatApp() {
     fun stopSending() {
         sendJob?.cancel()
         sendJob = null
+        // v3.23.39: o botão Parar do chat encerra o controle do
+        // celular na hora, mas não deixa a trava de parada armada:
+        // o próximo pedido digitado tem que executar normalmente.
+        try {
+            PhoneControl.stop(armLock = false)
+        } catch (_: Exception) {
+        }
         if (streamingText.isNotEmpty()) {
             activeConversation()?.messages?.add(
                 ChatMessage(role = "assistant", text = streamingText)
@@ -7305,7 +7321,10 @@ fun ChatApp() {
         JoystickOverlay.setForCall(context, false)
         stopScreenVision()
         stopNotebookVision()
-        PhoneControl.stop()
+        // v3.23.39: desligar a chamada encerra o controle do celular
+        // mas NÃO arma a trava de "para" — ela é do chat, e o
+        // próximo pedido digitado tem que executar normalmente.
+        PhoneControl.stop(armLock = false)
         pendingCommonControl = null
         callActive = false
         callScreenVisible = false

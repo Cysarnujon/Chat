@@ -563,14 +563,25 @@ object PhoneControl {
         setControlling(false, "")
     }
 
-    /** Usuário disse para parar: nenhuma ação nova executa. */
-    fun stop() {
+    /**
+     * Para o controle do celular na hora.
+     *
+     * [armLock] = true (padrão): foi ELE quem disse "para" numa tarefa —
+     * a trava fica armada e nenhuma ação nova executa até o próximo
+     * pedido dele.
+     * [armLock] = false (v3.23.39): fim de chamada ou botão Parar do
+     * chat. Encerra o que está rodando e DESARMA a trava, porque
+     * desligar a chamada (ou parar de gerar a resposta) não é o mesmo
+     * que ele pedir "para" numa tarefa: o próximo pedido digitado no
+     * chat tem que executar normalmente.
+     */
+    fun stop(armLock: Boolean = true) {
         // Parada pedida por ele não é falha: não registra.
         ScreenMarkers.hide()
         ScreenVision.hideIndicator()
         pendingFailures.clear()
         stopAutoScroll()
-        stopped.set(true)
+        stopped.set(armLock)
         pendingSensitiveKey = null
         pendingSensitiveAt = 0L
         userConfirmed.set(false)

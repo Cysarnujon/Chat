@@ -6,6 +6,19 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.39
+Corrigido o bug em que um pedido feito no **chat digitado** era respondido com
+"o comando de parada foi recebido" e nada era executado. A **trava de parada**
+(que impede o controle do celular de agir depois de você dizer "para") ficava
+armada quando uma **chamada de voz terminava** e continuava valendo depois: o
+primeiro pedido digitado no chat já nascia barrado. Agora desligar a chamada
+encerra o controle do celular **sem armar** essa trava, e cada **mensagem nova
+digitada** (ou tarefa retomada) sempre executa, mesmo que tenha sobrado trava de
+antes. O botão **Parar** do chat também encerra o que está rodando sem
+atrapalhar o próximo pedido. O comando curto de parar continua igual quando você
+diz "para" na chamada ou com uma tarefa rodando naquele momento. Os 5 itens
+desativados continuam desativados e o seu Sim para ação sensível e para mesclar
+continua.
 ## Novidades da v3.23.38
 O agente agora vai até o fim sozinho, do jeito que você pediu. **Saiu o limite de
 40 passos** do modo agente: ele continua até terminar ou até precisar de uma

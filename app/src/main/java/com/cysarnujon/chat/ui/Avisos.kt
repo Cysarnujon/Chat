@@ -302,6 +302,32 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Parar da chamada não trava mais o chat (v3.23.39)",
+        "Corrigido o caso em que você pedia algo " +
+            "no chat digitado e a IA respondia " +
+            "\"o comando de parada foi recebido\" " +
+            "sem fazer nada. A trava de parada " +
+            "era armada quando uma chamada de voz " +
+            "terminava e continuava valendo depois, " +
+            "então o primeiro pedido digitado no " +
+            "chat já nascia barrado. Agora " +
+            "desligar a chamada encerra o controle " +
+            "do celular sem armar essa trava, e " +
+            "cada mensagem nova digitada (ou tarefa " +
+            "retomada) sempre executa, mesmo que " +
+            "tenha sobrado trava de antes. O botão " +
+            "Parar do chat também encerra o que " +
+            "está rodando sem atrapalhar o próximo " +
+            "pedido. O comando curto de parar " +
+            "continua valendo igual quando você diz " +
+            "\"para\" na chamada ou com uma tarefa " +
+            "rodando naquele momento. Os 5 itens " +
+            "desativados continuam desativados e o " +
+            "seu Sim para ação sensível e para " +
+            "mesclar continua. Versão 3.23.39, " +
+            "versionCode 91."
+    )
+    Aviso(
         "Autonomia de verdade (v3.23.38)",
         "O agente agora trabalha até o fim. " +
             "Primeiro, saiu o limite de 40 " +

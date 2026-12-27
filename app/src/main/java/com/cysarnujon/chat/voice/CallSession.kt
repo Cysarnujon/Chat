@@ -129,7 +129,10 @@ object VoiceSessions {
         try { spk?.stop() } catch (_: Exception) {}
         try { rec?.stop() } catch (_: Exception) {}
         try { wav?.cancel() } catch (_: Exception) {}
-        try { PhoneControl.stop() } catch (_: Exception) {}
+        // v3.23.39: o fim da chamada encerra o controle do celular
+        // sem deixar a trava de "para" armada — ela é do chat, e o
+        // próximo pedido digitado tem que executar normalmente.
+        try { PhoneControl.stop(armLock = false) } catch (_: Exception) {}
         if (context != null) {
             try { CallBubbleService.hide(context) } catch (_: Exception) {}
             try { CallForegroundService.stop(context) } catch (_: Exception) {}

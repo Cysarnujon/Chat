@@ -263,6 +263,7 @@ fun SidebarContent(
                         "avisos" -> "Avisos"
                         "pasta" -> "Salvar conversas numa pasta"
                         "atualizacao" -> "Atualização"
+                        "oi" -> "Oi"
                         "cerebro" -> "Cérebro"
                         "prompts" -> "Prompts prontos"
                         "uso" -> "Uso de hoje"

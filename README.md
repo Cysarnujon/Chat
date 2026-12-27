@@ -6,6 +6,9 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.44
+O aviso de versão nova não espera mais 12 horas: o aplicativo verifica ao abrir e, se a versão nova saiu desde a última abertura, a notificação aparece já nessa abertura (uma vez por versão).
+
 ## Novidades da v3.23.43
 A edição de arquivos não trava mais quando o modelo manda a lista de alterações com escape errado: o aplicativo aceita a lista como array de verdade, como texto JSON simples ou com as aspas escapadas de forma imperfeita, e segue para a troca do trecho em vez de desistir e repetir o mesmo erro.
 

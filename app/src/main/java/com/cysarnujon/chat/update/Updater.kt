@@ -46,12 +46,15 @@ object Updater {
         "https://api.github.com/repos/Cysarnujon/Chat/releases/latest"
 
     // Aviso automático de versão nova (v3.23.41): a
-    // verificação roda no máximo a cada 12h ao abrir o app
-    // e cada versão avisa uma vez só.
+    // verificação roda ao abrir o app e cada versão avisa
+    // uma vez só (KEY_NOTIFIED guarda a versão já avisada).
+    // v3.23.44: sem throttle de 12h — com ele, versão saindo
+    // logo depois de uma abertura ficava até 12h sem avisar.
+    // Uma chamada ao GitHub por abertura é o custo aceito.
     private const val PREFS = "atualizacoes_app"
     private const val KEY_LAST_CHECK = "ultima_verificacao"
     private const val KEY_NOTIFIED = "versao_avisada"
-    private const val CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L
+    private const val CHECK_INTERVAL_MS = 0L
     private const val UPDATE_CHANNEL = "atualizacoes"
     private const val UPDATE_NOTIFICATION_ID = 1003
 
@@ -168,8 +171,8 @@ object Updater {
 
     /**
      * Verifica em segundo plano e avisa por notificação quando
-     * sai versão nova (v3.23.41, pedido dele). No máximo uma
-     * verificação a cada 12h e um aviso por versão.
+     * sai versão nova (v3.23.41, pedido dele). Verifica a
+     * cada abertura e avisa uma vez por versão.
      * Chamada de rede: rode fora da thread principal.
      */
     fun maybeNotifyUpdate(context: Context) {

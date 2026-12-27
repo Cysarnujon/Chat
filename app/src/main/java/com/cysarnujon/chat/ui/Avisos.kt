@@ -302,6 +302,18 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Aviso de atualização aparece na próxima abertura (v3.23.44)",
+        "Corrigido o atraso do aviso de versão nova: com " +
+            "o intervalo de 12 horas entre verificações, " +
+            "uma versão saindo logo depois de você abrir " +
+            "o aplicativo só avisaria na abertura seguinte, " +
+            "até 12 horas depois. Agora a verificação roda " +
+            "toda vez que o aplicativo abre, e cada versão " +
+            "continua avisando uma vez só. O botão manual " +
+            "em Configurações > Atualização continua igual. " +
+            "Versão 3.23.44, versionCode 96."
+    )
+    Aviso(
         "Edição não trava mais na lista de alterações (v3.23.43)",
         "Corrigido o caso de a IA acertar a branch e a " +
             "edição, mas o aplicativo recusar tudo com " +

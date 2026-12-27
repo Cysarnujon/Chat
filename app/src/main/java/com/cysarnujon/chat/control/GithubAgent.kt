@@ -257,6 +257,7 @@ object GithubAgent {
                 "criar a branch $name", http
             )
         }
+        GithubTools.clearBuildFailures(context, name)
         return GithubTools.result(
             true,
             "Criei a branch $name a partir de $base (commit " +
@@ -696,6 +697,14 @@ object GithubAgent {
             .append(pr.optString("mergeable_state"))
             .append("\n").append(pr.optString("html_url"))
         val runInfo = runForSha(token, sha)
+        val extra = JSONObject()
+            .put("numero", pr.optInt("number"))
+            .put("sha", sha)
+            .put(
+                "branch",
+                pr.optJSONObject("head")?.optString("ref")
+                    .orEmpty()
+            )
         if (runInfo != null) {
             sb.append("\n\nCompilação: ")
                 .append(runInfo.optString("name"))
@@ -707,22 +716,64 @@ object GithubAgent {
                         .ifBlank { "ainda rodando" }
                 )
                 .append("\n").append(runInfo.optString("html_url"))
-            if (runInfo.optString("status") == "completed" &&
-                runInfo.optString("conclusion") != "success"
+            if (runInfo.optString("status") != "completed") {
+                extra.put("aguardando", true)
+            } else if (runInfo.optString("conclusion") ==
+                "success"
             ) {
-                val failed = GithubTools.failedSteps(
+                extra.put("compilacao_ok", true)
+            } else if (runInfo.optString("status") ==
+                "completed"
+            ) {
+                val report = GithubTools.buildFailureReport(
                     token, runInfo.optLong("id")
                 )
+                val failed = report.failedSteps
                 if (failed.isNotBlank()) {
                     sb.append("\nOnde falhou: ").append(failed)
                 }
-                val excerpt = GithubTools.failureLogExcerpt(
-                    token, runInfo.optLong("id")
-                )
+                if (report.errors.isNotEmpty()) {
+                    sb.append("\nErros com arquivo e linha:\n")
+                        .append(
+                            report.errors.joinToString("\n")
+                        )
+                }
+                val excerpt = report.excerpt
                 if (excerpt.isNotBlank()) {
                     sb.append("\nTrecho do registro:\n")
                         .append(excerpt.take(2000))
                 }
+                val headRef = pr.optJSONObject("head")
+                    ?.optString("ref").orEmpty()
+                val attempt = GithubTools.registerBuildFailure(
+                    context,
+                    headRef.ifBlank { GithubTools.BRANCH },
+                    sha
+                )
+                val limit = GithubTools.BUILD_FIX_LIMIT
+                val limitHit = attempt >= limit
+                extra.put("compilacao_falhou", true)
+                    .put("pode_corrigir", !limitHit)
+                    .put("limite_atingido", limitHit)
+                    .put("tentativa", attempt)
+                    .put(
+                        "tentativas_restantes",
+                        (limit - attempt).coerceAtLeast(0)
+                    )
+                    .put(
+                        "erros_compilacao",
+                        JSONArray(report.errors)
+                    )
+                sb.append(
+                    if (limitHit) {
+                        "\nAVISO: limite de $limit tentativas " +
+                            "automáticas atingido. Pare de " +
+                            "corrigir e avise o usuário."
+                    } else {
+                        "\nTentativa $attempt de $limit: " +
+                            "corrija o erro na mesma branch."
+                    }
+                )
             }
         } else {
             sb.append("\n\nAinda não achei execução do Actions " +
@@ -731,10 +782,7 @@ object GithubAgent {
         return GithubTools.result(
             true,
             sb.toString(),
-            JSONObject()
-                .put("detalhe", sb.toString())
-                .put("numero", pr.optInt("number"))
-                .put("sha", sha)
+            extra.put("detalhe", sb.toString())
         )
     }
 
@@ -843,10 +891,15 @@ object GithubAgent {
                 JSONObject()
                     .put("status", status)
                     .put("sha", sha)
+                    .put("branch", branch)
+                    .put("aguardando", true)
                     .put("detalhe", url)
             )
         }
         if (conclusion == "success") {
+            GithubTools.clearBuildFailures(
+                context, branch.ifBlank { GithubTools.BRANCH }
+            )
             val release = GithubTools.latestRelease(token)
             return GithubTools.result(
                 true,
@@ -858,11 +911,21 @@ object GithubAgent {
                     .put("status", status)
                     .put("conclusao", conclusion)
                     .put("sha", sha)
+                    .put("branch", branch)
+                    .put("compilacao_ok", true)
                     .put("detalhe", url)
             )
         }
-        val failed = GithubTools.failedSteps(token, runId)
-        val excerpt = GithubTools.failureLogExcerpt(token, runId)
+        val report = GithubTools.buildFailureReport(token, runId)
+        val failed = report.failedSteps
+        val excerpt = report.excerpt
+        val fixBranch = branch.ifBlank { GithubTools.BRANCH }
+        val attempt = GithubTools.registerBuildFailure(
+            context, fixBranch, sha
+        )
+        val limit = GithubTools.BUILD_FIX_LIMIT
+        val limitHit = attempt >= limit
+        val remaining = (limit - attempt).coerceAtLeast(0)
         val sb = StringBuilder()
             .append("A compilação do commit ${sha.take(12)} ")
             .append("falhou ($conclusion). ")
@@ -870,18 +933,42 @@ object GithubAgent {
         if (failed.isNotBlank()) {
             sb.append("\nOnde falhou: ").append(failed)
         }
+        if (report.errors.isNotEmpty()) {
+            sb.append("\nErros com arquivo e linha:\n")
+                .append(report.errors.joinToString("\n"))
+        }
         if (excerpt.isNotBlank()) {
             sb.append("\nTrecho do registro:\n")
                 .append(excerpt.take(2500))
         }
-        sb.append("\nLeia o erro, corrija na mesma branch e " +
-            "aguarde de novo.")
+        if (limitHit) {
+            sb.append("\nAVISO: já foram $attempt tentativas " +
+                "automáticas de correção nesta branch e o limite " +
+                "é $limit. Pare de corrigir sozinho e avise " +
+                "claramente o usuário do erro que sobrou.")
+        } else {
+            sb.append("\nTentativa $attempt de $limit. Corrija " +
+                "agora o erro mostrado acima: leia o arquivo na " +
+                "linha indicada, corrija e envie na mesma branch " +
+                "($fixBranch); depois chame " +
+                "github_aguardar_actions.")
+        }
         return fail(
             sb.toString(),
             JSONObject()
                 .put("status", status)
                 .put("conclusao", conclusion)
                 .put("sha", sha)
+                .put("branch", fixBranch)
+                .put("compilacao_falhou", true)
+                .put("pode_corrigir", !limitHit)
+                .put("limite_atingido", limitHit)
+                .put("tentativa", attempt)
+                .put("tentativas_restantes", remaining)
+                .put(
+                    "erros_compilacao",
+                    JSONArray(report.errors)
+                )
                 .put("detalhe", sb.toString())
         )
     }
@@ -927,6 +1014,22 @@ object GithubAgent {
             )
         }
         val sha = jsonOf(http)?.optString("sha").orEmpty()
+        try {
+            val prHttp = GithubTools.request(
+                token, "GET",
+                "/repos/${GithubTools.repoSlug()}/pulls/$number"
+            )
+            val headRef = if (prHttp.code in 200..299) {
+                jsonOf(prHttp)?.optJSONObject("head")
+                    ?.optString("ref").orEmpty()
+            } else {
+                ""
+            }
+            if (headRef.isNotBlank()) {
+                GithubTools.clearBuildFailures(context, headRef)
+            }
+        } catch (_: Exception) {
+        }
         return GithubTools.result(
             true,
             "Mesclei o PR #$number na main (commit " +

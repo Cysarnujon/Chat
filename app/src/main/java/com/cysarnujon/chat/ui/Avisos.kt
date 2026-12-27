@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.38" to "Autonomia de verdade: 1. O agente não para mais no passo 40; continua até terminar ou até precisar de você, e só para se a mesma ação se repetir 3 vezes com o mesmo resultado, com aviso claro. 2. Sobrecarga (503), cota (429), outros erros 5xx e queda de internet tentam de novo sozinhos com espera crescente (2s, 5s, 10s, 20s), mostrando na tela que está tentando; se continuar, troca para outro provedor pronto com chave salva antes de mostrar erro. 3. GitHub: quando a compilação falha, o aplicativo lê o registro do trabalho que falhou, tira o erro de compilação com arquivo e linha, corrige e envia de novo na mesma branch sozinho até ficar verde, com limite de 5 tentativas e aviso claro se não conseguir. 4. O progresso da tarefa (último pedido, chamadas e resultados, branch e PR) fica guardado no aparelho; se o aplicativo fechar ou a internet cair, ao reabrir aparece o aviso Tarefa em andamento com o botão Continuar (ou digite continuar). Os 5 itens desativados continuam desativados e o seu Sim para ação sensível e para mesclar continua. Versão 3.23.38, versionCode 90.",
         "v3.23.37" to "Pedido em linguagem natural: a IA entende o que você pede como numa conversa e faz a coisa inteira, não só uma linha de título. Ela ganhou um mapa curto do próprio Chat (abas em ui/Sidebar.kt: botão SidebarTab/onTabChange na lista, título no when (tab) do cabeçalho e tela no when (tab) do corpo; sidebarTab em MainActivity.kt; telas em ui/ e lógica em control/; versão e registro em app/build.gradle.kts, ui/Avisos.kt, README.md e MARCOS.md; ferramentas em PhoneControl.kt e MainActivity.kt). O mapa é atalho só quando o repositório é o Chat; em outro repositório ela monta o mapa na hora, listando a raiz e as pastas e lendo o README e a configuração. Antes de propor, entende o que você quer ver e usar, busca como uma funcionalidade parecida já foi feita, copia o padrão inteiro e confere todos os pontos juntos. Se a proposta vier só com o título da aba (ou sem botão, ou sem tela), o aplicativo recusa antes de mostrar e ensina o padrão para ela refazer, sem enviar nada. Vale no texto e na chamada de voz. Versão 3.23.37, versionCode 89.",
         "v3.23.36" to "Ações em página própria: o toque em Expandir para ver tudo, agora Ver todas as ações, não expande mais o bloco dentro da conversa (era isso que fechava o aplicativo) e abre uma página em tela cheia com título, botão de voltar, rolagem normal e o detalhe de cada ação ao tocar. Vale para o bloco ao vivo e para o bloco de uma resposta já concluída; o bloco na conversa continua compacto, com rolagem dentro dele. Versão 3.23.36, versionCode 88.",
         "v3.23.35" to "Gemini no modo agente: a assinatura de raciocínio (thought_signature) das chamadas de ferramenta agora é guardada e devolvida igual em cada rodada, no mesmo formato do provedor (extra_content.google.thought_signature no OpenRouter e thoughtSignature no formato nativo). Sem ela o Gemini recusava a rodada seguinte com 400 (Function call is missing a thought_signature). Quando o provedor não manda a assinatura, nada é inventado, e os outros modelos (Groq, OpenRouter com outros modelos etc.) continuam iguais. Busca do Gemini com googleSearch e chamada ao vivo conferidas: não precisam do campo. Versão 3.23.35, versionCode 87.",
@@ -300,6 +301,44 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Autonomia de verdade (v3.23.38)",
+        "O agente agora trabalha até o fim. " +
+            "Primeiro, saiu o limite de 40 " +
+            "passos: ele continua até terminar " +
+            "ou até precisar da sua decisão, e " +
+            "só para sozinho se repetir a mesma " +
+            "ação 3 vezes com o mesmo resultado, " +
+            "avisando que parou para não ficar em " +
+            "laço. Segundo, quando o provedor " +
+            "está sobrecarregado (503), sem cota " +
+            "(429), com outro erro 5xx ou a " +
+            "internet cai, o aplicativo tenta de " +
+            "novo sozinho com espera crescente " +
+            "(2s, 5s, 10s, 20s) e mostra na tela " +
+            "que está tentando; se continuar " +
+            "falhando, troca para outro provedor " +
+            "pronto com chave salva antes de " +
+            "mostrar erro. Terceiro, no GitHub: " +
+            "quando a compilação falha, ele lê o " +
+            "registro do trabalho que falhou, tira " +
+            "o erro de compilação com arquivo e " +
+            "linha, corrige e envia de novo na " +
+            "mesma branch sozinho até ficar verde, " +
+            "com limite de 5 tentativas e aviso " +
+            "claro se não conseguir. Quarto, o " +
+            "progresso da tarefa (último pedido, " +
+            "histórico de chamadas e resultados, " +
+            "branch e PR) fica guardado no " +
+            "aparelho; se o aplicativo fechar ou a " +
+            "internet cair, ao reabrir aparece o " +
+            "aviso Tarefa em andamento com o botão " +
+            "Continuar, e digitar continuar também " +
+            "retoma. Os 5 itens desativados " +
+            "continuam desativados e o seu Sim para " +
+            "ação sensível e para mesclar continua. " +
+            "Versão 3.23.38, versionCode 90."
+    )
     Aviso(
         "Pedido em linguagem natural e aba inteira (v3.23.37)",
         "Agora a IA entende o pedido como numa " +

@@ -262,6 +262,9 @@ import com.cysarnujon.chat.data.conversationsFromJson
 import com.cysarnujon.chat.data.conversationsToJson
 import com.cysarnujon.chat.net.CallSearch
 import com.cysarnujon.chat.net.ChatApi
+import com.cysarnujon.chat.net.ChatRetry
+import com.cysarnujon.chat.net.StreamOutcome
+import com.cysarnujon.chat.net.ToolCall
 import com.cysarnujon.chat.net.WebResult
 import com.cysarnujon.chat.net.WebSearch
 import com.cysarnujon.chat.net.GeminiApi
@@ -329,6 +332,7 @@ import com.cysarnujon.chat.ui.IniciativaSection
 import com.cysarnujon.chat.ui.TopicosSection
 import com.cysarnujon.chat.ui.SidebarContent
 import com.cysarnujon.chat.control.ScreenVision
+import com.cysarnujon.chat.control.TaskResume
 import com.cysarnujon.chat.control.TvControl
 import com.cysarnujon.chat.control.TrevorEmail
 import com.cysarnujon.chat.voice.CallBubbleService
@@ -1170,6 +1174,16 @@ fun ChatApp() {
     // Pesquisa não pede permissão (v3.23.31, pedido
     // dele): sem confirmação pendente de pesquisa.
     var resumeNote by remember { mutableStateOf("") }
+    // Autonomia (v3.23.38): tarefa guardada para continuar de onde
+    // parou, e de onde veio a resposta quando houve nova tentativa
+    // ou troca automática de provedor.
+    var taskResume by remember {
+        mutableStateOf<TaskResume.Snapshot?>(null)
+    }
+    var streamViaNote by remember { mutableStateOf("") }
+    var streamFallbackTried by remember { mutableStateOf(false) }
+    var streamUsedProviderId by remember { mutableStateOf("") }
+    var streamUsedModel by remember { mutableStateOf("") }
     var lastLiveUserSaved by remember { mutableStateOf("") }
     var lastLiveUserMessageId by remember { mutableStateOf("") }
     var commonSpeaking by remember { mutableStateOf(false) }
@@ -2396,6 +2410,11 @@ fun ChatApp() {
             resumePrefs.edit().remove("callStartedAt")
                 .remove("status").apply()
         }
+        // Tarefa em andamento (v3.23.38): se o aplicativo fechou ou a
+        // internet caiu no meio de uma tarefa, oferece continuar.
+        taskResume = TaskResume.load(context)?.takeIf {
+            it.resumable()
+        }
         loaded = true
         refreshNoteAgents()
         refreshNoteSkills()
@@ -2649,12 +2668,194 @@ fun ChatApp() {
     }
 
     /**
+     * Uma chamada de chat sem novas tentativas (v3.23.38). O contador
+     * de uso soma uma vez por chamada de verdade.
+     */
+    suspend fun streamOnceRaw(
+        p: Provider,
+        m: String,
+        history: List<ChatMessage>,
+        folderContext: String,
+        extraWebContext: String,
+        tools: org.json.JSONArray?,
+        wireTail: List<org.json.JSONObject>?,
+        onDelta: (String) -> Unit
+    ): StreamOutcome {
+        val key = store.getKey(p.id).orEmpty()
+        countUsage(p.id)
+        var text = ""
+        var calls: List<ToolCall> = emptyList()
+        var errorText: String? = null
+        var errorCode = 0
+        try {
+            ChatApi.streamChat(
+                provider = p,
+                apiKey = key,
+                accountId = store.getExtra(p.id),
+                model = m,
+                agent = freshAgent(),
+                history = history,
+                webSearch = webSearch,
+                folderContext = folderContext,
+                temperature = temperature,
+                memoryText = memoryText,
+                brainText = brainText(),
+                extraWebContext = extraWebContext,
+                tools = tools,
+                wireTail = wireTail ?: emptyList()
+            ).collect { event ->
+                when (event) {
+                    is StreamEvent.Delta -> onDelta(event.text)
+                    is StreamEvent.ToolCalls -> calls = event.calls
+                    is StreamEvent.Done -> text = event.fullText
+                    is StreamEvent.Error -> {
+                        errorText = event.messagePt
+                        errorCode = event.code
+                    }
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            errorText = "Não consegui conectar com o ${p.name}. " +
+                "Verifique a internet e tente de novo."
+            errorCode = 0
+        }
+        return StreamOutcome(text, calls, errorText, errorCode, p, m)
+    }
+
+    /**
+     * Nova tentativa automática (v3.23.38): 503, 429, outros 5xx e
+     * queda de rede tentam de novo com espera crescente (2s, 5s,
+     * 10s, 20s) mostrando na tela que está tentando. Se continuar
+     * falhando, troca para outro provedor pronto (com chave salva)
+     * antes de mostrar erro.
+     */
+    suspend fun streamWithRetry(
+        baseProvider: Provider,
+        baseModel: String,
+        history: List<ChatMessage>,
+        folderContext: String,
+        extraWebContext: String,
+        tools: org.json.JSONArray?,
+        wireTail: List<org.json.JSONObject>?,
+        onDelta: (String) -> Unit,
+        onReset: () -> Unit
+    ): StreamOutcome {
+        streamViaNote = ""
+        streamFallbackTried = false
+        streamUsedProviderId = baseProvider.id
+        streamUsedModel = baseModel
+        val waits = ChatRetry.waitsMs
+        suspend fun tryProvider(
+            p: Provider,
+            m: String,
+            tries: Int
+        ): StreamOutcome {
+            var last = StreamOutcome(
+                "", emptyList(),
+                "Algo deu errado ao falar com o ${p.name}. Tente de novo.",
+                0, p, m
+            )
+            for (i in 0 until tries) {
+                if (i > 0) {
+                    val waitMs = waits[(i - 1).coerceAtMost(waits.size - 1)]
+                    val secs = (waitMs / 1000L).toInt()
+                    val why = when (last.errorCode) {
+                        429 -> "sem cota agora (429)"
+                        503 -> "sobrecarregado (503)"
+                        in 500..599 -> "instável (${last.errorCode})"
+                        else -> "sem conexão"
+                    }
+                    onReset()
+                    streamingText = "⏳ O ${p.name} está $why. " +
+                        "Tentando de novo em ${secs}s " +
+                        "(tentativa ${i + 1} de $tries)..."
+                    kotlinx.coroutines.delay(waitMs)
+                    onReset()
+                }
+                val out = streamOnceRaw(
+                    p, m, history, folderContext, extraWebContext,
+                    tools, wireTail
+                ) { chunk ->
+                    if (streamingText.startsWith("⏳")) streamingText = ""
+                    onDelta(chunk)
+                }
+                last = out
+                if (out.errorText == null) return out
+                if (!ChatRetry.isTransient(out.errorCode, out.errorText)) {
+                    return out
+                }
+            }
+            return last
+        }
+        val outcome = tryProvider(baseProvider, baseModel, 1 + waits.size)
+        if (outcome.errorText == null) return outcome
+        if (!ChatRetry.isTransient(outcome.errorCode, outcome.errorText) ||
+            !autoFallback
+        ) {
+            streamingText = ""
+            return outcome
+        }
+        // Troca automática: outro provedor pronto (com chave salva).
+        val baseCode = outcome.errorCode
+        val reason = when (baseCode) {
+            429 -> "sem cota (429)"
+            503 -> "sobrecarregado (503)"
+            in 500..599 -> "instável ($baseCode)"
+            else -> "sem conexão"
+        }
+        val candidates = PROVIDERS.filter { c ->
+            c.id != baseProvider.id &&
+                c.isReady(store.getKey(c.id), store.getExtra(c.id)) &&
+                // Gemini exige a assinatura de raciocínio das chamadas
+                // já feitas; trocar no meio do loop com ferramentas
+                // quebraria a rodada.
+                !(tools != null && !wireTail.isNullOrEmpty() &&
+                    c.id == "gemini")
+        }
+        for (candidate in candidates) {
+            val candidateModel = modelByProvider[candidate.id]
+                .orEmpty().let {
+                    if (it == CUSTOM_MODEL) {
+                        customModelByProvider[candidate.id]
+                            .orEmpty().trim()
+                    } else it
+                }.ifBlank { candidate.models.firstOrNull().orEmpty() }
+            if (candidateModel.isBlank()) continue
+            streamFallbackTried = true
+            onReset()
+            streamingText = "⏳ O ${baseProvider.name} está $reason. " +
+                "Trocando automaticamente para ${candidate.name}..."
+            val attempt = tryProvider(candidate, candidateModel, 2)
+            if (attempt.errorText == null) {
+                streamUsedProviderId = candidate.id
+                streamUsedModel = candidateModel
+                streamViaNote = "${candidate.name} · $candidateModel " +
+                    "(troca automática: ${baseProvider.name} $reason)"
+                return StreamOutcome(
+                    attempt.text, attempt.calls, null, 0,
+                    candidate, candidateModel, streamViaNote
+                )
+            }
+        }
+        streamingText = ""
+        return outcome
+    }
+
+    /**
      * Modo agente nativo (v3.23.34): function calling de verdade,
      * como Cue/Muse/OpenCode. O modelo pede a ferramenta pelo nome,
      * o app executa de verdade, devolve o resultado real e repete
      * até ele responder ou pedir confirmação. Devolve null quando o
      * provedor/modelo não aceitou ferramentas (aí o chat segue no
      * modo antigo por JSON, que funciona em qualquer modelo).
+     *
+     * v3.23.38: sem limite de 40 passos. O agente só para quando
+     * termina, quando precisa de decisão do usuário, quando a mesma
+     * chamada se repete 3 vezes com o mesmo resultado (laço) ou
+     * quando o limite de 5 correções de compilação acaba. Cada passo
+     * é guardado em TaskResume para continuar de onde parou.
      */
     suspend fun runToolAttempt(
         attemptProvider: Provider,
@@ -2662,75 +2863,157 @@ fun ChatApp() {
         history: List<ChatMessage>,
         folderContext: String,
         extraWebContext: String,
-        tools: org.json.JSONArray
+        tools: org.json.JSONArray,
+        convId: String = "",
+        userRequest: String = "",
+        resume: TaskResume.Snapshot? = null
     ): Triple<String, String?, Int>? {
-        val key = store.getKey(attemptProvider.id).orEmpty()
-        countUsage(attemptProvider.id)
+        var curProvider = attemptProvider
+        var curModel = attemptModel
         val wireTail = mutableListOf<org.json.JSONObject>()
-        val maxSteps = 40
-        var steps = 0
+        if (resume != null) {
+            wireTail.addAll(
+                TaskResume.sanitizedWireTail(resume.wireTailList())
+            )
+        }
+        var steps = resume?.steps ?: 0
+        var fixPending = resume?.fixPending ?: false
+        var branch = resume?.branch.orEmpty()
+        var prNumber = resume?.prNumber ?: 0
+        var watchBranch = ""
+        if (branch.isNotBlank() && prNumber > 0) watchBranch = branch
+        var nudges = 0
+        val recentResults = mutableListOf<String>()
+
+        fun saveSnapshot(status: String, note: String = "") {
+            if (convId.isBlank()) return
+            val arr = org.json.JSONArray()
+            for (item in TaskResume.trimForStorage(wireTail)) {
+                arr.put(item)
+            }
+            TaskResume.save(
+                context,
+                TaskResume.Snapshot(
+                    convId = convId,
+                    userRequest = userRequest,
+                    providerId = curProvider.id,
+                    model = curModel,
+                    wireTail = arr.toString(),
+                    steps = steps,
+                    fixPending = fixPending,
+                    branch = branch,
+                    prNumber = prNumber,
+                    status = status,
+                    note = note,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+
+        fun clearSnapshot() {
+            if (convId.isNotBlank()) TaskResume.clear(context)
+        }
+
+        saveSnapshot("rodando")
         while (true) {
             streamingText = ""
             val pendingDelta = StringBuilder()
             var lastFlushMs = 0L
-            var text = ""
-            var calls: List<com.cysarnujon.chat.net.ToolCall> = emptyList()
-            var errorText: String? = null
-            var errorCode = 0
-            try {
-                ChatApi.streamChat(
-                    provider = attemptProvider,
-                    apiKey = key,
-                    accountId = store.getExtra(attemptProvider.id),
-                    model = attemptModel,
-                    agent = freshAgent(),
-                    history = history,
-                    webSearch = webSearch,
-                    folderContext = folderContext,
-                    temperature = temperature,
-                    memoryText = memoryText,
-                    brainText = brainText(),
-                    extraWebContext = extraWebContext,
-                    tools = tools,
-                    wireTail = wireTail
-                ).collect { event ->
-                    when (event) {
-                        is StreamEvent.Delta -> {
-                            pendingDelta.append(event.text)
-                            val nowMs = System.currentTimeMillis()
-                            if (nowMs - lastFlushMs >= 60L) {
-                                lastFlushMs = nowMs
-                                streamingText += pendingDelta.toString()
-                                pendingDelta.clear()
-                            }
-                        }
-                        is StreamEvent.ToolCalls -> calls = event.calls
-                        is StreamEvent.Done -> text = event.fullText
-                        is StreamEvent.Error -> {
-                            errorText = event.messagePt
-                            errorCode = event.code
-                        }
+            val outcome = streamWithRetry(
+                baseProvider = curProvider,
+                baseModel = curModel,
+                history = history,
+                folderContext = folderContext,
+                extraWebContext = extraWebContext,
+                tools = tools,
+                wireTail = wireTail,
+                onDelta = { chunk ->
+                    pendingDelta.append(chunk)
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - lastFlushMs >= 60L) {
+                        lastFlushMs = nowMs
+                        streamingText += pendingDelta.toString()
+                        pendingDelta.clear()
                     }
+                },
+                onReset = {
+                    pendingDelta.clear()
+                    streamingText = ""
                 }
-            } catch (e: Exception) {
-                if (steps == 0) return null
-                return Triple("", e.message ?: "erro de rede", 0)
-            }
+            )
             if (pendingDelta.isNotEmpty()) {
                 streamingText += pendingDelta.toString()
                 pendingDelta.clear()
             }
+            if (outcome.provider.id != curProvider.id ||
+                outcome.model != curModel
+            ) {
+                curProvider = outcome.provider
+                curModel = outcome.model
+                saveSnapshot("rodando")
+            }
+            val text = outcome.text
+            val calls = outcome.calls
+            val errorText = outcome.errorText
+            val errorCode = outcome.errorCode
             if (errorText != null) {
-                // Modelo que não aceita ferramentas: cai para o
-                // modo antigo (JSON) em vez de dar erro.
+                // Modelo que não aceita ferramentas: cai para o modo
+                // antigo (JSON) em vez de dar erro. Falha de rede não
+                // cai: já tentou de novo e trocou de provedor.
                 if (steps == 0 && text.isBlank() &&
                     (errorCode == 400 || errorCode == 404 ||
                         errorCode == 422 || errorCode == 405 ||
-                        errorCode == 501 || errorCode == 0)
-                ) return null
+                        errorCode == 501 ||
+                        (errorCode == 0 &&
+                            !ChatRetry.isNetworkish(errorText)))
+                ) {
+                    clearSnapshot()
+                    return null
+                }
+                streamingText = ""
+                saveSnapshot("interrompida", errorText.take(300))
                 return Triple("", errorText, errorCode)
             }
             if (calls.isEmpty()) {
+                streamingText = ""
+                val mustContinue =
+                    (fixPending || watchBranch.isNotBlank()) &&
+                        nudges < 5 && !attemptedActionJson(text)
+                if (mustContinue) {
+                    nudges++
+                    val nudge = if (fixPending) {
+                        "[Mensagem do aplicativo] A compilação falhou e " +
+                            "o erro com arquivo e linha está no resultado " +
+                            "acima. Não pare: leia o arquivo na linha " +
+                            "indicada, corrija na mesma branch, envie de " +
+                            "novo e aguarde a compilação com " +
+                            "github_aguardar_actions. Só pare se precisar " +
+                            "do usuário ou se o limite de 5 tentativas " +
+                            "foi atingido."
+                    } else {
+                        "[Mensagem do aplicativo] O PR #$prNumber da " +
+                            "branch $watchBranch ainda está em " +
+                            "andamento. Não pare: acompanhe com " +
+                            "github_aguardar_actions branch=$watchBranch " +
+                            "e, se a compilação falhar, corrija sozinho " +
+                            "na mesma branch."
+                    }
+                    if (text.isNotBlank()) {
+                        wireTail.add(
+                            org.json.JSONObject()
+                                .put("role", "assistant")
+                                .put("content", text)
+                        )
+                    }
+                    wireTail.add(
+                        org.json.JSONObject()
+                            .put("role", "user")
+                            .put("content", nudge)
+                    )
+                    saveSnapshot("rodando")
+                    continue
+                }
+                clearSnapshot()
                 return Triple(text, null, 0)
             }
             steps++
@@ -2787,6 +3070,7 @@ fun ChatApp() {
                     .put("tool_calls", toolCallsJson)
             )
             streamingText = ""
+            var repeatStop = ""
             for (c in calls) {
                 val args = try {
                     org.json.JSONObject(c.arguments.ifBlank { "{}" })
@@ -2800,21 +3084,117 @@ fun ChatApp() {
                     c.name, args, result
                 )
                 if (confirmText != null) {
+                    saveSnapshot("aguardando_você", confirmText)
                     return Triple(confirmText, null, 0)
+                }
+                // ---- Estado da tarefa a partir do resultado ----
+                val resBranch = result.optString("branch").trim()
+                when (c.name) {
+                    "github_criar_branch" -> if (resBranch.isNotBlank()) {
+                        branch = resBranch
+                        prNumber = 0
+                        watchBranch = ""
+                        fixPending = false
+                    }
+                    "github_escrever_arquivo", "github_editar_arquivo" -> {
+                        val b = resBranch.ifBlank {
+                            args.optString("branch").ifBlank {
+                                args.optString("ref")
+                            }.trim()
+                        }
+                        if (b.isNotBlank()) branch = b
+                        if (result.optBoolean("ok", false) &&
+                            prNumber > 0 && branch.isNotBlank()
+                        ) {
+                            watchBranch = branch
+                        }
+                    }
+                    "github_abrir_pr" -> if (result.optBoolean("ok", false)) {
+                        val n = result.optInt("numero", 0)
+                        if (n > 0) prNumber = n
+                        if (resBranch.isNotBlank()) branch = resBranch
+                        if (branch.isNotBlank()) watchBranch = branch
+                    }
+                    "github_aguardar_actions", "github_status_pr" -> {
+                        if (!result.optBoolean("aguardando", false)) {
+                            if (c.name == "github_aguardar_actions") {
+                                watchBranch = ""
+                            }
+                            if (result.optBoolean("compilacao_ok", false)) {
+                                fixPending = false
+                                watchBranch = ""
+                            } else if (result.optBoolean(
+                                    "compilacao_falhou", false
+                                )
+                            ) {
+                                fixPending =
+                                    result.optBoolean("pode_corrigir", false) &&
+                                        !result.optBoolean(
+                                            "limite_atingido", false
+                                        )
+                            }
+                        }
+                    }
+                    "github_mesclar_pr" -> if (result.optBoolean("ok", false)) {
+                        fixPending = false
+                        watchBranch = ""
+                        branch = ""
+                        prNumber = 0
+                    }
+                }
+                // ---- Aviso extra para o modelo sobre a compilação ----
+                var content = result.toString()
+                if (result.optBoolean("compilacao_falhou", false)) {
+                    if (result.optBoolean("limite_atingido", false)) {
+                        content += "\n\n[Aplicativo] Limite de " +
+                            GithubTools.BUILD_FIX_LIMIT + " tentativas " +
+                            "automáticas de correção atingido. Pare de " +
+                            "corrigir sozinho e avise claramente o usuário " +
+                            "do erro que sobrou."
+                    } else if (result.optBoolean("pode_corrigir", false)) {
+                        content += "\n\n[Aplicativo] A compilação falhou " +
+                            "(tentativa " + result.optInt("tentativa", 0) +
+                            " de " + GithubTools.BUILD_FIX_LIMIT + "). " +
+                            "Corrija agora o erro com arquivo e linha acima " +
+                            "na mesma branch, envie e chame " +
+                            "github_aguardar_actions. Não pare para pedir " +
+                            "permissão: ele já autorizou a correção."
+                    }
+                } else if (result.optBoolean("compilacao_ok", false)) {
+                    content += "\n\n[Aplicativo] Compilação verde. " +
+                        "Siga para o próximo passo combinado."
                 }
                 wireTail.add(
                     org.json.JSONObject()
                         .put("role", "tool")
                         .put("tool_call_id", c.id)
-                        .put("content", result.toString().take(180_000))
+                        .put("content", content.take(180_000))
                 )
+                // ---- Trava contra laço: mesma chamada e mesmo
+                // resultado 3 vezes (resultados de "ainda rodando"
+                // não contam). ----
+                if (!result.optBoolean("aguardando", false)) {
+                    val sig = c.name + "|" + args.toString() +
+                        "|" + result.toString()
+                    recentResults.add(sig)
+                    while (recentResults.size > 8) {
+                        recentResults.removeAt(0)
+                    }
+                    if (recentResults.count { it == sig } >= 3) {
+                        repeatStop = "Parei para não ficar em laço: " +
+                            "repeti a mesma ação ($c.name) 3 vezes com " +
+                            "o mesmo resultado. " +
+                            result.optString("mensagem").take(300) +
+                            "\nNada mudou desde a primeira vez. " +
+                            "Me diga como quer continuar."
+                        break
+                    }
+                }
+                saveSnapshot("rodando")
             }
-            if (steps >= maxSteps) {
-                return Triple(
-                    "Parei depois de $maxSteps passos de ferramenta " +
-                        "sem terminar. Me diga como quer continuar.",
-                    null, 0
-                )
+            if (repeatStop.isNotBlank()) {
+                clearSnapshot()
+                return Triple(repeatStop, null, 0)
             }
         }
     }
@@ -2822,6 +3202,10 @@ fun ChatApp() {
     /**
      * Uma tentativa com um provedor/modelo. Devolve (texto final, erro, código).
      * Texto parcial com erro volta como final + erro (comportamento da v1.7).
+     *
+     * v3.23.38: usa streamWithRetry (novas tentativas com espera crescente
+     * em 429/503/5xx/rede e troca automática de provedor) e repassa os
+     * dados da tarefa para o loop nativo guardar e retomar.
      */
     suspend fun runAttempt(
         attemptProvider: Provider,
@@ -2829,7 +3213,10 @@ fun ChatApp() {
         history: List<ChatMessage>,
         folderContext: String,
         extraWebContext: String = "",
-        allowTools: Boolean = true
+        allowTools: Boolean = true,
+        convId: String = "",
+        userRequest: String = "",
+        resume: TaskResume.Snapshot? = null
     ): Triple<String, String?, Int> {
         // Modo agente nativo (v3.23.34): primeiro tenta com as
         // ferramentas declaradas (function calling). Só as mesmas
@@ -2863,13 +3250,12 @@ fun ChatApp() {
                 val native = runToolAttempt(
                     attemptProvider, attemptModel, history,
                     folderContext, extraWebContext,
-                    ChatApi.openAiTools(decls)
+                    ChatApi.openAiTools(decls),
+                    convId, userRequest, resume
                 )
                 if (native != null) return native
             }
         }
-        val key = store.getKey(attemptProvider.id).orEmpty()
-        countUsage(attemptProvider.id)
         var finalText = ""
         var errorText: String? = null
         var errorCode = 0
@@ -2884,49 +3270,35 @@ fun ChatApp() {
                 pendingDelta.clear()
             }
         }
-        try {
-            ChatApi.streamChat(
-                provider = attemptProvider,
-                apiKey = key,
-                accountId = store.getExtra(attemptProvider.id),
-                model = attemptModel,
-                agent = freshAgent(),
-                history = history,
-                webSearch = webSearch,
-                folderContext = folderContext,
-                temperature = temperature,
-                memoryText = memoryText,
-                brainText = brainText(),
-                extraWebContext = extraWebContext
-            ).collect { event ->
-                when (event) {
-                    is StreamEvent.Delta -> {
-                        pendingDelta.append(event.text)
-                        val nowMs = System.currentTimeMillis()
-                        if (nowMs - lastDeltaFlushMs >= 60L) {
-                            lastDeltaFlushMs = nowMs
-                            flushDelta()
-                        }
-                    }
-                    is StreamEvent.Done -> finalText = event.fullText
-                    is StreamEvent.ToolCalls -> Unit
-                    is StreamEvent.Error -> {
-                        errorText = event.messagePt
-                        errorCode = event.code
-                    }
+        val outcome = streamWithRetry(
+            baseProvider = attemptProvider,
+            baseModel = attemptModel,
+            history = history,
+            folderContext = folderContext,
+            extraWebContext = extraWebContext,
+            tools = null,
+            wireTail = null,
+            onDelta = { chunk ->
+                pendingDelta.append(chunk)
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastDeltaFlushMs >= 60L) {
+                    lastDeltaFlushMs = nowMs
+                    flushDelta()
                 }
+            },
+            onReset = {
+                pendingDelta.clear()
+                streamingText = ""
             }
-            flushDelta()
-        } catch (e: Exception) {
-            flushDelta()
-            if (finalText.isEmpty() && streamingText.isNotEmpty()) finalText = streamingText
-            else if (finalText.isEmpty()) {
-                errorText = "Algo deu errado ao falar com o ${attemptProvider.name}. Tente de novo."
-            }
-        }
+        )
+        flushDelta()
+        finalText = outcome.text
+        errorText = outcome.errorText
+        errorCode = outcome.errorCode
         if (finalText.isEmpty() && streamingText.isNotEmpty() && errorText != null) {
             finalText = streamingText
         }
+        if (errorText != null && finalText.isEmpty()) streamingText = ""
         return Triple(finalText, errorText, errorCode)
     }
 
@@ -2934,7 +3306,9 @@ fun ChatApp() {
     fun generateResponse(
         conv: Conversation,
         onAssistantDone: ((String) -> Unit)? = null,
-        extraWebContext: String = ""
+        extraWebContext: String = "",
+        /** Retomada (v3.23.38): tarefa guardada para continuar de onde parou. */
+        resume: TaskResume.Snapshot? = null
     ) {
         if (providerRemoved) {
             addErrorMessage(
@@ -3350,6 +3724,27 @@ fun ChatApp() {
                 PhoneControl.appMapInstruction(),
                 PhoneControl.disabledInstruction(context)
             ).filter { it.isNotBlank() }.joinToString("\n\n")
+            // Retomada (v3.23.38): continua com o mesmo provedor/modelo
+            // guardado quando ele ainda está pronto; senão usa o atual.
+            val resumeSnap = resume
+            val resumeProvider = resumeSnap?.let { snap ->
+                PROVIDERS.firstOrNull { it.id == snap.providerId }
+            }?.takeIf {
+                it.isReady(
+                    store.getKey(it.id), store.getExtra(it.id)
+                )
+            }
+            val startProvider = resumeProvider ?: provider
+            val startModel = if (resumeProvider != null &&
+                !resumeSnap?.model.isNullOrBlank()
+            ) {
+                resumeSnap?.model.orEmpty()
+            } else {
+                effectiveModel
+            }
+            val userRequest = resumeSnap?.userRequest?.takeIf {
+                it.isNotBlank()
+            } ?: history.lastOrNull { it.role == "user" }?.text.orEmpty()
             // Visão do notebook no texto (v3.10): a imagem
             // atual da tela dele entra na requisição quando
             // o modelo aceita imagem; senão, aviso honesto
@@ -3404,7 +3799,7 @@ fun ChatApp() {
                 val hasImage = textHistory.any { msg ->
                     msg.attachments.any { it.isImage }
                 }
-                val models = provider.models
+                val models = startProvider.models
                 when {
                     hasImage && !textModelSeesImage ->
                         models.firstOrNull {
@@ -3412,36 +3807,57 @@ fun ChatApp() {
                                 "vision|-vl|vl-|gemini|gpt-4o|" +
                                     "pixtral|llava"
                             ).containsMatchIn(it.lowercase())
-                        } ?: effectiveModel
+                        } ?: startModel
                     Lista4.thinkMore(context) ->
                         models.firstOrNull {
                             Regex(
                                 "ultra|pro|reason|think|kimi|" +
                                     "deepseek|qwen.*max|550b|120b"
                             ).containsMatchIn(it.lowercase())
-                        } ?: effectiveModel
-                    else -> effectiveModel
+                        } ?: startModel
+                    else -> startModel
                 }
             }
+            streamViaNote = ""
             var (finalText, errorText, errorCode) =
-                runAttempt(provider, routedModel, textHistory, folderContext, attemptContext)
-            var via: String? = if (
-                routedModel != effectiveModel
-            ) {
-                provider.name + " · " + routedModel +
+                runAttempt(
+                    startProvider, routedModel, textHistory,
+                    folderContext, attemptContext,
+                    convId = conv.id, userRequest = userRequest,
+                    resume = resumeSnap
+                )
+            var via: String? = if (streamViaNote.isNotBlank()) {
+                streamViaNote
+            } else if (routedModel != startModel) {
+                startProvider.name + " · " + routedModel +
                     " (modelo certo pra tarefa)"
+            } else if (resumeSnap != null) {
+                startProvider.name + " · " + routedModel +
+                    " (continuando de onde parou)"
             } else null
-            var activeProvider = provider
+            var activeProvider = startProvider
             var activeModel = routedModel
+            if (streamUsedProviderId.isNotBlank() &&
+                streamUsedProviderId != startProvider.id
+            ) {
+                PROVIDERS.firstOrNull {
+                    it.id == streamUsedProviderId
+                }?.let { activeProvider = it }
+                if (streamUsedModel.isNotBlank()) {
+                    activeModel = streamUsedModel
+                }
+            }
             val notebookActions = mutableListOf<String>()
             // Ações feitas pelo modo nativo (v3.23.34) entram
             // aqui para aparecerem junto da mensagem.
             notebookActions.addAll(pendingCallActions.toList())
             pendingCallActions.clear()
             // Troca automática: cota estourada (429) tenta o próximo provedor com chave.
-            if (finalText.isEmpty() && errorCode == 429 && autoFallback) {
+            if (finalText.isEmpty() && errorCode == 429 && autoFallback &&
+                !streamFallbackTried
+            ) {
                 val candidates = PROVIDERS.filter { candidate ->
-                    candidate.id != provider.id &&
+                    candidate.id != startProvider.id &&
                         candidate.isReady(
                             store.getKey(candidate.id), store.getExtra(candidate.id)
                         )
@@ -3811,6 +4227,38 @@ fun ChatApp() {
         }
     }
 
+    /**
+     * Retomada (v3.23.38): continua a tarefa guardada de onde parou,
+     * na mesma conversa e com o mesmo histórico de chamadas.
+     */
+    fun resumeTask(snap: TaskResume.Snapshot) {
+        if (sending) return
+        taskResume = null
+        val conv = conversations.firstOrNull {
+            it.id == snap.convId
+        } ?: Conversation(
+            title = snap.userRequest.take(42)
+                .ifBlank { "Tarefa retomada" }
+        ).also { conversations.add(0, it) }
+        activeConversationId = conv.id
+        // Garante que o pedido original aparece na conversa.
+        if (snap.userRequest.isNotBlank() &&
+            conv.messages.none {
+                it.role == "user" &&
+                    it.text.trim() == snap.userRequest.trim()
+            }
+        ) {
+            conv.messages.add(
+                ChatMessage(role = "user", text = snap.userRequest)
+            )
+        }
+        conv.updatedAt = System.currentTimeMillis()
+        messagesVersion++
+        persistConversations()
+        TaskResume.clear(context)
+        generateResponse(conv, resume = snap)
+    }
+
     fun sendMessage(
         text: String,
         attachments: List<Attachment>,
@@ -3823,6 +4271,23 @@ fun ChatApp() {
     ) {
         val trimmed = text.trim()
         if ((trimmed.isEmpty() && attachments.isEmpty()) || sending) return
+        // Retomada (v3.23.38): "continuar" com tarefa guardada retoma
+        // de onde parou em vez de virar mensagem nova.
+        val pendingResume = taskResume
+        if (pendingResume != null && attachments.isEmpty() &&
+            Regex(
+                "(?i)^(continuar|continua|pode continuar|" +
+                    "retomar|retoma|segue|continue)\\b"
+            ).containsMatchIn(trimmed)
+        ) {
+            resumeTask(pendingResume)
+            return
+        }
+        // Mensagem nova normal: a tarefa antiga guardada não vale mais.
+        if (taskResume != null) {
+            taskResume = null
+            TaskResume.clear(context)
+        }
         // Binário para o GitHub só de anexo dele
         // (v3.23.29): registra os anexos desta
         // mensagem para a proposta usar exatamente
@@ -6082,6 +6547,13 @@ fun ChatApp() {
     fun answerChoice(yes: Boolean) {
         val label = pendingChoiceLabel
         pendingChoiceLabel = ""
+        // Retomada (v3.23.38): ele respondeu; a tarefa guardada que
+        // esperava por isso deixa de valer (a ação segue pelo caminho
+        // normal da confirmação).
+        if (taskResume?.status == "aguardando_você") {
+            taskResume = null
+            TaskResume.clear(context)
+        }
         // Ação genérica guardada (v3.23.28): permissão por
         // ferramenta e afins. Sim executa 1 vez com o sim
         // dele registrado; se a própria ação pedir outra
@@ -8589,6 +9061,53 @@ fun ChatApp() {
                         }
                     }
 
+                    // Retomada (v3.23.38): tarefa guardada no aparelho,
+                    // oferece continuar de onde parou.
+                    val pendingTask = taskResume
+                    if (pendingTask != null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 4.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Tarefa em andamento",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Text(
+                                    when {
+                                        pendingTask.status == "aguardando_você" ->
+                                            "Parei esperando sua resposta: " +
+                                                pendingTask.note.take(160)
+                                        pendingTask.status == "interrompida" ->
+                                            "A conexão caiu no meio de: " +
+                                                pendingTask.userRequest.take(120)
+                                        else ->
+                                            "Parei no meio de: " +
+                                                pendingTask.userRequest.take(120)
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (pendingTask.status != "aguardando_você") {
+                                TextButton(onClick = { resumeTask(pendingTask) }) {
+                                    Text("Continuar")
+                                }
+                            }
+                            IconButton(onClick = {
+                                taskResume = null
+                                TaskResume.clear(context)
+                            }) {
+                                Icon(Icons.Filled.Close, contentDescription = "Descartar tarefa")
+                            }
+                        }
+                    }
                     if (resumeNote.isNotBlank()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

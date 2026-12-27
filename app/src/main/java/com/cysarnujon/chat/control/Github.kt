@@ -429,7 +429,7 @@ object GithubTools {
                 "ler" -> readFile(token, args)
                 "buscar" -> searchCode(token, args)
                 "status", "status_actions", "actions" ->
-                    actionsStatus(token)
+                    actionsStatus(context, token)
                 "prs", "pulls", "prs_abertos" ->
                     GithubAgent.listPrs(context, args)
                 "proposta", "proposta_pendente", "fila" ->
@@ -976,6 +976,215 @@ object GithubTools {
         }
     }
 
+    // ---- Correção automática pelo registro da compilação (v3.23.38) ----
+    // Lê o registro do trabalho que falhou, tira o erro de
+    // compilação com arquivo e linha e guarda quantas tentativas
+    // já foram feitas na branch, com limite de 5.
+
+    const val BUILD_FIX_LIMIT = 5
+
+    /** Registro completo (texto puro) de um trabalho da Actions. */
+    fun jobLog(token: String, jobId: Long): String {
+        if (jobId <= 0) return ""
+        return try {
+            val http = request(
+                token, "GET",
+                "/repos/${repoSlug()}/actions/jobs/$jobId/logs"
+            )
+            if (http.code !in 200..299) "" else http.body
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /** Trabalhos que falharam numa execução (id + nome). */
+    fun failedJobs(
+        token: String,
+        runId: Long
+    ): List<Pair<Long, String>> {
+        if (runId <= 0) return emptyList()
+        return try {
+            val http = request(
+                token, "GET",
+                "/repos/${repoSlug()}/actions/runs/" +
+                    "$runId/jobs?per_page=20"
+            )
+            if (http.code !in 200..299) return emptyList()
+            val jobs = JSONObject(http.body)
+                .optJSONArray("jobs") ?: JSONArray()
+            val out = mutableListOf<Pair<Long, String>>()
+            for (i in 0 until jobs.length()) {
+                val job = jobs.optJSONObject(i) ?: continue
+                if (job.optString("conclusion") ==
+                    "failure"
+                ) {
+                    out.add(
+                        job.optLong("id") to
+                            job.optString("name")
+                    )
+                }
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    /** Tira data/hora e códigos de cor do começo da linha. */
+    private fun cleanLogLine(line: String): String {
+        var s = line.replace(
+            Regex("\u001B\\[[0-9;]*[A-Za-z]"), ""
+        )
+        s = s.replace(
+            Regex(
+                "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:" +
+                    "\\d{2}(\\.\\d+)?Z\\s?"
+            ),
+            ""
+        )
+        return s.trim()
+    }
+
+    /** Erros do compilador com arquivo e linha, sem repetição. */
+    fun compileErrors(log: String): List<String> {
+        val pattern = Regex(
+            "e: (file://)?(\\S+?\\.(?:kt|java)):(\\d+):" +
+                "(\\d+)\\s+(.+)"
+        )
+        val out = LinkedHashSet<String>()
+        for (raw in log.lineSequence()) {
+            val line = cleanLogLine(raw)
+            val m = pattern.find(line) ?: continue
+            val full = m.groupValues[2]
+            val path = if ("/app/" in full) {
+                "app/" + full.substringAfter("/app/")
+            } else {
+                full
+            }
+            val msg = m.groupValues[5].trim().take(220)
+            out.add(
+                "$path:${m.groupValues[3]}:" +
+                    "${m.groupValues[4]}: $msg"
+            )
+            if (out.size >= 15) break
+        }
+        return out.toList()
+    }
+
+    /** Linhas em volta do primeiro erro de compilação. */
+    private fun errorContext(log: String): String {
+        val lines = log.lineSequence()
+            .map { cleanLogLine(it) }
+            .filter { it.isNotEmpty() }
+            .toList()
+        val idx = lines.indexOfFirst {
+            it.startsWith("e: ") &&
+                Regex("\\S+\\.(?:kt|java):\\d+:").containsMatchIn(it)
+        }
+        if (idx < 0) return ""
+        val from = (idx - 3).coerceAtLeast(0)
+        val to = (idx + 6).coerceAtMost(lines.size - 1)
+        return lines.subList(from, to + 1)
+            .joinToString("\n") { it.take(260) }
+            .take(1600)
+    }
+
+    data class BuildReport(
+        val failedSteps: String,
+        val errors: List<String>,
+        val excerpt: String
+    )
+
+    /** Junta trabalho que falhou, erros com arquivo:linha e trecho. */
+    fun buildFailureReport(
+        token: String,
+        runId: Long
+    ): BuildReport {
+        if (runId <= 0) {
+            return BuildReport("", emptyList(), "")
+        }
+        val failed = failedSteps(token, runId)
+        val logs = failedJobs(token, runId)
+            .map { jobLog(token, it.first) }
+            .filter { it.isNotBlank() }
+        val errors = logs.flatMap { compileErrors(it) }
+            .distinct().take(15)
+        var excerpt = logs.asSequence()
+            .map { errorContext(it) }
+            .firstOrNull { it.isNotBlank() } ?: ""
+        if (excerpt.isBlank()) {
+            excerpt = failureLogExcerpt(token, runId)
+        }
+        return BuildReport(failed, errors, excerpt)
+    }
+
+    private fun buildPrefs(context: Context) =
+        context.applicationContext
+            .getSharedPreferences(
+                "github_compilacao", Context.MODE_PRIVATE
+            )
+
+    /**
+     * Conta uma tentativa de correção para este commit.
+     * O mesmo commit visto de novo não conta outra vez;
+     * cada commit novo que falha soma uma.
+     */
+    fun registerBuildFailure(
+        context: Context,
+        branch: String,
+        sha: String
+    ): Int {
+        val b = branch.ifBlank { BRANCH }
+        val prefs = buildPrefs(context)
+        val old = try {
+            JSONObject(
+                prefs.getString("b_$b", "{}") ?: "{}"
+            )
+        } catch (_: Exception) {
+            JSONObject()
+        }
+        val lastSha = old.optString("sha")
+        val oldCount = old.optInt("count", 0)
+        val count = when {
+            sha.isBlank() -> oldCount.coerceAtLeast(1)
+            lastSha == sha -> oldCount.coerceAtLeast(1)
+            else -> oldCount + 1
+        }
+        prefs.edit().putString(
+            "b_$b",
+            JSONObject()
+                .put("sha", sha)
+                .put("count", count)
+                .toString()
+        ).apply()
+        return count
+    }
+
+    /** Tentativas já feitas e último commit que falhou. */
+    fun buildFailures(
+        context: Context,
+        branch: String
+    ): Pair<Int, String> {
+        val b = branch.ifBlank { BRANCH }
+        val raw = buildPrefs(context)
+            .getString("b_$b", "{}") ?: "{}"
+        return try {
+            val o = JSONObject(raw)
+            o.optInt("count", 0) to o.optString("sha")
+        } catch (_: Exception) {
+            0 to ""
+        }
+    }
+
+    fun clearBuildFailures(
+        context: Context,
+        branch: String
+    ) {
+        val b = branch.ifBlank { BRANCH }
+        buildPrefs(context).edit()
+            .remove("b_$b").apply()
+    }
+
     /**
      * Acompanha a compilação sozinha (v3.23.29): depois
      * do envio, consulta até terminar e avisa por
@@ -1088,7 +1297,10 @@ object GithubTools {
         }.apply { isDaemon = true }.start()
     }
 
-    private fun actionsStatus(token: String): JSONObject {
+    private fun actionsStatus(
+        context: Context,
+        token: String
+    ): JSONObject {
         val http = request(
             token, "GET",
             "/repos/${repoSlug()}/actions/runs" +
@@ -1113,21 +1325,31 @@ object GithubTools {
         val title = run.optString("display_title")
         val url = run.optString("html_url")
         val runId = run.optLong("id")
+        val sha = run.optString("head_sha")
         val detail = StringBuilder()
             .append("Compilação: ").append(title)
             .append("\nEstado: ").append(status)
             .append("\nResultado: ")
             .append(conclusion.ifBlank { "ainda rodando" })
             .append("\n").append(url)
+        val extra = JSONObject()
+            .put("detalhe", "")
+            .put("branch", BRANCH)
+            .put("sha", sha)
+            .put("aguardando", status != "completed")
         val message = when {
             status != "completed" ->
                 "A compilação ainda está rodando " +
                     "($status): $title. Diga que está " +
                     "compilando; o aplicativo acompanha " +
                     "sozinho e avisa o resultado. " +
-                    "Não afirme " +
-                    "que publicou ainda."
+                    "Não afirme que publicou ainda. " +
+                    "O campo aguardando é true: espere " +
+                    "com github_aguardar_actions em vez " +
+                    "de repetir a consulta."
             conclusion == "success" -> {
+                clearBuildFailures(context, BRANCH)
+                extra.put("compilacao_ok", true)
                 val release = latestRelease(token)
                 if (release.isNotBlank()) {
                     detail.append("\nÚltima versão: ")
@@ -1143,18 +1365,49 @@ object GithubTools {
                     }
             }
             else -> {
-                val failed = failedSteps(token, runId)
+                val report = buildFailureReport(
+                    token, runId
+                )
+                val failed = report.failedSteps
                 if (failed.isNotBlank()) {
                     detail.append("\nOnde falhou: ")
                         .append(failed)
                 }
-                val excerpt = failureLogExcerpt(
-                    token, runId
-                )
+                if (report.errors.isNotEmpty()) {
+                    detail.append(
+                        "\nErros de compilação:\n"
+                    ).append(
+                        report.errors.joinToString("\n")
+                    )
+                }
+                val excerpt = report.excerpt
                 if (excerpt.isNotBlank()) {
                     detail.append(
                         "\nTrecho do registro:\n"
                     ).append(excerpt)
+                }
+                val attempt = registerBuildFailure(
+                    context, BRANCH, sha
+                )
+                val remaining =
+                    (BUILD_FIX_LIMIT - attempt).coerceAtLeast(0)
+                val limitHit = attempt >= BUILD_FIX_LIMIT
+                extra.put("compilacao_falhou", true)
+                    .put("pode_corrigir", !limitHit)
+                    .put("limite_atingido", limitHit)
+                    .put("tentativa", attempt)
+                    .put("tentativas_restantes", remaining)
+                    .put(
+                        "erros_compilacao",
+                        JSONArray(report.errors)
+                    )
+                val errorsText = if (report.errors
+                        .isNotEmpty()
+                ) {
+                    "\nErros com arquivo e linha:\n" +
+                        report.errors.joinToString("\n")
+                } else {
+                    ""
                 }
                 "A compilação falhou ($conclusion): " +
                     "$title." +
@@ -1162,24 +1415,35 @@ object GithubTools {
                         " Onde falhou: $failed."
                     } else {
                         ""
-                    } +
+                    } + errorsText +
                     if (excerpt.isNotBlank()) {
                         "\nTrecho do registro " +
                             "onde falhou:\n" + excerpt
                     } else {
                         ""
                     } +
-                    " Conte o erro resumido, sem " +
-                    "inventar causa; leia o código e " +
-                    "proponha a correção antes de " +
-                    "enviar qualquer coisa."
+                    if (limitHit) {
+                        " AVISO: já foram $attempt " +
+                            "tentativas automáticas de " +
+                            "correção nesta branch e o " +
+                            "limite é $BUILD_FIX_LIMIT. Pare " +
+                            "de corrigir sozinho e avise " +
+                            "claramente o usuário do erro."
+                    } else {
+                        " Tentativa $attempt de " +
+                            "$BUILD_FIX_LIMIT. Corrija " +
+                            "agora o erro mostrado acima: " +
+                            "leia o arquivo na linha " +
+                            "indicada, corrija e envie na " +
+                            "mesma branch; depois chame " +
+                            "github_aguardar_actions."
+                    }
             }
         }
+        extra.put("detalhe", detail.toString())
         return result(
             true, message,
-            JSONObject()
-                .put("detalhe", detail.toString())
-                .put("falar", message.take(500))
+            extra.put("falar", message.take(500))
         )
     }
 

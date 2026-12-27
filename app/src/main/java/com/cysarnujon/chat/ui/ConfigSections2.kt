@@ -419,8 +419,11 @@ fun AnswersSection(
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
             )
             Text(
-                "Se a cota estourar (erro 429), tenta o próximo provedor com " +
-                    "chave salva e mostra na conversa quem respondeu.",
+                "Se o provedor ficar sobrecarregado (503), sem cota (429), " +
+                    "com outro erro 5xx ou a internet cair, o aplicativo " +
+                    "tenta de novo com espera crescente (2s, 5s, 10s, 20s) e, " +
+                    "se continuar falhando, troca para o próximo provedor com " +
+                    "chave salva, mostrando na conversa quem respondeu.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -6,6 +6,23 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.38
+O agente agora vai até o fim sozinho, do jeito que você pediu. **Saiu o limite de
+40 passos** do modo agente: ele continua até terminar ou até precisar de uma
+decisão sua, e só para sozinho se repetir a mesma ação 3 vezes com o mesmo
+resultado, com aviso claro de que parou para não ficar em laço. Quando o provedor
+está **sobrecarregado (503), sem cota (429), com outro erro 5xx ou a internet
+cai**, o aplicativo tenta de novo com espera crescente (2s, 5s, 10s, 20s) e
+mostra na tela que está tentando; se continuar falhando, troca para outro
+provedor pronto (com chave salva) antes de mostrar erro. No GitHub, quando a
+compilação falha, ele **lê o registro do trabalho que falhou, tira o erro de
+compilação com arquivo e linha, corrige e envia de novo na mesma branch** até
+ficar verde, com limite de 5 tentativas e aviso claro se não conseguir. E o
+**progresso da tarefa** (último pedido, histórico de chamadas e resultados,
+branch e PR) fica guardado no aparelho: se o aplicativo fechar ou a internet
+cair, ao reabrir aparece o aviso "Tarefa em andamento" com o botão Continuar, e
+digitar "continuar" também retoma. Os 5 itens desativados continuam desativados
+e o seu Sim para ação sensível e para mesclar continua.
 ## Novidades da v3.23.37
 O agente agora entende o pedido **como numa conversa** e faz a coisa inteira, não
 só uma linha de título. A instrução dele ganhou um **mapa curto do próprio Chat**:

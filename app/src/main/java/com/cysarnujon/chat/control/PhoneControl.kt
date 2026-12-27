@@ -2567,10 +2567,14 @@ object PhoneControl {
                     "Espera a compilação do Actions de um commit " +
                         "terminar (até uns 4 minutos por chamada) e " +
                         "devolve o resultado: deu certo, ou onde " +
-                        "falhou com o trecho do registro. Passe branch " +
-                        "ou sha; sem nada, usa a main. Se ainda " +
-                        "estiver rodando, chame de novo para continuar " +
-                        "esperando.",
+                        "falhou, com os erros de compilação em " +
+                        "arquivo:linha e o trecho do registro. Passe " +
+                        "branch ou sha; sem nada, usa a main. Se ainda " +
+                        "estiver rodando (aguardando=true), chame de " +
+                        "novo. Se falhou e pode_corrigir=true, corrija " +
+                        "na mesma branch e chame de novo (limite de 5 " +
+                        "tentativas; com limite_atingido=true pare e " +
+                        "avise o usuário).",
                     JSONObject()
                         .put("branch", strProp("Branch do commit"))
                         .put("sha", strProp("Commit exato (opcional)"))
@@ -2890,13 +2894,22 @@ object PhoneControl {
             "com github_ler, sem cortes: a página padrão traz 120.000 " +
             "caracteres e max_chars vai até 400.000, use linha_inicio " +
             "para continuar) → github_abrir_pr → " +
-            "github_aguardar_actions (espera a compilação e mostra o " +
-            "que falhou) → se falhou, leia o trecho do erro, corrija " +
-            "na mesma branch com github_editar_arquivo e espere de " +
-            "novo → quando ficar verde, github_mesclar_pr (ação " +
+            "github_aguardar_actions (espera a compilação e devolve " +
+            "os erros de compilação com arquivo e linha) → se falhou " +
+            "e o resultado disser pode_corrigir=true, corrija AGORA " +
+            "na mesma branch com github_editar_arquivo (leia o " +
+            "arquivo na linha indicada antes) e chame " +
+            "github_aguardar_actions de novo, sozinho, até ficar " +
+            "verde; o limite é 5 tentativas automáticas por branch e, " +
+            "se limite_atingido=true, pare e avise o usuário com o " +
+            "erro que sobrou → quando ficar verde, github_mesclar_pr (ação " +
             "sensível: o aplicativo pergunta Sim; só peça o Sim uma " +
             "vez, no fim). Trabalhe sozinho até terminar, sem " +
-            "perguntar a cada passo, e mostre só o resultado final " +
+            "perguntar a cada passo: não pare enquanto a compilação " +
+            "estiver aguardando (campo aguardando=true) — chame " +
+            "github_aguardar_actions de novo; só pare quando " +
+            "terminar, quando precisar do Sim dele ou quando um " +
+            "aviso do aplicativo disser para parar. Mostre só o resultado final " +
             "com o que mudou, o número da versão e o link. Subir " +
             "versão na mesma branch: versionName/versionCode em " +
             "app/build.gradle.kts, lista de versões e aviso novo em " +

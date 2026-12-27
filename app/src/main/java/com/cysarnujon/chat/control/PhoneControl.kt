@@ -2831,8 +2831,9 @@ object PhoneControl {
             "verdade no arquivo de hoje e, antes de " +
             "mostrar a proposta, confira se fez " +
             "todos os pontos juntos do pedido (no " +
-            "Chat: item na lista, título, bloco ao " +
-            "tocar, subir versão e registrar em " +
+            "Chat: botão na lista que abre, título " +
+            "no cabeçalho, tela que abre ao tocar, " +
+            "subir versão e registrar em " +
             "Avisos e Versões na mesma proposta); " +
             "6. errou, deu 404 ou bateu em " +
             "limitação: identifique o motivo, tente " +
@@ -2900,6 +2901,62 @@ object PhoneControl {
             "versão na mesma branch: versionName/versionCode em " +
             "app/build.gradle.kts, lista de versões e aviso novo em " +
             "Avisos.kt, README.md e MARCOS.md."
+
+    /**
+     * Pedido em linguagem natural e mapa do próprio Chat
+     * (v3.23.37). O método vale em qualquer repositório; o
+     * mapa do Chat é atalho só quando o repositório escolhido
+     * é o próprio Chat.
+     */
+    fun appMapInstruction(): String =
+        "\nPedido em linguagem natural (vale em qualquer repositório): " +
+            "ele pede como numa conversa, sem detalhe técnico. Antes " +
+            "de propor, entenda o que ele quer VER e USAR (a aba que " +
+            "aparece e abre, a tela que funciona, o botão que responde) " +
+            "e procure no código como uma funcionalidade parecida já " +
+            "foi feita: busque por nomes e padrões (no Chat, por " +
+            "exemplo, \"SidebarTab(\", \"onTabChange(\", \"when (tab)\"; " +
+            "em outro projeto, o nome da tela, do botão ou da seção) e " +
+            "copie o padrão inteiro, não uma linha parecida. Liste os " +
+            "pontos que o pedido exige naquele projeto (numa aba: " +
+            "botão na lista que abre, título no cabeçalho, tela ou " +
+            "conteúdo que aparece ao tocar, e versão/registro quando o " +
+            "projeto pede) e só proponha quando TODOS estiverem " +
+            "feitos. Uma linha de título, um texto que já existia ou " +
+            "um arquivo .md não são a funcionalidade pronta. Pedido " +
+            "ambíguo: escolha a leitura que ele reconheceria como " +
+            "\"apareceu e funciona\", nunca a mudança mínima. Antes de " +
+            "mostrar a proposta, confira nela mesma cada ponto (na aba: " +
+            "tem botão que abre, tem título e tem ramo de tela?). Se a " +
+            "ferramenta recusar ou der erro, leia o motivo e o padrão " +
+            "que ela ensina e refaça a proposta completa; nunca mande " +
+            "só o título. " +
+            "\nMapa do Chat (atalho SÓ quando o repositório escolhido é " +
+            "o próprio Chat; em outro repositório o mapa é montado na " +
+            "hora, listando a raiz e as pastas e lendo o README e a " +
+            "configuração): abas da barra lateral em ui/Sidebar.kt " +
+            "(app/src/main/java/com/cysarnujon/chat/). SidebarTab(...) " +
+            "é o botão da lista; a lista fica no ramo \"conversas\" do " +
+            "when (tab) do corpo (Equipe, Grupos, Tópicos) e no ramo " +
+            "\"configuracoes\" (cada botão com onTabChange(\"id\")). O " +
+            "when (tab) do cabeçalho é só o título. O when (tab) do " +
+            "corpo é o conteúdo que abre ao tocar (\"id\" -> { " +
+            "SuaSecao() }); o else do corpo é a Personalização. O " +
+            "estado sidebarTab fica em MainActivity.kt e passa como " +
+            "tab/onTabChange. Telas próprias ficam em ui/ " +
+            "(ConfigSections*.kt, Aparencia.kt, Theme.kt, Avisos.kt, " +
+            "ActionsPage.kt, Lista4Screens.kt, Lista6Screens.kt) e a " +
+            "lógica em control/ (PhoneControl.kt, Github.kt, " +
+            "GithubAgent.kt, AgentTeam.kt, Notebook.kt, Lista4.kt, " +
+            "Lista6.kt). Versão e registro: app/build.gradle.kts " +
+            "(versionCode/versionName), ui/Avisos.kt (lista de versões " +
+            "e aviso novo no topo), README.md (Novidades da vX) e " +
+            "MARCOS.md. Ferramentas e instruções: PhoneControl.kt " +
+            "(execute, toolDeclarations, lista4Instruction, " +
+            "systemInstruction) e MainActivity.kt (agentContext, " +
+            "nativeAllowed). MainActivity.kt (13 mil linhas) é o app " +
+            "inteiro (estado, conversa, chamada e navegação): busque " +
+            "antes e leia por partes."
 
     /**
      * Interpretar e associar comandos (v3.2 — lista dele após
@@ -2981,6 +3038,7 @@ object PhoneControl {
             interpretationInstruction() +
             finishAndSharedInstruction() +
             lista4Instruction() +
+            appMapInstruction() +
             CallModes.instruction() +
             callStateInstruction(context)
 

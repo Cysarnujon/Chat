@@ -1242,6 +1242,110 @@ object GithubTools {
         }
     }
 
+    // ---- Conferência de aba/tela/botão (v3.23.37) ----
+    // Pedido em linguagem natural não pode virar só uma linha
+    // de título ("id" -> "Nome"): isso não cria botão nem
+    // tela. A conferência olha o código novo e o resultado
+    // final da proposta, sem depender de o pedido ter vindo
+    // com detalhe técnico.
+    private fun tabTitleIds(code: String): List<String> =
+        Regex("\"([A-Za-z0-9_]+)\"\\s*->\\s*\"[^\"]+\"")
+            .findAll(code).map { it.groupValues[1] }
+            .distinct().toList()
+
+    private fun tabOpenerIds(code: String): List<String> =
+        Regex("[A-Za-z]*TabChange\\(\\s*\"([A-Za-z0-9_]+)\"")
+            .findAll(code).map { it.groupValues[1] }
+            .distinct().toList()
+
+    private fun hasTabTitle(code: String, id: String): Boolean =
+        Regex("\"" + Regex.escape(id) + "\"\\s*->\\s*\"")
+            .containsMatchIn(code)
+
+    private fun hasTabOpener(code: String, id: String): Boolean =
+        Regex("[A-Za-z]*TabChange\\(\\s*\"" +
+            Regex.escape(id) + "\"")
+            .containsMatchIn(code)
+
+    private fun hasTabBranch(code: String, id: String): Boolean =
+        Regex("\"" + Regex.escape(id) + "\"\\s*->(?!\\s*\")")
+            .containsMatchIn(code)
+
+    /**
+     * Devolve o motivo (com o padrão que ensina) quando a
+     * mudança nova deixa uma aba incompleta: só título, botão
+     * sem tela, tela sem botão ou sem título. Null quando a
+     * mudança está completa ou não mexe em aba.
+     */
+    fun interfaceChangeProblem(
+        addedCode: String,
+        oldCode: String,
+        finalContents: String
+    ): String? {
+        if (addedCode.isBlank()) return null
+        // Só confere em arquivo de abas (quem tem TabChange ou
+        // when (tab)); em outro tipo de tela não se aplica.
+        val tabsFile = finalContents.contains("TabChange(") ||
+            finalContents.contains("when (tab)") ||
+            finalContents.contains("when(tab)")
+        if (!tabsFile) return null
+        val pattern =
+            "Aba no Chat precisa dos 4 pontos juntos: 1) botão na " +
+                "lista, no ramo \"conversas\" ou \"configuracoes\" " +
+                "de ui/Sidebar.kt: SidebarTab(label = \"Nome\", " +
+                "icon = Icons.Filled....) { onTabChange(\"id\") }; " +
+                "2) título no when (tab) do cabeçalho (\"id\" -> " +
+                "\"Nome\"); 3) ramo \"id\" -> { SuaSecao() } no " +
+                "when (tab) do corpo, com a tela em ui/ ou a lógica " +
+                "em control/ (o else do corpo é a Personalização); " +
+                "4) versão e registro na mesma proposta " +
+                "(versionCode/versionName, Avisos.kt, README.md, " +
+                "MARCOS.md). Copie o padrão inteiro de uma aba que " +
+                "já funciona (onTabChange(\"equipe\") e o ramo " +
+                "\"equipe\" -> { EquipeSection(...) }) e refaça."
+        for (id in tabTitleIds(addedCode)) {
+            if (hasTabTitle(oldCode, id)) continue
+            val opener = hasTabOpener(finalContents, id)
+            val branch = hasTabBranch(finalContents, id)
+            if (!opener && !branch) {
+                return "A proposta só acrescenta o título da aba " +
+                    "\"$id\" (uma linha \"id\" -> \"Nome\") e não " +
+                    "cria o botão nem a tela: quem usa não vê a aba. " +
+                    pattern
+            }
+            if (!opener) {
+                return "A proposta tem o título e a tela da aba " +
+                    "\"$id\", mas falta o botão que abre: sem " +
+                    "SidebarTab(...) { onTabChange(\"$id\") } a aba " +
+                    "não aparece na lista. " + pattern
+            }
+            if (!branch) {
+                return "A proposta cria o botão e o título da aba " +
+                    "\"$id\", mas não cria o ramo que abre a tela " +
+                    "(\"$id\" -> { SuaSecao() } no when (tab) do " +
+                    "corpo): o botão apareceria e não abriria nada. " +
+                    pattern
+            }
+        }
+        for (id in tabOpenerIds(addedCode)) {
+            if (hasTabOpener(oldCode, id)) continue
+            if (!hasTabBranch(finalContents, id)) {
+                return "A proposta cria o botão da aba \"$id\" " +
+                    "(onTabChange(\"$id\")), mas não cria o ramo que " +
+                    "abre a tela (\"$id\" -> { SuaSecao() } no " +
+                    "when (tab) do corpo): o botão apareceria e não " +
+                    "abriria nada. " + pattern
+            }
+            if (!hasTabTitle(finalContents, id)) {
+                return "A proposta cria o botão e a tela da aba " +
+                    "\"$id\", mas falta o título no when (tab) do " +
+                    "cabeçalho (\"$id\" -> \"Nome\"): dentro da aba " +
+                    "o cabeçalho mostraria Configurações. " + pattern
+            }
+        }
+        return null
+    }
+
     /**
      * Monta e guarda a proposta. Não envia nada: devolve a
      * proposta para ela mostrar e pedir o Sim dele.
@@ -1310,6 +1414,11 @@ object GithubTools {
             val renameByPath =
                 linkedMapOf<String, String>()
             val wholePaths = mutableSetOf<String>()
+            // v3.23.37: código novo e antigo dos arquivos
+            // tocados, para conferir a aba inteira antes de
+            // mostrar a proposta.
+            val addedCode = StringBuilder()
+            val oldCode = StringBuilder()
             for (edit in edits) {
                 val path = cleanPath(
                     edit.optString("caminho")
@@ -1497,6 +1606,8 @@ object GithubTools {
                     wholePaths.add(path)
                     byPath[path] = content
                     shaByPath[path] = file.sha
+                    addedCode.append('\n').append(content)
+                    oldCode.append('\n').append(file.text)
                     shownParts.add(
                         "Arquivo substituído INTEIRO: " +
                             "$path\nSai inteiro:\n" +
@@ -1663,6 +1774,7 @@ object GithubTools {
                         )
                     }
                     newByPath[path] = content
+                    addedCode.append('\n').append(content)
                     val lines = content.count { it == '\n' } +
                         if (content.endsWith("\n")) 0 else 1
                     shownParts.add(
@@ -1807,10 +1919,36 @@ object GithubTools {
                     )
                 }
                 byPath[path] = current.replace(oldPart, newPart)
+                addedCode.append('\n').append(newPart)
+                oldCode.append('\n').append(current)
                 shownParts.add(
                     "Arquivo: $path\n" +
                         "Sai:\n" + oldPart +
                         "\nEntra:\n" + newPart
+                )
+            }
+            // Conferência antes de mostrar (v3.23.37): pedido de
+            // aba/tela/botão em linguagem natural não pode virar
+            // só uma linha de título. Se faltar botão ou tela, a
+            // recusa ensina o padrão inteiro e nada é enviado.
+            val finalContents = (byPath.values +
+                newByPath.values).joinToString("\n")
+            GithubTools.interfaceChangeProblem(
+                addedCode.toString(),
+                oldCode.toString(),
+                finalContents
+            )?.let { problem ->
+                return result(
+                    false,
+                    problem + " Nada foi enviado.",
+                    JSONObject()
+                        .put("verificado", true)
+                        .put(
+                            "detalhe",
+                            "Proposta recusada: aba " +
+                                "incompleta (só título, ou " +
+                                "faltando botão ou tela)."
+                        )
                 )
             }
             for ((path, content) in byPath) {

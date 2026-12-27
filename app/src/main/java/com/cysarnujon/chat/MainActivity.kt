@@ -3259,8 +3259,9 @@ fun ChatApp() {
                 "de verdade no arquivo de hoje e, " +
                 "antes de mostrar a proposta, confira " +
                 "se fez todos os pontos juntos do " +
-                "pedido (no Chat: item na lista, " +
-                "título, bloco ao tocar, subir versão " +
+                "pedido (no Chat: botão na lista que " +
+                "abre, título no cabeçalho, tela que " +
+                "abre ao tocar, subir versão " +
                 "e registrar em Avisos e Versões na " +
                 "mesma proposta); 6. errou, deu 404 ou " +
                 "bateu em limitação: identifique o " +
@@ -3346,6 +3347,7 @@ fun ChatApp() {
             val attemptContext = listOf(
                 extraWebContext, notebookContext, tvContext,
                 agentContext, focusContext,
+                PhoneControl.appMapInstruction(),
                 PhoneControl.disabledInstruction(context)
             ).filter { it.isNotBlank() }.joinToString("\n\n")
             // Visão do notebook no texto (v3.10): a imagem

@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.37" to "Pedido em linguagem natural: a IA entende o que você pede como numa conversa e faz a coisa inteira, não só uma linha de título. Ela ganhou um mapa curto do próprio Chat (abas em ui/Sidebar.kt: botão SidebarTab/onTabChange na lista, título no when (tab) do cabeçalho e tela no when (tab) do corpo; sidebarTab em MainActivity.kt; telas em ui/ e lógica em control/; versão e registro em app/build.gradle.kts, ui/Avisos.kt, README.md e MARCOS.md; ferramentas em PhoneControl.kt e MainActivity.kt). O mapa é atalho só quando o repositório é o Chat; em outro repositório ela monta o mapa na hora, listando a raiz e as pastas e lendo o README e a configuração. Antes de propor, entende o que você quer ver e usar, busca como uma funcionalidade parecida já foi feita, copia o padrão inteiro e confere todos os pontos juntos. Se a proposta vier só com o título da aba (ou sem botão, ou sem tela), o aplicativo recusa antes de mostrar e ensina o padrão para ela refazer, sem enviar nada. Vale no texto e na chamada de voz. Versão 3.23.37, versionCode 89.",
         "v3.23.36" to "Ações em página própria: o toque em Expandir para ver tudo, agora Ver todas as ações, não expande mais o bloco dentro da conversa (era isso que fechava o aplicativo) e abre uma página em tela cheia com título, botão de voltar, rolagem normal e o detalhe de cada ação ao tocar. Vale para o bloco ao vivo e para o bloco de uma resposta já concluída; o bloco na conversa continua compacto, com rolagem dentro dele. Versão 3.23.36, versionCode 88.",
         "v3.23.35" to "Gemini no modo agente: a assinatura de raciocínio (thought_signature) das chamadas de ferramenta agora é guardada e devolvida igual em cada rodada, no mesmo formato do provedor (extra_content.google.thought_signature no OpenRouter e thoughtSignature no formato nativo). Sem ela o Gemini recusava a rodada seguinte com 400 (Function call is missing a thought_signature). Quando o provedor não manda a assinatura, nada é inventado, e os outros modelos (Groq, OpenRouter com outros modelos etc.) continuam iguais. Busca do Gemini com googleSearch e chamada ao vivo conferidas: não precisam do campo. Versão 3.23.35, versionCode 87.",
         "v3.23.34" to "Agente que faz no GitHub: o aplicativo agora fala com a IA do jeito que os agentes de verdade falam (function calling nativo): ela pede a ferramenta pelo nome, o aplicativo executa, devolve o resultado real e ela continua até terminar, em vez de escrever JSON no texto. Com isso ela cria branch, cria e edita arquivos de verdade (lendo antes o trecho exato, sem cortes: 120.000 caracteres por página, até 400.000), commita, abre o pull request, acompanha a compilação até ficar verde, lê o erro e corrige na mesma branch quando falha, e mescla quando você toca em Sim. Só a mesclagem pede o seu Sim. Se o modelo não aceitar ferramentas, o chat continua no modo antigo. Os 5 desativados e o resto do aplicativo iguais.",
@@ -299,6 +300,36 @@ fun AvisosSection(
         return
     }
 
+    Aviso(
+        "Pedido em linguagem natural e aba inteira (v3.23.37)",
+        "Agora a IA entende o pedido como numa " +
+            "conversa e faz a coisa inteira. Ela " +
+            "ganhou um mapa curto do próprio Chat: " +
+            "onde ficam as abas da barra lateral " +
+            "(o botão na lista, o título no " +
+            "cabeçalho e a tela que abre ao tocar), " +
+            "onde ficam as versões e Avisos, as " +
+            "ferramentas e o que cada arquivo grande " +
+            "faz. Esse mapa é atalho só quando o " +
+            "repositório é o Chat; em qualquer outro " +
+            "projeto ela monta o mapa na hora, " +
+            "listando as pastas, lendo o README e a " +
+            "configuração. Antes de propor, ela " +
+            "entende o que você quer ver e usar, " +
+            "procura como algo parecido já foi " +
+            "feito, copia o padrão inteiro e confere " +
+            "todos os pontos juntos (numa aba: botão " +
+            "que abre, título e tela). Uma linha de " +
+            "título ou um arquivo .md não valem como " +
+            "a funcionalidade pronta. E se a proposta " +
+            "vier só com o título (ou sem botão, ou " +
+            "sem tela), o aplicativo recusa antes de " +
+            "mostrar e ensina o padrão inteiro para " +
+            "ela refazer; nada é enviado. Vale no " +
+            "texto e na chamada de voz. O resto do " +
+            "aplicativo continua igual. Versão " +
+            "3.23.37, versionCode 89."
+    )
     Aviso(
         "Ações em página própria (v3.23.36)",
         "Corrigido o fechamento do aplicativo " +

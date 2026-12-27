@@ -311,6 +311,12 @@ object GithubAgent {
         if (readErr != null) return readErr
         val sha = args.optString("sha").trim()
             .takeIf { it.isNotBlank() } ?: remote?.sha
+        // v3.23.37: pedido de aba não pode virar só título.
+        GithubTools.interfaceChangeProblem(
+            text, remote?.text.orEmpty(), text
+        )?.let { problem ->
+            return fail(problem + " Nada foi salvo.")
+        }
         return putFile(
             token, path, branch, text, sha,
             args.optString("mensagem_commit")
@@ -404,6 +410,9 @@ object GithubAgent {
         }
         var text = remote.text
         val applied = mutableListOf<String>()
+        // v3.23.37: junta o que entrou para conferir a aba
+        // inteira (botão, título e tela) antes de salvar.
+        val addedParts = StringBuilder()
         edits.forEachIndexed { index, edit ->
             val number = index + 1
             val rawFind = pick(
@@ -453,6 +462,7 @@ object GithubAgent {
             }
             text = if (todas) text.replace(find, replace)
             else text.replaceFirst(find, replace)
+            addedParts.append('\n').append(replace)
             applied.add(
                 "alteração $number: $count troca" +
                     (if (count > 1) "s" else "")
@@ -466,6 +476,11 @@ object GithubAgent {
         }
         if (GithubTools.looksSecret(token, text)) {
             return GithubTools.secretRefusal()
+        }
+        GithubTools.interfaceChangeProblem(
+            addedParts.toString(), remote.text, text
+        )?.let { problem ->
+            return fail(problem + " Nada foi salvo.")
         }
         val out = putFile(
             token, path, branch, text, remote.sha,

@@ -6,6 +6,21 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.37
+O agente agora entende o pedido **como numa conversa** e faz a coisa inteira, não
+só uma linha de título. A instrução dele ganhou um **mapa curto do próprio Chat**:
+onde ficam as abas da barra lateral (`ui/Sidebar.kt`: o botão na lista com
+`SidebarTab`/`onTabChange`, o título no `when (tab)` do cabeçalho e a tela no
+`when (tab)` do corpo; o estado `sidebarTab` em `MainActivity.kt`), onde ficam as
+versões e Avisos, as ferramentas e o que cada arquivo grande faz. Esse mapa é
+atalho só quando o repositório é o Chat; em qualquer outro projeto ela monta o
+mapa na hora, listando a raiz e as pastas e lendo o README e a configuração.
+Antes de propor, ela entende o que você quer ver e usar, procura como uma
+funcionalidade parecida já foi feita, copia o padrão inteiro e confere todos os
+pontos juntos (numa aba: botão que abre, título no cabeçalho e tela que abre ao
+tocar, mais a versão e o registro). Se a proposta vier só com o título da aba
+(ou sem botão, ou sem tela), o aplicativo **recusa antes de mostrar** e ensina o
+padrão inteiro para ela refazer; nada é enviado. Vale no texto e na chamada de voz.
 ## Novidades da v3.23.36
 Corrigido o fechamento do aplicativo ao tocar em **Expandir para ver tudo** no
 bloco de ações da resposta. O bloco crescia sem limite dentro da lista da

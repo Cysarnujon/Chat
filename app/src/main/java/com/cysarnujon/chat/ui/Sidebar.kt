@@ -716,6 +716,16 @@ fun SidebarContent(
                     UpdateSection()
                 }
 
+                "oi" -> {
+                    Text(
+                        "Oi!",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp)
+                    )
+                }
+
                 "avisos" -> {
                     AvisosSection(
                         store = store, keyVersion = keyVersion,

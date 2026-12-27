@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.33" to "Agente Código aprendeu a encontrar as coisas em qualquer projeto, no Chat ou em outro repositório: antes de falar qualquer coisa, lista a raiz e as pastas, lê o README e os arquivos de configuração, busca pelo nome da tela, função ou texto com as linhas que voltam em vez de inventar caminho, lê arquivo grande por partes até achar o trecho exato, só propõe depois de conferir o trecho de verdade e todos os pontos juntos do pedido, e se der erro ou 404 identifica o motivo e tenta outro caminho até o fim, sem parar perguntando e sem misturar erro velho com leitura que deu certo. Vale no texto, na chamada comum e na chamada ao vivo. Memória, Cérebro e o seu Sim para ação sensível e para enviar correção pelo GitHub iguais.",
         "v3.23.32" to "Avisos do agente Tópicos fora da conversa: erro ao organizar, quantas mensagens faltam, quando tenta de novo e terminei de organizar com quantos assuntos não entram mais na conversa, nem na organização automática nem na pedida por você, no texto e nas chamadas. Esses avisos ficam guardados no aparelho e aparecem na aba Tópicos da barra lateral, mais novo primeiro, com data e hora. O erro continua registrado no Não consegui também, a organização continua por trás do mesmo jeito, e perguntar se já organizou continua respondendo o estado. Conversa, chamada, GitHub com o seu Sim, pesquisa sem pedir permissão e os 5 desativados iguais.",
         "v3.23.31" to "Pesquisa sem pedir permissão: com o navegador ativado, pesquisa comum e pesquisa profunda rodam direto, sem pergunta de sim ou não, sem botão Sim e Não e sem confirmação pendente; saiu a confirmação por chavinha, por regra do Cérebro e o plano com aprovação da pesquisa profunda, que agora mostra o plano no detalhe da execução e já pesquisa. Quando pesquisar: pergunta que ela sabe responder, responde direto sem pesquisar; só pesquisa fato atual, preço, notícia ou link, ou quando você pede para pesquisar, e responde com o que achou e as fontes. Vale no texto, na chamada comum e na chamada ao vivo. O seu Sim para ação sensível e para enviar correção pelo GitHub continua, e os 5 desativados continuam desativados.",
         "v3.23.30" to "5 itens desativados a seu pedido, parando de valer de verdade e registrados aqui em Avisos: 1. Comandos ativos desativado, as chavinhas não bloqueiam mais nada. 2. Permissões desativado, livre, perguntar e bloqueado por ferramenta não valem mais; o seu Sim para ação sensível e para enviar correção pelo GitHub continua. 3. Controlar celular desativado, ela não toca, não escreve, não abre aplicativo e não vê a tela. 4. Notebook desativado, ela não manda comando para o notebook; pareamento salvo continua guardado. 5. TV desativada, ela não controla a TV; pareamento salvo continua guardado. Dispositivos saiu das Configurações por ficar vazio. Bolinha da chamada, notificações, Ei Chat e e-mail para o Trevor continuam, agora em Configurações, Voz. Conversa, chamada, GitHub com o seu Sim, agentes, Cérebro, Avisos e atualização iguais.",
@@ -294,6 +295,38 @@ fun AvisosSection(
         }
         return
     }
+
+    Aviso(
+        "Agente Código encontra as coisas (v3.23.33)",
+        "O agente Código aprendeu a encontrar as " +
+            "coisas em qualquer projeto, no Chat ou " +
+            "em outro repositório escolhido em " +
+            "Configurações, GitHub, a seu pedido. " +
+            "Ele monta o mapa do projeto na hora: " +
+            "1. lista a raiz e as pastas antes de " +
+            "falar qualquer coisa; 2. lê o README e " +
+            "os arquivos de configuração; 3. busca " +
+            "pelo nome da tela, função ou texto com " +
+            "as linhas que voltam, em vez de " +
+            "inventar caminho; 4. lê arquivo grande " +
+            "por partes até achar o trecho exato; " +
+            "5. só propõe depois de conferir o " +
+            "trecho de verdade e todos os pontos " +
+            "juntos do pedido; 6. se der erro ou " +
+            "404, identifica o motivo e tenta outro " +
+            "caminho até o fim, sem parar " +
+            "perguntando e sem misturar erro velho " +
+            "com leitura que deu certo.\n" +
+            "Vale no texto, na chamada comum e na " +
+            "chamada ao vivo. Resposta direta com o " +
+            "resultado, sem resumo confuso.\n" +
+            "O que continua igual: memória, " +
+            "Cérebro, o seu Sim para ação sensível " +
+            "e para enviar correção pelo GitHub, " +
+            "pesquisa sem pedir permissão, os 5 " +
+            "itens desativados e os avisos do " +
+            "Tópicos na aba Tópicos."
+    )
 
     Aviso(
         "Avisos do Tópicos na aba Tópicos (v3.23.32)",

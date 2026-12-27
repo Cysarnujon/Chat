@@ -2933,7 +2933,44 @@ fun ChatApp() {
                 "token está salvo " +
                 "em Configurações, na seção GitHub; nunca " +
                 "diga que não tem acesso sem antes usar " +
-                "github_ler. Corrigir o aplicativo: leia o " +
+                "github_ler. Em qualquer repositório " +
+                "escolhido, monte o mapa na hora: 1. " +
+                "antes de falar qualquer coisa sobre o " +
+                "repositório, liste a raiz e as pastas " +
+                "relevantes com github_ler; 2. leia o " +
+                "README e os arquivos de configuração " +
+                "para entender a estrutura antes de " +
+                "propor; 3. busque pelo nome da tela, " +
+                "função ou texto com a busca que " +
+                "devolve linhas e contexto, em vez de " +
+                "inventar caminho, e nunca afirme que " +
+                "pasta ou arquivo não existe sem ter " +
+                "listado e buscado; 4. leia arquivo " +
+                "grande por partes, com linha_inicio e " +
+                "quantidade_linhas, até achar o trecho " +
+                "exato, nunca invente trecho; 5. só " +
+                "proponha depois de conferir o trecho " +
+                "de verdade no arquivo de hoje e, " +
+                "antes de mostrar a proposta, confira " +
+                "se fez todos os pontos juntos do " +
+                "pedido (no Chat: item na lista, " +
+                "título, bloco ao tocar, subir versão " +
+                "e registrar em Avisos e Versões na " +
+                "mesma proposta); 6. errou, deu 404 ou " +
+                "bateu em limitação: identifique o " +
+                "motivo, tente outro caminho sozinho e " +
+                "continue até o fim, sem parar " +
+                "perguntando qual ele prefere, sem " +
+                "oferecer lista de opções no fim e sem " +
+                "misturar erro velho da conversa com " +
+                "leitura que acabou de dar certo; se a " +
+                "leitura deu certo, o token está " +
+                "funcionando, não sugira conferir " +
+                "token nem mexer em workflow. Resposta " +
+                "direta com o resultado do que ele " +
+                "pediu, sem resumo confuso e sem " +
+                "próximo passo inventado. Corrigir o " +
+                "aplicativo: leia o " +
                 "código, proponha mostrando o que muda " +
                 "(alteracoes é lista JSON: correção é " +
                 "caminho, trecho_atual exato e " +

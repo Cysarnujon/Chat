@@ -218,10 +218,6 @@ object PhoneControl {
     @Volatile
     private var pendingSkillProposal: JSONObject? = null
 
-    /** Consulta de pesquisa profunda aguardando o "Sim" dele. */
-    @Volatile
-    private var pendingResearchQuery: String? = null
-
     /** Ele recusou a proposta de habilidade: nada é salvo. */
     fun cancelSkillProposal() {
         pendingSkillProposal = null
@@ -229,16 +225,6 @@ object PhoneControl {
         if (key != null && (key.startsWith("propor_habilidade") ||
                 key.startsWith("propor_correcao_habilidade"))
         ) {
-            pendingSensitiveKey = null
-            pendingSensitiveAt = 0L
-            userConfirmed.set(false)
-        }
-    }
-
-    /** Ele recusou o plano de pesquisa: nada é pesquisado. */
-    fun cancelResearchProposal() {
-        pendingResearchQuery = null
-        if (pendingSensitiveKey?.startsWith("pesquisa_profunda") == true) {
             pendingSensitiveKey = null
             pendingSensitiveAt = 0L
             userConfirmed.set(false)
@@ -569,7 +555,6 @@ object PhoneControl {
         pendingSensitiveAt = 0L
         userConfirmed.set(false)
         pendingSkillProposal = null
-        pendingResearchQuery = null
         lastActionAt = 0L
         setControlling(false, "")
     }
@@ -586,7 +571,6 @@ object PhoneControl {
         pendingSensitiveAt = 0L
         userConfirmed.set(false)
         pendingSkillProposal = null
-        pendingResearchQuery = null
         setControlling(false, "")
     }
 
@@ -838,7 +822,7 @@ object PhoneControl {
         stopped.set(false)
     }
 
-    /** Arma confirmação conferida pelo aplicativo (pesquisa). */
+    /** Arma confirmação sensível conferida pelo aplicativo. */
     fun markPendingConfirmation(key: String) {
         pendingSensitiveKey = key
         pendingSensitiveAt = System.currentTimeMillis()
@@ -1916,14 +1900,16 @@ object PhoneControl {
                         "site vira cartão). Use quando ele pedir " +
                         "pesquisa/link/vídeo ou a resposta depender " +
                         "de informação atual. video=true quando ele " +
-                        "quer vídeo do YouTube. Se a regra dele " +
-                        "exigir confirmação, o aplicativo pede o " +
-                        "Sim antes; só repita confirmado=true " +
-                        "depois do Sim dele.",
+                        "quer vídeo do YouTube. Pesquisa não " +
+                        "pede permissão nem sim ou não: " +
+                        "chame direto quando precisar de fato " +
+                        "atual, preço, notícia ou link, ou " +
+                        "quando ele pedir para pesquisar. " +
+                        "Pergunta que você sabe responder, " +
+                        "responda direto, sem pesquisar.",
                     JSONObject()
                         .put("consulta", strProp("Assunto da pesquisa"))
-                        .put("video", boolProp("true se ele quer vídeo"))
-                        .put("confirmado", confirmed),
+                        .put("video", boolProp("true se ele quer vídeo")),
                     listOf("consulta")
                 )
             )
@@ -2170,24 +2156,18 @@ object PhoneControl {
                 tool(
                     "pesquisa_profunda",
                     "Pesquisa profunda na internet com " +
-                        "plano e fontes: primeiro devolve um " +
-                        "plano curto e pede o sim dele; depois " +
-                        "do sim (confirmado=true), pesquisa " +
-                        "várias consultas derivadas e devolve " +
-                        "fontes numeradas [1] título e " +
-                        "endereço, para você responder " +
-                        "citando as fontes. Use quando ele " +
-                        "pedir pesquisa profunda, comparar " +
-                        "fontes ou conferir de verdade.",
+                        "fontes: pesquisa direto, sem pedir " +
+                        "permissão nem sim ou não, várias " +
+                        "consultas derivadas e devolve fontes " +
+                        "numeradas [1] título e endereço, " +
+                        "para você responder citando as " +
+                        "fontes. Use quando ele pedir " +
+                        "pesquisa profunda, comparar fontes " +
+                        "ou conferir de verdade. Pergunta que " +
+                        "você sabe responder, responda direto, " +
+                        "sem pesquisar.",
                     JSONObject()
-                        .put("consulta", strProp("O que pesquisar"))
-                        .put(
-                            "confirmado",
-                            boolProp(
-                                "true somente depois do sim " +
-                                    "dele para o plano"
-                            )
-                        ),
+                        .put("consulta", strProp("O que pesquisar")),
                     listOf("consulta")
                 )
             )
@@ -2610,10 +2590,12 @@ object PhoneControl {
         "\nLista 4: combinado/horário autorizado = " +
             "registrar_iniciativa; tarefa longa = " +
             "tarefa_segundo_plano; vários passos = plano_tarefa " +
-            "e esperar aprovação; jeito que deu certo = " +
+            "e esperar aprovação, menos pesquisa, que roda " +
+            "direto sem aprovação; jeito que deu certo = " +
             "propor_habilidade/correção, só com Sim; conversa " +
             "antiga = buscar_conversas; comparar fontes = " +
-            "pesquisa_profunda; foco = foco_pesquisa; " +
+            "pesquisa_profunda direto, sem pedir permissão " +
+            "nem sim ou não; foco = foco_pesquisa; " +
             "organizar = organizar_topicos {acao=organizar}; " +
             "\"já organizou?\" = organizar_topicos " +
             "{acao=consultar} (só consulta, não relança); " +
@@ -2726,8 +2708,12 @@ object PhoneControl {
             "dele e só execute confirmado=true depois desse Sim. " +
             "Desligar a chamada quando ele pedir ou se despedir com o " +
             "assunto acabado = encerrar_chamada direto, sem confirmação. " +
-            "Pesquisa/link/vídeo ou fato " +
-            "atual = pesquisar_internet; não invente link nem leia URL. " +
+            "Pesquisa: nunca peça permissão nem sim ou não para " +
+            "pesquisar. Pergunta que você sabe responder, responda " +
+            "direto, sem pesquisar. Só pesquise fato atual, preço, " +
+            "notícia ou link, ou quando ele pedir para pesquisar: " +
+            "pesquisar_internet, e pesquisa profunda direto também; " +
+            "não invente link nem leia URL. " +
             "Modo da chamada = modo_chamada. E-mail/lista para o Trevor = ferramenta " +
             "própria ou navegar_app, sempre com ele conferindo o envio. " +
             "No modo ensinar, explique o passo e espere ele fazer." +
@@ -2761,14 +2747,14 @@ object PhoneControl {
             "mandar_email_trevor {assunto,texto,confirmado}; navegar_app {destino}; " +
             "atualizar_aplicativo {}; listar_pasta {subpasta}; ler_nota {nome}; " +
             "anotar_aprendizado {texto,tipo}; modo_chamada {modo}; " +
-            "pesquisar_internet {consulta,video,confirmado}; " +
+            "pesquisar_internet {consulta,video}; " +
             "encerrar_chamada {}; chamar_agente {agente,tarefa}; " +
             "criar_agente {nome,descricao,instrucoes,confirmado}; " +
             "gerar_avatar_agente {agente,descricao}; tarefa_segundo_plano {titulo,detalhe}; " +
             "registrar_iniciativa {titulo,detalhe}; resumo_do_dia {}; " +
             "propor_habilidade {nome,conteudo,confirmado}; " +
             "propor_correcao_habilidade {nome,conteudo,confirmado}; plano_tarefa {passos}; " +
-            "pesquisa_profunda {consulta,confirmado}; buscar_conversas {consulta}; " +
+            "pesquisa_profunda {consulta}; buscar_conversas {consulta}; " +
             "foco_pesquisa {foco}; organizar_topicos {acao}; " +
             "github_ler {acao,caminho,consulta," +
             "linha_inicio,quantidade_linhas}; " +
@@ -4862,18 +4848,17 @@ object PhoneControl {
     }
 
     /**
-     * Pesquisa profunda (item 7): primeiro plano curto +
-     * precisa_confirmacao; com o sim dele, várias consultas
-     * derivadas no WebSearch e fontes numeradas para citar.
-     * A chavinha confirmar_pesquisa continua respeitada: sem
-     * sim observado, nada é pesquisado.
+     * Pesquisa profunda (item 7): roda direto, sem pedir
+     * permissão nem sim ou não (v3.23.31, pedido dele).
+     * O plano vai no detalhe do cartão de execução, sem
+     * esperar aprovação. Várias consultas derivadas no
+     * WebSearch e fontes numeradas para citar.
      */
     private fun deepResearchTool(
         context: Context,
         args: JSONObject
     ): JSONObject {
         val consulta = args.optString("consulta").trim()
-        val confirmado = args.optBoolean("confirmado", false)
         if (consulta.isBlank()) {
             return result(
                 false,
@@ -4885,63 +4870,10 @@ object PhoneControl {
         if (LearningDiary.looksLikeSecret(consulta)) {
             return secretRefusal("a pesquisa")
         }
-        val key = "pesquisa_profunda:" +
-            consulta.lowercase().take(80)
-        expirePendingSensitive()
-        val approved = confirmado &&
-            pendingResearchQuery.equals(consulta, true) &&
-            pendingSensitiveKey == key &&
-            userConfirmed.get()
-        if (!approved) {
-            pendingResearchQuery = consulta
-            pendingSensitiveKey = key
-            pendingSensitiveAt = System.currentTimeMillis()
-            userConfirmed.set(false)
-            val plano = "1. Pesquisar \"$consulta\" e " +
-                "variações (fontes e comparação).\n" +
-                "2. Juntar as fontes sem repetir.\n" +
-                "3. Responder citando as fontes [1], [2]..."
-            val confirmToggle = CommandToggles.isOn(
-                context, "confirmar_pesquisa"
-            )
-            return result(
-                false,
-                "PLANO DE PESQUISA PROFUNDA (nada " +
-                    "pesquisado ainda):\n" + plano +
-                    (if (confirmToggle) {
-                        "\n(Ele ligou confirmar antes de " +
-                            "pesquisar nas chavinhas.)"
-                    } else {
-                        ""
-                    }) +
-                    "\nConte o plano curto para ele e só " +
-                    "repita pesquisa_profunda com " +
-                    "confirmado=true depois que ele disser " +
-                    "sim/pode.",
-                extra = JSONObject()
-                    .put("precisa_confirmacao", true)
-                    .put("proposta", plano)
-                    .put("verificado", true)
-                    .put(
-                        "falar",
-                        "Vou pesquisar fundo sobre " +
-                            "$consulta: pesquiso a consulta " +
-                            "e variações, junto as fontes " +
-                            "sem repetir e respondo citando " +
-                            "as fontes. Posso pesquisar?"
-                    )
-                    .put(
-                        "origem",
-                        "Plano de pesquisa aguardando o " +
-                            "Sim dele; nada foi pesquisado."
-                    )
-                    .put("detalhe", plano)
-            )
-        }
-        pendingResearchQuery = null
-        pendingSensitiveKey = null
-        pendingSensitiveAt = 0L
-        userConfirmed.set(false)
+        val plano = "1. Pesquisar \"$consulta\" e " +
+            "variações (fontes e comparação).\n" +
+            "2. Juntar as fontes sem repetir.\n" +
+            "3. Responder citando as fontes [1], [2]..."
         val focusTerm = when (
             Lista4.researchFocus(context).trim().lowercase()
         ) {
@@ -5001,10 +4933,14 @@ object PhoneControl {
                 .put("verificado", true)
                 .put(
                     "origem",
-                    "Pesquisa na internet feita pelo " +
-                        "aplicativo, com fontes numeradas."
+                    "Pesquisa profunda feita direto, " +
+                        "sem pedir permissão, com " +
+                        "fontes numeradas."
                 )
-                .put("detalhe", formatted.take(3000))
+                .put(
+                    "detalhe",
+                    plano + "\n\n" + formatted.take(3000)
+                )
         )
     }
 

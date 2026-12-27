@@ -169,13 +169,6 @@ object CommandToggles {
             "Capacidades", permission = "sobreposicao"
         ),
         Toggle(
-            "confirmar_pesquisa", "Confirmar antes de pesquisar",
-            "Pedir Sim/Não na tela antes de qualquer " +
-                "pesquisa na internet (a regra escrita no " +
-                "Cérebro também vale)",
-            "Capacidades", defaultOn = false
-        ),
-        Toggle(
             "tv", "TV",
             "Ela controla sua TV Philips/Google TV na " +
                 "rede local (ligar, volume, setinhas, " +
@@ -227,7 +220,7 @@ object CommandToggles {
      * Permissões, Controlar celular, Notebook e TV pararam de
      * valer de verdade, não só saíram da tela. As chavinhas não
      * bloqueiam mais nada: vale o padrão de cada capacidade, e
-     * o que era opt-in (confirmar pesquisa, "Ei, Chat") não liga
+     * o que era opt-in ("Ei, Chat") não liga
      * sozinho. Controlar celular, visão da tela, autorrolagem,
      * cursor, números, direcional, TV e Notebook ficam sempre
      * desligados. O registro dos 5 está em Avisos. Preferência

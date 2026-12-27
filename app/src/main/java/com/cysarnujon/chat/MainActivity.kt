@@ -1131,16 +1131,8 @@ fun ChatApp() {
     // escolha pendente (botões Sim/Não) e retomada.
     val pendingCallActions = remember { mutableStateListOf<String>() }
     var pendingChoiceLabel by remember { mutableStateOf("") }
-    // Confirmação de pesquisa (v3.16): regra dele no
-    // Cérebro manda pedir Sim/Não na tela antes de
-    // pesquisar; a validação é do aplicativo.
-    var pendingSearchAction by remember {
-        mutableStateOf<(() -> Unit)?>(null)
-    }
-    var pendingSearchQuery by remember { mutableStateOf("") }
-    var bypassSearchConfirm by remember {
-        mutableStateOf(false)
-    }
+    // Pesquisa não pede permissão (v3.23.31, pedido
+    // dele): sem confirmação pendente de pesquisa.
     var resumeNote by remember { mutableStateOf("") }
     var lastLiveUserSaved by remember { mutableStateOf("") }
     var lastLiveUserMessageId by remember { mutableStateOf("") }
@@ -1166,8 +1158,9 @@ fun ChatApp() {
     var pendingAgentCreate by remember {
         mutableStateOf<String?>(null)
     }
-    // Lista 4: proposta genérica por texto (habilidade,
-    // pesquisa profunda) aguardando Sim/Não: nome + args.
+    // Lista 4: proposta genérica por texto (habilidade)
+    // aguardando Sim/Não: nome + args. Pesquisa não
+    // entra aqui: roda direto (v3.23.31).
     var pendingLista4Text by remember {
         mutableStateOf<Pair<String, String>?>(null)
     }
@@ -2713,7 +2706,8 @@ fun ChatApp() {
                 )
             }
             if (webSearch && extraWebContext.isBlank() &&
-                lastUserForOrigin.isNotBlank()
+                lastUserForOrigin.isNotBlank() &&
+                CallSearch.needsWebSearch(lastUserForOrigin)
             ) {
                 ActionSteps.record(
                     context,
@@ -2897,7 +2891,14 @@ fun ChatApp() {
                 "{nome, conteudo}, " +
                 "propor_correcao_habilidade {nome, " +
                 "conteudo}, plano_tarefa {passos}, " +
-                "pesquisa_profunda {consulta}, " +
+                "pesquisa_profunda {consulta} (pesquisa " +
+                "direto, sem pedir permissão nem sim ou " +
+                "não; pergunta que você sabe responder, " +
+                "responda normal sem JSON e sem " +
+                "pesquisar; só pesquise fato atual, " +
+                "preço, notícia ou link, ou quando ele " +
+                "pedir para pesquisar, e responda com " +
+                "o que achou e as fontes), " +
                 "buscar_conversas {consulta}, " +
                 "foco_pesquisa {foco}, " +
                 "organizar_topicos {acao} (acao=organizar " +
@@ -2967,7 +2968,9 @@ fun ChatApp() {
                 "função, nunca pedir/mostrar token. Tarefa " +
                 "longa: segundo plano e avisar; antes de tarefa " +
                 "longa de vários passos: plano_tarefa e " +
-                "esperar aprovação; sequência que acertou: " +
+                "esperar aprovação, menos pesquisa, que " +
+                "roda direto sem aprovação; sequência " +
+                "que acertou: " +
                 "propor_habilidade; pergunta sobre " +
                 "conversa antiga: buscar_conversas. " +
                 "O aplicativo executa " +
@@ -3333,7 +3336,6 @@ fun ChatApp() {
                         } else if (name in setOf(
                                 "propor_habilidade",
                                 "propor_correcao_habilidade",
-                                "pesquisa_profunda",
                                 "github_propor_correcao",
                                 "github_enviar_correcao"
                             )
@@ -3570,7 +3572,6 @@ fun ChatApp() {
                 pendingLista4Text != null ||
                 pendingNotebookText != null ||
                 pendingAgentCreate != null ||
-                pendingSearchAction != null ||
                 pendingChoiceLabel.isNotBlank())
         ) {
             val yes = PhoneControl.isShortConfirm(trimmed)
@@ -3676,46 +3677,10 @@ fun ChatApp() {
             return
         }
 
-        // Confirmação de pesquisa no texto (v3.16): só
-        // quando a mensagem vai pesquisar de verdade
-        // (internet ligada ou pedido claro) e a regra
-        // dele pede confirmação. Conversa comum não
-        // ganha Sim/Não.
-        if (!callActive && attachments.isEmpty() &&
-            (webSearch ||
-                CallSearch.isSearchRequest(trimmed)) &&
-            (CommandToggles.isOn(
-                context, "confirmar_pesquisa"
-            ) || CallSearch.ruleRequiresConfirmation(
-                regras
-            ) || CallSearch.ruleRequiresConfirmation(
-                brainText()
-            )) &&
-            !bypassSearchConfirm
-        ) {
-            val query = CallSearch.extractQuery(trimmed)
-            pendingSearchQuery = query
-            pendingChoiceLabel =
-                "Pesquisar \"$query\" na internet?"
-            callStatus = "Posso pesquisar \"$query\"?"
-            ActionSteps.record(
-                context,
-                ActionSteps.Side.CELULAR,
-                "Aguardando confirmação para pesquisar",
-                "Regra dele: confirmar antes de pesquisar.",
-                "Consulta: $query",
-                ActionSteps.Status.FAZENDO
-            )
-            pendingSearchAction = {
-                bypassSearchConfirm = true
-                sendMessage(
-                    text, attachments, onAssistantDone,
-                    quote, callSearch, extraWebContext
-                )
-            }
-            return
-        }
-        if (!callActive) bypassSearchConfirm = false
+        // Pesquisa no texto roda direto (v3.23.31):
+        // nenhuma pergunta de permissão de sim ou não
+        // antes de pesquisar, nem por chavinha nem por
+        // regra do Cérebro.
 
         if (providerRemoved) {
             val conv = ensureConversation()
@@ -4916,9 +4881,7 @@ fun ChatApp() {
             )
             val hadActions = pendingCallActions.isNotEmpty()
             pendingCallActions.clear()
-            if (pendingCommonControl == null &&
-                pendingSearchQuery.isBlank()
-            ) {
+            if (pendingCommonControl == null) {
                 pendingChoiceLabel = ""
             }
             if (hadActions && appInBackground) {
@@ -5607,11 +5570,6 @@ fun ChatApp() {
      * está ligada): o app pesquisa antes, os links entram na conversa
      * igual ao chat e a IA responde falando sobre os resultados.
      */
-    fun searchNeedsConfirmation(): Boolean =
-        toggleOn("confirmar_pesquisa") ||
-            CallSearch.ruleRequiresConfirmation(regras) ||
-            CallSearch.ruleRequiresConfirmation(brainText())
-
     fun handleCommonCallSpeech(
         spoken: String,
         quote: Pair<String, String>? = null
@@ -5619,35 +5577,6 @@ fun ChatApp() {
         callTranscript = spoken
         lastCallSpeech = spoken
         PhoneControl.noteRequest(spoken)
-        // Sim/Não da confirmação de pesquisa (v3.16).
-        if (pendingSearchAction != null) {
-            when {
-                PhoneControl.isShortConfirm(spoken) -> {
-                    val action = pendingSearchAction
-                    pendingSearchAction = null
-                    pendingChoiceLabel = ""
-                    action?.invoke()
-                    return
-                }
-                PhoneControl.isShortRefusal(spoken) -> {
-                    pendingSearchAction = null
-                    pendingChoiceLabel = ""
-                    pendingSearchQuery = ""
-                    callStatus = "Tudo bem, não pesquisei."
-                    speakReply("Tudo bem, não pesquisei.") {
-                        if (currentCallActive) {
-                            startListeningInCall()
-                        }
-                    }
-                    return
-                }
-                else -> {
-                    // Pedido novo vence: cancela a pendência.
-                    pendingSearchAction = null
-                    pendingChoiceLabel = ""
-                }
-            }
-        }
         // Sim/Não falado destrava a ação guardada
         // (v3.23.28), igual ao botão e ao sim digitado.
         if (pendingToolText != null) {
@@ -5867,62 +5796,6 @@ fun ChatApp() {
     fun answerChoice(yes: Boolean) {
         val label = pendingChoiceLabel
         pendingChoiceLabel = ""
-        // Confirmação de pesquisa (v3.16) vem primeiro.
-        val searchAction = pendingSearchAction
-        if (searchAction != null) {
-            pendingSearchAction = null
-            if (yes) {
-                ActionSteps.record(
-                    context,
-                    ActionSteps.Side.CELULAR,
-                    "Pesquisa confirmada por ele",
-                    "Ele tocou/falou Sim.",
-                    "Consulta: $pendingSearchQuery"
-                )
-                searchAction()
-            } else {
-                ActionSteps.record(
-                    context,
-                    ActionSteps.Side.CELULAR,
-                    "Pesquisa cancelada por ele",
-                    "Ele tocou/falou Não; nada foi " +
-                        "pesquisado.",
-                    "Consulta: $pendingSearchQuery",
-                    ActionSteps.Status.NAO_CONSEGUI
-                )
-                callStatus = "Tudo bem, não pesquisei."
-                if (callActive && callUsesLive) {
-                    liveCall?.sendTextContext(
-                        "[Mensagem do aplicativo: ele " +
-                            "recusou a pesquisa tocando/" +
-                            "falando Não. Não pesquise; " +
-                            "confirme curto que não " +
-                            "pesquisou e continue a conversa.]"
-                    )
-                } else if (callActive) {
-                    speakReply("Tudo bem, não pesquisei.") {
-                        if (currentCallActive) {
-                            startListeningInCall()
-                        }
-                    }
-                } else {
-                    val conv = ensureConversation()
-                    conv.messages.add(
-                        ChatMessage(
-                            role = "assistant",
-                            text = "Não pesquisei, como " +
-                                "você pediu."
-                        )
-                    )
-                    conv.updatedAt =
-                        System.currentTimeMillis()
-                    messagesVersion++
-                    persistConversations()
-                }
-            }
-            pendingSearchQuery = ""
-            return
-        }
         // Ação genérica guardada (v3.23.28): permissão por
         // ferramenta e afins. Sim executa 1 vez com o sim
         // dele registrado; se a própria ação pedir outra
@@ -6480,18 +6353,6 @@ fun ChatApp() {
                             if (PhoneControl.isCorrectionCommand(text)) {
                                 PhoneControl.noteCorrection(text)
                             }
-                            if (pendingSearchAction != null &&
-                                (PhoneControl.isShortConfirm(
-                                    text
-                                ) || PhoneControl
-                                    .isShortRefusal(text))
-                            ) {
-                                answerChoice(
-                                    PhoneControl
-                                        .isShortConfirm(text)
-                                )
-                                return@launch
-                            }
                         }
                     }
                 },
@@ -6684,8 +6545,6 @@ fun ChatApp() {
         speakGeneration++
         ScreenMarkers.setPersistentCursor(context, false)
         JoystickOverlay.setForCall(context, false)
-        pendingSearchAction = null
-        pendingSearchQuery = ""
         stopScreenVision()
         stopNotebookVision()
         PhoneControl.stop()
@@ -7139,78 +6998,24 @@ fun ChatApp() {
             }
             catalog
         }
-        PhoneControl.onWebSearch = { rawQuery, wantsVideo, confirmed ->
+        PhoneControl.onWebSearch = { rawQuery, wantsVideo, _ ->
             val query = rawQuery.trim().take(200)
-            val key = "pesquisar_internet:" + query.lowercase()
             when {
                 query.isBlank() -> JSONObject()
                     .put("ok", false)
                     .put("mensagem", "Faltou o assunto da pesquisa.")
-                searchNeedsConfirmation() &&
-                    !(confirmed &&
-                        PhoneControl.confirmationObserved(key)) -> {
-                    PhoneControl.markPendingConfirmation(key)
-                    scope.launch {
-                        pendingSearchQuery = query
-                        pendingChoiceLabel =
-                            "Pesquisar \"$query\" na internet?"
-                        callStatus = "Posso pesquisar \"$query\"?"
-                        pendingSearchAction = {
-                            PhoneControl.noteUserSpeech("sim")
-                            if (callUsesLive) {
-                                liveCall?.sendTextContext(
-                                    "[Mensagem do aplicativo: ele " +
-                                        "confirmou a pesquisa. Repita " +
-                                        "pesquisar_internet agora com " +
-                                        "consulta=\"$query\", " +
-                                        "video=$wantsVideo e " +
-                                        "confirmado=true.]"
-                                )
-                            } else {
-                                val pending = pendingCommonControl
-                                pendingCommonControl = null
-                                if (pending != null) {
-                                    runCommonControl(
-                                        "sim",
-                                        resume = pending + ChatMessage(
-                                            role = "user",
-                                            text = "Sim, eu confirmo a " +
-                                                "pesquisa. Repita " +
-                                                "pesquisar_internet com " +
-                                                "confirmado=true."
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                    JSONObject()
-                        .put("ok", false)
-                        .put("precisa_confirmacao", true)
-                        .put(
-                            "falar",
-                            "Posso pesquisar $query?"
-                        )
-                        .put(
-                            "mensagem",
-                            "A regra dele exige confirmação antes " +
-                                "de pesquisar. Pergunte se pode " +
-                                "pesquisar \"$query\" e só repita " +
-                                "pesquisar_internet com " +
-                                "confirmado=true depois do Sim dele."
-                        )
-                }
                 else -> {
-                    if (confirmed) {
-                        PhoneControl.consumeConfirmation(key)
-                    }
+                    // Pesquisa roda direto (v3.23.31):
+                    // sem permissão de sim ou não, nem
+                    // por chavinha nem por regra do
+                    // Cérebro. O confirmado antigo não
+                    // trava nem destrava pesquisa.
                     try {
                         val results = CallSearch.searchForCall(
                             query, wantsVideo
                         )
                         scope.launch {
                             pendingChoiceLabel = ""
-                            pendingSearchQuery = ""
                             ActionSteps.record(
                                 context,
                                 ActionSteps.Side.CELULAR,
@@ -8702,8 +8507,7 @@ fun ChatApp() {
                         pendingNotebookText != null ||
                         pendingAgentCreate != null ||
                         pendingLista4Text != null ||
-                        pendingToolText != null ||
-                        pendingSearchAction != null
+                        pendingToolText != null
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth()
@@ -10199,8 +10003,7 @@ fun ChatApp() {
                         if (pendingChoiceLabel.isNotBlank() ||
                             pendingCommonControl != null ||
                             pendingTrevorEmail != null ||
-                            pendingNotebookText != null ||
-                            pendingSearchAction != null
+                            pendingNotebookText != null
                         ) {
                             Spacer(Modifier.height(6.dp))
                             Row(

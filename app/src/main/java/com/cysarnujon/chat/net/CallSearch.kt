@@ -131,26 +131,35 @@ object CallSearch {
     }
 
     /**
-     * Regra dele de confirmação (v3.16): ele escreveu no
-     * Cérebro para não pesquisar automaticamente sem
-     * autorização, pedindo Sim/Não na tela — e ela sabia
-     * da regra mas executou direto no teste ("pesquisa
-     * Fer Studio"). A validação agora é do aplicativo:
-     * se a regra escrita menciona pesquisa + confirmação/
-     * autorização, nenhuma pesquisa sai sem o Sim dele.
+     * Quando pesquisar e quando responder direto
+     * (v3.23.31, pedido dele): com o navegador ativado,
+     * pesquisa nenhuma pede permissão de sim ou não.
+     * A busca automática do texto só roda quando ele
+     * pede para pesquisar ou a pergunta precisa de
+     * fato atual, preço, notícia, link ou vídeo.
+     * Pergunta que ela sabe responder não pesquisa.
      */
-    fun ruleRequiresConfirmation(brainOrRules: String): Boolean {
-        val text = plain(brainOrRules)
-        if (!Regex("pesquis\\w*|busc\\w*|procur\\w*")
-                .containsMatchIn(text)
+    fun needsWebSearch(spoken: String): Boolean {
+        if (isNegatedSearch(spoken)) return false
+        val text = plain(spoken).trim()
+        if (text.isBlank()) return false
+        if (text.startsWith("[resultado") ||
+            text.startsWith("[aviso") ||
+            text.startsWith("[resumo") ||
+            text.startsWith("[mensagem do aplicativo")
         ) {
             return false
         }
+        if (isSearchRequest(spoken)) return true
         return Regex(
-            "confirm|autoriz|sim ou nao|pergunt\\w* antes|" +
-                "nao pesquis\\w* (de forma )?automatic|" +
-                "sem (a minha |minha )?autorizacao|" +
-                "antes de pesquisar"
+            "\\b(hoje|agora|atualmente|atual|recente|recentes|" +
+                "noticia|noticias|preco|precos|quanto custa|" +
+                "cotacao|dolar|euro|bitcoin|clima|previsao do tempo|" +
+                "vai chover|placar|resultado do jogo|quem ganhou|" +
+                "lancamento|quando sai|onde comprar|link|video|" +
+                "youtube|endereco|horario de funcionamento|" +
+                "ultima versao|versao mais recente|quem e o presidente|" +
+                "quem e a presidente)\\b"
         ).containsMatchIn(text)
     }
 

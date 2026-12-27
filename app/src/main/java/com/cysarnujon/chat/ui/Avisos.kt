@@ -144,6 +144,7 @@ fun AvisosSection(
     }
     if (abaAvisos == "versoes") {
         val versoes = listOf(
+        "v3.23.31" to "Pesquisa sem pedir permissão: com o navegador ativado, pesquisa comum e pesquisa profunda rodam direto, sem pergunta de sim ou não, sem botão Sim e Não e sem confirmação pendente; saiu a confirmação por chavinha, por regra do Cérebro e o plano com aprovação da pesquisa profunda, que agora mostra o plano no detalhe da execução e já pesquisa. Quando pesquisar: pergunta que ela sabe responder, responde direto sem pesquisar; só pesquisa fato atual, preço, notícia ou link, ou quando você pede para pesquisar, e responde com o que achou e as fontes. Vale no texto, na chamada comum e na chamada ao vivo. O seu Sim para ação sensível e para enviar correção pelo GitHub continua, e os 5 desativados continuam desativados.",
         "v3.23.30" to "5 itens desativados a seu pedido, parando de valer de verdade e registrados aqui em Avisos: 1. Comandos ativos desativado, as chavinhas não bloqueiam mais nada. 2. Permissões desativado, livre, perguntar e bloqueado por ferramenta não valem mais; o seu Sim para ação sensível e para enviar correção pelo GitHub continua. 3. Controlar celular desativado, ela não toca, não escreve, não abre aplicativo e não vê a tela. 4. Notebook desativado, ela não manda comando para o notebook; pareamento salvo continua guardado. 5. TV desativada, ela não controla a TV; pareamento salvo continua guardado. Dispositivos saiu das Configurações por ficar vazio. Bolinha da chamada, notificações, Ei Chat e e-mail para o Trevor continuam, agora em Configurações, Voz. Conversa, chamada, GitHub com o seu Sim, agentes, Cérebro, Avisos e atualização iguais.",
         "v3.23.29" to "Limitações do grupo 1 tiradas: sem teto de alterações nem de arquivos novos por proposta, arquivo novo até 200.000 caracteres, texto e código em geral, binário novo só de anexo seu, substituir arquivo inteiro, renomear e mover, repositório escolhível em Configurações, GitHub, proposta salva no aparelho em fila sem o sim expirar, o que sai e o que entra inteiro no detalhe, listar e buscar com continuação, compilação acompanhada sozinha com aviso e trecho do erro, rede com mais espera e nova tentativa, arquivo grande lido pelo caminho certo. Proteções iguais: sim antes de enviar, nunca sobrescrever como novo, nunca apagar função, workflows e segredo bloqueados.",
         "v3.23.28" to "Sim que destrava: botão, sim digitado e sim falado executam a ação guardada 1 vez; texto interno de permissão nunca aparece na conversa, vira pergunta com Sim e Não. Ação em texto solto é resgatada. Modelo escolhido no seletor é respeitado, sem rebaixar para modelo leve. Pedir gerar outra versão vai para correção pelo GitHub, não para o atalho de atualizar.",
@@ -292,6 +293,33 @@ fun AvisosSection(
         }
         return
     }
+
+    Aviso(
+        "Pesquisa sem pedir permissão (v3.23.31)",
+        "Pesquisa não pede mais permissão: com o " +
+            "navegador ativado, a pesquisa comum e a " +
+            "pesquisa profunda rodam direto, sem " +
+            "pergunta de sim ou não, sem botão Sim e " +
+            "Não e sem confirmação pendente. Saiu a " +
+            "confirmação antes de pesquisar por " +
+            "chavinha, por regra do Cérebro e o plano " +
+            "com aprovação da pesquisa profunda; o " +
+            "plano aparece no detalhe da execução e " +
+            "ela já pesquisa.\n" +
+            "Quando pesquisar e quando responder: " +
+            "pergunta que ela sabe responder, ela " +
+            "responde direto, sem pesquisar. Ela só " +
+            "pesquisa quando precisa de fato atual, " +
+            "preço, notícia ou link, ou quando você " +
+            "pede para pesquisar; pesquisando, " +
+            "responde com o que achou e as fontes. " +
+            "Vale no texto, na chamada comum e na " +
+            "chamada ao vivo.\n" +
+            "O que continua igual: o seu Sim para " +
+            "ação sensível e para enviar correção " +
+            "pelo GitHub, e os 5 itens desativados " +
+            "continuam desativados."
+    )
 
     Aviso(
         "Desativados a seu pedido (v3.23.30)",

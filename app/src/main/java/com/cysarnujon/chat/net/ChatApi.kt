@@ -51,7 +51,16 @@ object ChatApi {
         sb.append("Você está respondendo pelo provedor ").append(provider.name)
             .append(", modelo ").append(model).append(". ")
         sb.append("Seu conhecimento de treinamento pode estar desatualizado em relação a esta data; ")
-        sb.append("não trate informações antigas como atuais e, se não tiver certeza de algo recente, diga isso.")
+        sb.append("não trate informações antigas como atuais e, se não tiver certeza de algo recente, diga isso. ")
+        // Quando pesquisar e quando responder (v3.23.31,
+        // pedido dele): vale no texto, na chamada comum e
+        // na chamada ao vivo, porque esta instrução entra
+        // nas 3. Pesquisa nenhuma pede permissão de sim
+        // ou não, nem a comum nem a profunda.
+        sb.append("Pesquisa: nunca peça permissão nem sim ou não para pesquisar. ")
+        sb.append("Pergunta que você sabe responder, responda direto, sem pesquisar. ")
+        sb.append("Só pesquise quando precisar de fato atual, preço, notícia ou link, ")
+        sb.append("ou quando ele pedir para pesquisar; pesquisando, responda com o que achou e as fontes.")
         if (webContext.isNotBlank()) sb.append("\n\n").append(webContext)
         if (memoryText.isNotBlank()) {
             sb.append("\n\nMemória que o usuário pediu para você sempre lembrar:\n")
@@ -182,7 +191,18 @@ object ChatApi {
         // sem chave) e entrega os resultados ao modelo como contexto.
         var webContext = extraWebContext
         var sourcesSuffix = "" // só aviso de falha da busca
-        if (webSearch && extraWebContext.isBlank()) {
+        // Navegador ativado não é pesquisar em tudo
+        // (v3.23.31): a busca automática só roda quando
+        // ele pede ou a pergunta precisa de fato atual,
+        // preço, notícia, link ou vídeo. Pergunta que
+        // ela sabe responder vai direto ao modelo, sem
+        // pesquisar e sem pedir permissão.
+        val lastUserText = history.lastOrNull {
+            it.role == "user"
+        }?.let { effectiveText(it) }.orEmpty()
+        if (webSearch && extraWebContext.isBlank() &&
+            CallSearch.needsWebSearch(lastUserText)
+        ) {
             if (provider.id == "gemini") {
                 val grounded = try {
                     geminiSearchChat(apiKey, model, agent, history, folderContext, temperature, memoryText, brainText)

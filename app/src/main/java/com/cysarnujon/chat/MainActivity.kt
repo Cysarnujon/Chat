@@ -298,7 +298,6 @@ import com.cysarnujon.chat.control.JoystickOverlay
 import com.cysarnujon.chat.control.Lista4
 import com.cysarnujon.chat.ui.AvisosSection
 import com.cysarnujon.chat.ui.CommandsSection
-import com.cysarnujon.chat.ui.ActiveCommandsSection
 import com.cysarnujon.chat.ui.FailureLogSection
 import com.cysarnujon.chat.ui.SaveFolderSection
 import com.cysarnujon.chat.ui.UpdateSection
@@ -309,7 +308,6 @@ import com.cysarnujon.chat.ui.BackupSection
 import com.cysarnujon.chat.ui.SecuritySection
 import com.cysarnujon.chat.ui.VoiceSettingsSection
 import com.cysarnujon.chat.ui.FutureIdeasSection
-import com.cysarnujon.chat.ui.PhoneControlSettingsSection
 import com.cysarnujon.chat.ui.ProviderCard
 import com.cysarnujon.chat.ui.ThemeCard
 import com.cysarnujon.chat.ui.ThemeExtras
@@ -325,10 +323,7 @@ import com.cysarnujon.chat.ui.AgentAvatarView
 import com.cysarnujon.chat.ui.EquipeSection
 import com.cysarnujon.chat.ui.GruposSection
 import com.cysarnujon.chat.ui.IniciativaSection
-import com.cysarnujon.chat.ui.PermissoesSection
 import com.cysarnujon.chat.ui.TopicosSection
-import com.cysarnujon.chat.ui.NotebookSection
-import com.cysarnujon.chat.ui.TvSection
 import com.cysarnujon.chat.ui.SidebarContent
 import com.cysarnujon.chat.control.ScreenVision
 import com.cysarnujon.chat.control.TvControl

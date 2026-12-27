@@ -474,11 +474,11 @@ object Notebook {
     fun instruction(context: Context?): String {
         if (context == null) return ""
         if (!CommandToggles.isOn(context, "notebook")) {
-            return "\nNOTEBOOK: a chavinha Notebook está " +
-                "desligada em Configurações, em Comandos " +
-                "ativos. Se ele pedir para mexer no notebook/" +
-                "computador, diga curto que está desligado e " +
-                "onde ligar; não tente outro caminho."
+            return "\nNOTEBOOK: está DESATIVADO no " +
+                "aplicativo, a pedido dele, com registro em " +
+                "Avisos. Se ele pedir para mexer no notebook/" +
+                "computador, diga curto que está desativado; " +
+                "não tente outro caminho."
         }
         if (!isPaired(context)) {
             return "\nNOTEBOOK: você ainda NÃO tem acesso ao " +
@@ -524,6 +524,22 @@ object Notebook {
      * PhoneControl (mesmo mecanismo Sim/Não).
      */
     fun executeTool(
+        context: Context,
+        name: String,
+        args: JSONObject
+    ): JSONObject {
+        // Notebook desativado (v3.23.30): não executa nada;
+        // pareamento salvo continua guardado.
+        return JSONObject().put("ok", false)
+            .put(
+                "erro",
+                "Notebook está desativado no aplicativo, " +
+                    "a pedido dele; registro em Avisos."
+            )
+            .put("comando_desligado", true)
+    }
+
+    private fun executeToolDesativado(
         context: Context,
         name: String,
         args: JSONObject

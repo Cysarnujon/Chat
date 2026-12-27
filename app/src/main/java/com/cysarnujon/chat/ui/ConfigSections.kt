@@ -112,7 +112,7 @@ fun CommandsSection() {
     if (disabledNow.isNotEmpty()) {
         Text(
             "Desligados agora: " + disabledNow.joinToString(", ") +
-                " (liga em Comandos ativos)",
+                " (registro em Avisos)",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
             modifier = Modifier.padding(horizontal = 6.dp)
@@ -339,23 +339,22 @@ fun ActiveCommandsSection() {
                     .copy(alpha = 0.35f)
             )
         }
-    }
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 6.dp, vertical = 8.dp)
-    ) {
-        Text(
-            "Oi",
-            style = MaterialTheme.typography.bodyLarge.copy(
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 16.5.sp
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 8.dp)
+        ) {
+            Text(
+                "Oi",
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 16.5.sp
+                )
             )
-        )
+        }
     }
 }
-
 
 /**
  * Não consegui (v3.0): registro, só neste aparelho, do que ele

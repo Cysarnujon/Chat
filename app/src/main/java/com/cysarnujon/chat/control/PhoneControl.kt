@@ -532,14 +532,8 @@ object PhoneControl {
             )
         }
         pendingFailures.clear()
-        val undoHint = if (lastUndo != null) {
-            "Use a ferramenta desfazer para tirar o errado " +
-                "(${lastUndo!!.description}) e depois tente de " +
-                "novo no item certo, com alvo/numero conferido."
-        } else {
-            "Corrija pela tela (ver_tela) no item certo, com " +
-                "alvo/numero conferido."
-        }
+        val undoHint =
+            "Tente de novo no item certo que ele nomeou."
         return "[Mensagem do aplicativo: o usuário CORRIGIU " +
             "você (\"$spoken\"). Aceite na hora, sem discutir " +
             "nem insistir que fez certo. Peça desculpa curto, " +
@@ -1045,21 +1039,14 @@ object PhoneControl {
      */
     fun toolDeclarations(context: Context? = null): JSONArray {
         val all = toolDeclarationsAll()
-        if (context == null) return all
-        // Chavinhas (v3.0): ferramenta desligada nem é oferecida
-        // ao modelo na chamada ao vivo.
+        // Desativados (v3.23.30): ferramenta de Controlar
+        // celular, Notebook, TV, Comandos ativos e Permissões
+        // nem é oferecida ao modelo, com ou sem contexto.
         val filtered = JSONArray()
         for (i in 0 until all.length()) {
             val decl = all.optJSONObject(i) ?: continue
             val toolName = decl.optString("name")
-            // Permissão por ferramenta (Lista 4, item 11):
-            // bloqueada nem é oferecida ao modelo.
-            if (Lista4.toolPermission(context, toolName)
-                    .trim().lowercase() == "bloqueado"
-            ) {
-                continue
-            }
-            if (CommandToggles.toolAllowed(context, toolName)) {
+            if (!CommandToggles.isDeactivatedTool(toolName)) {
                 filtered.put(decl)
             }
         }
@@ -1405,7 +1392,7 @@ object PhoneControl {
                     "Lê as notificações atuais do celular em voz " +
                         "alta (número, aplicativo, título e texto). " +
                         "Precisa do acesso a notificações liberado " +
-                        "em Configurações, Controlar o celular.",
+                        "em Configurações, Voz, em Notificações.",
                     JSONObject()
                 )
             )
@@ -1482,8 +1469,8 @@ object PhoneControl {
                         "da permissão de acessibilidade): abrir/fechar " +
                         "a barra lateral, nova conversa, Configurações " +
                         "e cada item dela (provedores, personalização, " +
-                        "pasta, cérebro, voz, controle, comandos, " +
-                        "comandos_ativos, nao_consegui, notebook, " +
+                        "pasta, cérebro, voz, comandos, " +
+                        "nao_consegui, " +
                         "mandar_lista_trevor (abre o Não consegui " +
                         "e toca em Mandar pro Trevor, abrindo o " +
                         "e-mail preenchido para ele confirmar), " +
@@ -1505,8 +1492,8 @@ object PhoneControl {
                             "conversa|barra_lateral|fechar_barra|" +
                                 "nova_conversa|configuracoes|" +
                                 "provedores|personalizacao|pasta|" +
-                                "cerebro|voz|controle|comandos|" +
-                                "comandos_ativos|nao_consegui|notebook|" +
+                                "cerebro|voz|comandos|" +
+                                "nao_consegui|" +
                                 "mandar_lista_trevor|" +
                                 "copiar_lista_nao_consegui|" +
                                 "prompts|respostas|busca|uso|backup|" +
@@ -2604,17 +2591,16 @@ object PhoneControl {
      * O que está desligado nas chavinhas (v3.0), para a instrução
      * das duas chamadas concordar com a aba Comandos ativos.
      */
-    fun disabledInstruction(context: Context?): String {
-        if (context == null) return ""
-        val disabled = CommandToggles.disabledLabels(context)
-        if (disabled.isEmpty()) return ""
-        return " COMANDOS DESLIGADOS nas chavinhas dele " +
-            "(Configurações → Comandos ativos): " +
-            disabled.joinToString(", ") + ". Se ele pedir algo " +
-            "desligado, diga curto que está desligado e que ele " +
-            "liga em Configurações, em Comandos ativos; não " +
-            "execute e não fique repetindo que parou."
-    }
+    fun disabledInstruction(context: Context?): String =
+        " DESATIVADOS a pedido dele, registrados em Avisos: " +
+            "Comandos ativos, Permissões, Controlar celular, " +
+            "Notebook e TV. Você não controla o celular " +
+            "(não toca, não escreve, não abre aplicativo, não " +
+            "vê a tela), não manda comando para o notebook e " +
+            "não controla a TV. Se ele pedir algo disso, diga " +
+            "curto que está desativado no aplicativo e que o " +
+            "registro está em Avisos; não execute, não tente " +
+            "outro caminho e não fique repetindo."
 
     /**
      * Iniciativa e segundo plano (Lista 4, itens 1-17): quando
@@ -2631,8 +2617,7 @@ object PhoneControl {
             "organizar = organizar_topicos {acao=organizar}; " +
             "\"já organizou?\" = organizar_topicos " +
             "{acao=consultar} (só consulta, não relança); " +
-            "resumo = resumo_do_dia. " +
-            "Ferramenta em perguntar: o aplicativo pede o Sim." +
+            "resumo = resumo_do_dia." +
             "\nGitHub do próprio Chat (Lista 5): você TEM " +
             "acesso pelo aplicativo ao repositório " +
             "escolhido em Configurações, GitHub " +
@@ -2683,13 +2668,12 @@ object PhoneControl {
      */
     fun interpretationInstruction(): String =
         "\nEntenda a frase inteira e o contexto antes de agir. " +
-            "Aja no item que ele nomeou, não no vizinho: botão " +
-            "genérico exige alvo=título ou numero de ver_tela; " +
+            "Aja no item que ele nomeou, não no vizinho; " +
             "se houver ambiguidade, pergunte qual. 'Esse/o de " +
-            "cima/o outro' se resolve pelo último alvo e pela " +
-            "tela. Negação cancela aquela ação. Só diga que fez " +
+            "cima/o outro' se resolve pelo último alvo. " +
+            "Negação cancela aquela ação. Só diga que fez " +
             "depois de conferir o resultado; se ele corrigir, " +
-            "aceite, use desfazer quando der e tente no item certo. " +
+            "aceite e tente no item certo. " +
             "Separe título, corpo, busca e mensagem nos campos " +
             "certos. Sequência ditada: na ordem, só o que ele " +
             "pediu, sem narrar cada passo."
@@ -2710,21 +2694,9 @@ object PhoneControl {
             } else {
                 "não escolhida; se ele perguntar, diga onde escolher em Configurações. "
             } +
-            "Notebook " + when {
-                !CommandToggles.isOn(context, "notebook") ->
-                    "desligado nas chavinhas. "
-                Notebook.isPaired(context) ->
-                    "conectado (${Notebook.computerName(context).ifBlank { "notebook" }}); use notebook_*. "
-                else -> "não conectado; não invente acesso. "
-            } +
-            "TV " + when {
-                !CommandToggles.isOn(context, "tv") ->
-                    "desligada nas chavinhas. "
-                TvControl.isPaired(context) ->
-                    "pareada (${TvControl.tvName(context).ifBlank { "TV" }}); pedido explícito de TV = tv_* até o fim. " +
-                        "Busca no YouTube da TV: tv_texto com o termo confirma sozinho; não aperte OK depois. "
-                else -> "não pareada; diga curto onde parear, sem pedir código na conversa. "
-            } +
+            "Notebook desativado e TV desativada, a pedido " +
+            "dele, registrados em Avisos; pareamento guardado " +
+            "não é acesso. " +
             "Equipe: $agents. chamar_agente passa tarefa completa; " +
             "agente não tem ferramentas; você confere e entrega. " +
             "criar_agente/gerar_avatar_agente só do jeito que a ferramenta pede." +
@@ -2735,9 +2707,7 @@ object PhoneControl {
     fun finishAndSharedInstruction(): String =
         "\nExecute até o fim os passos seguros e confira o " +
             "resultado; só pare em confirmação sensível, " +
-            "ambiguidade real ou bloqueio. Se ele tocar/mexer " +
-            "na tela enquanto você trabalha, não pause nem exija " +
-            "'continuar': confira, adapte-se e continue. Pedido " +
+            "ambiguidade real ou bloqueio. Pedido " +
             "para atualizar o aplicativo/Chat = " +
             "atualizar_aplicativo até o fim, dizendo a versão " +
             "que a ferramenta confirmar."
@@ -2748,7 +2718,7 @@ object PhoneControl {
             "Seja direta e breve; explique em detalhe só se ele pedir. " +
             "Espere ele terminar de falar: nunca comece no meio da frase. " +
             "Só você interpreta o pedido; use as ferramentas quando ele " +
-            "pedir ação no celular, notebook, TV ou no próprio Chat. " +
+            "pedir ação no próprio Chat. " +
             "Pedido de ação atual vence o anterior. 'Para mim/para o " +
             "YouTube' é preposição, não parada; parar é só 'para!' curto. " +
             "Nunca digite senha, código ou PIN. Antes de pagar, comprar, " +
@@ -2756,20 +2726,11 @@ object PhoneControl {
             "dele e só execute confirmado=true depois desse Sim. " +
             "Desligar a chamada quando ele pedir ou se despedir com o " +
             "assunto acabado = encerrar_chamada direto, sem confirmação. " +
-            "Antes de tocar, ver_tela; abrir aplicativo pelo nome = " +
-            "abrir_aplicativo direto. Pausar/continuar vídeo = " +
-            "controlar_midia, nunca procurar botão 'Pausar vídeo'. " +
-            "Autorrolagem rola sem ler por padrão; ler=true só se ele " +
-            "pedir leitura/modo leitura. Pesquisa/link/vídeo ou fato " +
+            "Pesquisa/link/vídeo ou fato " +
             "atual = pesquisar_internet; não invente link nem leia URL. " +
-            "Modo da chamada = modo_chamada; quais comandos tem = " +
-            "comandos_ativos. E-mail/lista para o Trevor = ferramenta " +
+            "Modo da chamada = modo_chamada. E-mail/lista para o Trevor = ferramenta " +
             "própria ou navegar_app, sempre com ele conferindo o envio. " +
-            "Se o controle estiver desligado/sem permissão, diga curto " +
-            "onde ligar e ofereça pedir_permissao. Tela protegida pode " +
-            "bloquear: avise sem tocar aleatório. Cursor fica visível; " +
-            "mover_cursor aponta sem tocar. No modo ensinar, mostre o " +
-            "passo e espere ele fazer." +
+            "No modo ensinar, explique o passo e espere ele fazer." +
             interpretationInstruction() +
             finishAndSharedInstruction() +
             lista4Instruction() +
@@ -2781,8 +2742,9 @@ object PhoneControl {
         "\nSe ele disser 'espere' curto, pare de falar e aguarde; " +
             "'continuar' sai de espera/quieta/vídeo. Modo quieta/vídeo: " +
             "faça sem falar, mas fale se ele pedir algo agora. " +
-            "Comando desligado nas chavinhas: diga curto que está " +
-            "desligado e onde ligar, sem tentar outro caminho."
+            "Pedido de item desativado: diga curto que está " +
+            "desativado e registrado em Avisos, sem tentar " +
+            "outro caminho."
 
     /** Instrução equivalente para a chamada comum (JSON). */
     fun commonCallInstruction(context: Context? = null): String =
@@ -2792,31 +2754,14 @@ object PhoneControl {
             "precisar dele. Nos passos intermediários deixe falar vazio. " +
             "Não peça confirmação só em falar: chame a ação e o aplicativo " +
             "pede o Sim se for sensível. Ferramentas e argumentos: " +
-            "ver_tela {}; abrir_aplicativo {nome}; abrir_gaveta {}; " +
-            "tocar/tocar_longo {texto,alvo,numero,x,y,confirmado}; " +
-            "deslizar {direcao,distancia}; escrever {texto,campo,substituir,enviar,confirmado}; " +
-            "escrever_nota {titulo,corpo}; desfazer {}; acao_global {acao:voltar|inicio|recentes|notificacoes}; " +
-            "esperar {segundos}; autorrolagem {acao,velocidade,ler,direcao,ate_texto}; " +
-            "rolar_ate_texto {texto}; topo_fim {destino}; arrastar {texto,texto_destino,x1,y1,x2,y2}; " +
-            "pinca {modo}; texto_campo {acao}; trocar_aplicativo {}; " +
-            "fechar_aplicativo {nome,confirmado}; limpar_notificacoes {confirmado}; " +
-            "captura_tela {}; bloquear_tela {}; abrir_link {url}; voltar_chamada {}; " +
-            "controlar_midia {acao:pausar|continuar|alternar}; " +
+            "voltar_chamada {}; " +
             "atalho {nome,texto,hora,minuto,confirmado}; ler_notificacoes {}; " +
             "responder_notificacao {numero,texto,confirmado}; dispensar_notificacao {numero,confirmado}; " +
             "criar_lembrete {texto,minutos,hora,minuto}; anotar_ideia {texto}; " +
             "mandar_email_trevor {assunto,texto,confirmado}; navegar_app {destino}; " +
             "atualizar_aplicativo {}; listar_pasta {subpasta}; ler_nota {nome}; " +
-            "mover_cursor {texto,numero,x,y}; notebook_status {}; " +
-            "notebook_executar {comando,tipo,timeout_segundos,confirmado}; " +
-            "notebook_listar {caminho}; notebook_ler {caminho}; " +
-            "notebook_escrever {caminho,conteudo,acrescentar,confirmado}; " +
-            "notebook_mouse {acao,x,y,rolagem}; notebook_teclas {texto,teclas}; notebook_tela {}; " +
-            "tv_status {}; tv_tecla {tecla}; tv_volume {acao,passos}; " +
-            "tv_ligar_desligar {acao}; tv_abrir_aplicativo {aplicativo}; " +
-            "tv_entrada {entrada}; tv_texto {texto}; tv_sequencia {passos}; " +
             "anotar_aprendizado {texto,tipo}; modo_chamada {modo}; " +
-            "pesquisar_internet {consulta,video,confirmado}; comandos_ativos {}; " +
+            "pesquisar_internet {consulta,video,confirmado}; " +
             "encerrar_chamada {}; chamar_agente {agente,tarefa}; " +
             "criar_agente {nome,descricao,instrucoes,confirmado}; " +
             "gerar_avatar_agente {agente,descricao}; tarefa_segundo_plano {titulo,detalhe}; " +
@@ -2828,10 +2773,10 @@ object PhoneControl {
             "github_ler {acao,caminho,consulta," +
             "linha_inicio,quantidade_linhas}; " +
             "github_propor_correcao {resumo,mensagem_commit,alteracoes}; " +
-            "github_enviar_correcao {confirmado}; pedir_permissao {}. " +
+            "github_enviar_correcao {confirmado}. " +
             "navegar_app destinos: conversa, barra_lateral, fechar_barra, nova_conversa, " +
-            "configuracoes, provedores, personalizacao, pasta, cerebro, voz, controle, " +
-            "comandos, comandos_ativos, nao_consegui, mandar_lista_trevor, " +
+            "configuracoes, provedores, personalizacao, pasta, cerebro, voz, " +
+            "comandos, nao_consegui, mandar_lista_trevor, " +
             "copiar_lista_nao_consegui, prompts, respostas, busca, uso, backup, seguranca, " +
             "projetos, ideias, atualizacao, avisos, github, fontes, temas, letra, cor, papel, balao, " +
             "avatares, espacamento, modelo:NOME, agente:NOME, provedor:NOME, " +
@@ -2856,12 +2801,10 @@ object PhoneControl {
 
     private fun notEnabledResult(): JSONObject = result(
         false,
-        "O controle do celular ainda não está ligado. Explique ao " +
-            "usuário que ele precisa ligar em Configurações do " +
-            "aplicativo, em \"Controlar o celular\", seguindo o passo a " +
-            "passo, e ofereça abrir a tela de acessibilidade com a " +
-            "ferramenta pedir_permissao.",
-        extra = JSONObject().put("precisa_permissao", true)
+        "Controlar celular está desativado no aplicativo, a " +
+            "pedido dele, e o registro está em Avisos. Diga " +
+            "isso curto e não tente outro caminho.",
+        extra = JSONObject().put("comando_desligado", true)
     )
 
 
@@ -3287,8 +3230,8 @@ object PhoneControl {
                 }
             }
         }
-        // Chavinha desligada (v3.0): não executa, diz curto como
-        // ligar e registra em "Não consegui" no fim da tarefa.
+        // Item desativado (v3.23.30): não executa, diz curto
+        // que está desativado e registrado em Avisos.
         val blocking = CommandToggles.blockingToggle(context, name)
         if (blocking != null) {
             val msg = CommandToggles.disabledSpeech(blocking)
@@ -3296,8 +3239,8 @@ object PhoneControl {
             ActionSteps.finish(
                 context, stepId,
                 ActionSteps.Status.NAO_CONSEGUI,
-                origin = "Comando desligado nas chavinhas " +
-                    "dele (Comandos ativos).",
+                origin = "Item desativado a pedido dele; " +
+                    "registro em Avisos.",
                 detail = msg
             )
             return result(
@@ -3307,11 +3250,10 @@ object PhoneControl {
                 extra = JSONObject().put("comando_desligado", true)
             )
         }
-        // Permissão por ferramenta (Lista 4, item 11): depois
-        // da chavinha e antes de tudo — bloqueado não executa;
-        // "perguntar" pede o sim dele (a confirmação sensível
-        // da própria ação continua valendo depois, dentro do
-        // executeInner/sensitiveGate).
+        // Sim dele para atualizar (v3.23.30): Permissões
+        // desativado não tira esse portão; a confirmação
+        // sensível da própria ação continua no
+        // executeInner/sensitiveGate.
         toolPermissionGate(context, name, args)?.let { gate ->
             val needsConfirm =
                 gate.optBoolean("precisa_confirmacao", false)
@@ -3347,8 +3289,8 @@ object PhoneControl {
                 } else {
                     ActionSteps.Status.NAO_CONSEGUI
                 },
-                origin = "Permissão por ferramenta " +
-                    "configurada por ele (Lista 4).",
+                origin = "Confirmação dele antes de atualizar " +
+                    "o aplicativo.",
                 detail = gate.optString("falar")
                     .ifBlank { gateMsg }
             )
@@ -4533,24 +4475,11 @@ object PhoneControl {
         name: String,
         args: JSONObject
     ): JSONObject? {
-        val permission = Lista4.toolPermission(context, name)
-            .trim().lowercase()
-        if (permission == "bloqueado") {
-            return result(
-                false,
-                "O comando \"$name\" está BLOQUEADO nas " +
-                    "permissões por ferramenta que ele " +
-                    "configurou. NÃO execute nem tente outro " +
-                    "caminho para fazer a mesma coisa. Diga " +
-                    "curto que está bloqueado e que ele pode " +
-                    "mudar em Configurações, nas permissões " +
-                    "das ferramentas.",
-                extra = JSONObject()
-                    .put("comando_bloqueado", true)
-                    .put("verificado", true)
-            )
-        }
-        if (permission != "perguntar") return null
+        // Permissões desativado (v3.23.30): livre/perguntar/
+        // bloqueado por ferramenta não valem mais. Só fica o
+        // Sim dele antes de atualizar o aplicativo, que é
+        // confirmação sensível, não permissão por ferramenta.
+        if (name != "atualizar_aplicativo") return null
         expirePendingSensitive()
         val key = "permissao:$name"
         val confirmedArg = args.optBoolean("confirmado", false)
@@ -4578,8 +4507,8 @@ object PhoneControl {
         userConfirmed.set(false)
         return result(
             false,
-            "PERMISSÃO POR FERRAMENTA: ele configurou " +
-                "\"$name\" para perguntar antes. NÃO execute " +
+            "CONFIRMAÇÃO: atualizar o aplicativo pede o Sim " +
+                "dele antes. NÃO execute " +
                 "ainda. Pergunte falando se pode fazer (" +
                 describeAction(name, args).trimEnd('.', '…') +
                 ") e só repita a mesma ação com " +

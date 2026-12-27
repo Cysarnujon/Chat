@@ -108,7 +108,7 @@ class WakeWordService : Service() {
                 .setContentTitle("\"Ei, Chat\" ouvindo")
                 .setContentText(
                     "Fale \"Ei, Chat\" para abrir a chamada. " +
-                        "Desligue em Configurações → Controlar o celular."
+                        "Desligue em Configurações → Voz."
                 )
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)

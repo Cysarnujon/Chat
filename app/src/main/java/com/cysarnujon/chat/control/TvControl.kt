@@ -92,6 +92,15 @@ object TvControl {
 
     fun instruction(context: Context?): String {
         if (context == null) return ""
+        // TV desativada (v3.23.30): instrução é só o registro.
+        return "\nTV: está DESATIVADA no aplicativo, a " +
+            "pedido dele, com registro em Avisos. Se ele " +
+            "pedir para controlar a TV, diga curto que está " +
+            "desativada; não tente outro caminho."
+    }
+
+    private fun instructionDesativada(context: Context?): String {
+        if (context == null) return ""
         val paired = isPaired(context)
         val name = tvName(context)
         return "Você controla a TV Philips com sistema " +
@@ -3571,6 +3580,20 @@ object TvControl {
      * inclui o estado depois na resposta (itens 5-7).
      */
     fun execute(
+        context: Context, name: String, args: JSONObject
+    ): JSONObject {
+        // TV desativada (v3.23.30): não executa nada;
+        // pareamento salvo continua guardado.
+        return JSONObject().put("ok", false)
+            .put(
+                "erro",
+                "TV está desativada no aplicativo, a " +
+                    "pedido dele; registro em Avisos."
+            )
+            .put("comando_desligado", true)
+    }
+
+    private fun executeDesativado(
         context: Context, name: String, args: JSONObject
     ): JSONObject {
         val host = normalizeHost(

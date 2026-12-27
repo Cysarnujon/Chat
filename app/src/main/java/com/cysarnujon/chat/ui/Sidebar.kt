@@ -44,25 +44,20 @@ import androidx.compose.material.icons.filled.FormatSize
 import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.HistoryToggleOff
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Laptop
 import androidx.compose.material.icons.filled.Lightbulb
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.filled.TextFields
 import androidx.compose.material.icons.filled.Thermostat
-import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.VpnKey
@@ -96,9 +91,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cysarnujon.chat.QuickPrompt
-import com.cysarnujon.chat.control.Notebook
-import com.cysarnujon.chat.control.PhoneControlService
-import com.cysarnujon.chat.control.TvControl
 import com.cysarnujon.chat.data.AgentType
 import com.cysarnujon.chat.data.Conversation
 import com.cysarnujon.chat.data.FONTS
@@ -106,7 +98,6 @@ import com.cysarnujon.chat.data.PROVIDERS
 import com.cysarnujon.chat.data.Store
 import com.cysarnujon.chat.normalizeForSearch
 import com.cysarnujon.chat.ui.AccentColorSection
-import com.cysarnujon.chat.ui.ActiveCommandsSection
 import com.cysarnujon.chat.ui.AnswersSection
 import com.cysarnujon.chat.ui.AvatarsSection
 import com.cysarnujon.chat.ui.AvisosSection
@@ -121,9 +112,6 @@ import com.cysarnujon.chat.ui.GithubSection
 import com.cysarnujon.chat.ui.GruposSection
 import com.cysarnujon.chat.ui.IniciativaSection
 import com.cysarnujon.chat.ui.LocalChatThemeStyle
-import com.cysarnujon.chat.ui.NotebookSection
-import com.cysarnujon.chat.ui.PermissoesSection
-import com.cysarnujon.chat.ui.PhoneControlSettingsSection
 import com.cysarnujon.chat.ui.PromptsSection
 import com.cysarnujon.chat.ui.ProviderCard
 import com.cysarnujon.chat.ui.SaveFolderSection
@@ -133,7 +121,6 @@ import com.cysarnujon.chat.ui.ThemeCard
 import com.cysarnujon.chat.ui.ThemeExtras
 import com.cysarnujon.chat.ui.ThemeExtrasSection
 import com.cysarnujon.chat.ui.TopicosSection
-import com.cysarnujon.chat.ui.TvSection
 import com.cysarnujon.chat.ui.UpdateSection
 import com.cysarnujon.chat.ui.UsageSection
 import com.cysarnujon.chat.ui.VoiceSettingsSection
@@ -217,14 +204,10 @@ fun SidebarContent(
     onConversationThemeChange: (String, String) -> Unit = { _, _ -> },
     agents: List<AgentType> = emptyList(),
     onDailySummaryNow: () -> Unit = {},
-    avisosInitialTab: String = "avisos",
-    toolNames: List<String> = emptyList()
+    avisosInitialTab: String = "avisos"
 ) {
     Column(Modifier.fillMaxHeight()) {
-        // TV (v3.17): controle em tela cheia, só ele;
-        // voltar pelo botão do aparelho ou pelo menu
-        // do controle (opções, Voltar).
-        if (tab != "tv") Row(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
@@ -239,7 +222,7 @@ fun SidebarContent(
             }
         }
 
-        if (tab != "conversas" && tab != "tv") {
+        if (tab != "conversas") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -254,9 +237,6 @@ fun SidebarContent(
                         ) -> onClose()
                         tab == "personalizacao" && personalizacaoTab != "menu" ->
                             onPersonalizacaoTabChange("menu")
-                        tab in setOf(
-                            "controle", "notebook", "tv"
-                        ) -> onTabChange("dispositivos")
                         else -> onTabChange("configuracoes")
                     }
                 }) {
@@ -289,21 +269,14 @@ fun SidebarContent(
                         "backup" -> "Backup e restauração"
                         "respostas" -> "Respostas"
                         "voz" -> "Voz"
-                        "dispositivos" -> "Dispositivos"
-                        "controle" -> "Controlar o celular"
-                        "notebook" -> "Notebook"
-                        "tv" -> "TV"
                         "comandos" -> "Comandos"
-                        "comandos_ativos" -> "Comandos ativos"
                         "nao_consegui" -> "Não consegui"
                         "projetos" -> "Projetos futuros"
                         "equipe" -> "Equipe"
                         "grupos" -> "Grupos"
                         "topicos" -> "Tópicos"
                         "iniciativa" -> "Iniciativa"
-                        "permissoes" -> "Permissões"
                         "ideias" -> "Ideias"
-                        "oi" -> "Oi"
                         "seguranca" -> "Segurança"
                         else -> "Configurações"
                     },
@@ -313,18 +286,10 @@ fun SidebarContent(
         }
 
         Column(
-            modifier = if (tab == "tv") {
-                // Altura limitada pro controle caber
-                // inteiro, sem rolar (v3.17).
-                Modifier.weight(1f).fillMaxWidth()
-                    .statusBarsPadding()
-                    .navigationBarsPadding()
-            } else {
-                Modifier.weight(1f)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
-                    .navigationBarsPadding()
-            }
+            modifier = Modifier.weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 6.dp)
+                .navigationBarsPadding()
         ) {
             when (tab) {
                 "conversas" -> {
@@ -647,23 +612,9 @@ fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("cerebro") }
                     SidebarTab(
-                        label = "Permissões",
-                        icon = Icons.Filled.Security,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("permissoes") }
-                    SidebarTab(
                         label = "Voz", icon = Icons.Filled.VolumeUp,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("voz") }
-                    SidebarTab(
-                        label = "Dispositivos",
-                        icon = Icons.Filled.Smartphone,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("dispositivos") }
-                    SidebarTab(
-                        label = "Comandos ativos", icon = Icons.Filled.Check,
-                        selected = false, modifier = Modifier.fillMaxWidth()
-                    ) { onTabChange("comandos_ativos") }
                     SidebarTab(
                         label = "Respostas", icon = Icons.Filled.Thermostat,
                         selected = false, modifier = Modifier.fillMaxWidth()
@@ -714,11 +665,11 @@ fun SidebarContent(
                     TopicosSection()
                 }
 
-                "permissoes" -> {
-                    PermissoesSection(toolNames = toolNames)
-                }
-
                 "voz" -> {
+                    // v3.23.30: bolinha, notificações, "Ei,
+                    // Chat" e e-mail para o Trevor moravam em
+                    // Controlar o celular; com ele desativado,
+                    // continuam aqui na Voz, sem mudar função.
                     VoiceSettingsSection(
                         geminiVoice = geminiVoice,
                         onGeminiVoiceChange = onGeminiVoiceChange,
@@ -727,54 +678,7 @@ fun SidebarContent(
                         onCallAttendantChange =
                             onCallAttendantChange
                     )
-                }
-
-                "dispositivos" -> {
-                    SidebarTab(
-                        label = "Controlar o celular",
-                        icon = Icons.Filled.TouchApp,
-                        selected = false, modifier = Modifier.fillMaxWidth(),
-                        trailing = if (PhoneControlService.isEnabled(
-                                LocalContext.current
-                            )
-                        ) "Ligado" else "Desligado"
-                    ) { onTabChange("controle") }
-                    SidebarTab(
-                        label = "Notebook",
-                        icon = Icons.Filled.Laptop,
-                        selected = false, modifier = Modifier.fillMaxWidth(),
-                        trailing = if (Notebook.isPaired(
-                                LocalContext.current
-                            )
-                        ) "Conectado" else "Não conectado"
-                    ) { onTabChange("notebook") }
-                    SidebarTab(
-                        label = "TV",
-                        icon = Icons.Filled.Movie,
-                        selected = false, modifier = Modifier.fillMaxWidth(),
-                        trailing = if (TvControl.isPaired(
-                                LocalContext.current
-                            )
-                        ) "Conectada" else "Não conectada"
-                    ) { onTabChange("tv") }
-                }
-
-                "controle" -> {
-                    PhoneControlSettingsSection()
-                }
-
-                "notebook" -> {
-                    NotebookSection()
-                }
-
-                "tv" -> {
-                    TvSection(
-                        onBack = { onTabChange("dispositivos") }
-                    )
-                }
-
-                "comandos_ativos" -> {
-                    ActiveCommandsSection()
+                    CallExtrasSettingsSection()
                 }
 
                 "uso" -> {

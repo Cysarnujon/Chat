@@ -96,7 +96,7 @@ class ChatNotificationListener : NotificationListenerService() {
             val listener = instance
                 ?: return "A leitura de notificações ainda não está " +
                     "liberada. Explique: Configurações do aplicativo, " +
-                    "Controlar o celular, Notificações, e liberar o " +
+                    "Voz, Notificações, e liberar o " +
                     "acesso do Chat."
             val items = listener.active()
             if (items.isEmpty()) {

@@ -543,19 +543,12 @@ object Lista4 {
      */
     @Synchronized
     fun toolPermission(context: Context, tool: String): String {
-        val name = tool.trim()
-        if (name.isBlank()) return "perguntar"
-        val stored = loadObject(context, "tool_permissions")
-            .optString(name)
-        // Lista 7: desligar falando é direto. Um "perguntar"
-        // guardado da época em que encerrar_chamada era
-        // sensível não volta a pedir confirmação; um
-        // "bloqueado" explícito dele continua valendo.
-        if (name == "encerrar_chamada" && stored == "perguntar") {
-            return "livre"
-        }
-        if (stored in TOOL_PERMISSION_VALUES) return stored
-        return if (name in SENSITIVE_TOOLS) "perguntar" else "livre"
+        // Permissões desativado a pedido dele (v3.23.30): livre,
+        // perguntar e bloqueado por ferramenta pararam de valer,
+        // inclusive o que estava guardado. O Sim dele para ação
+        // sensível e para enviar correção pelo GitHub é outro
+        // portão e continua valendo.
+        return "livre"
     }
 
     /** Guarda a permissão de uma ferramenta (valor inválido ignora). */

@@ -37,14 +37,12 @@ object CallModes {
         ),
         LEITURA(
             "modo leitura", false,
-            "Ela rola a tela devagarzinho lendo em voz alta."
+            "Ela lê em voz alta o texto da conversa, no seu ritmo."
         ),
         VIDEO(
             "modo vídeo", true,
-            "No YouTube ela fica quieta e só obedece comandos curtos, " +
-                "tipo pausa, volta dez segundos, salva pra assistir " +
-                "mais tarde e próximo. Se você pedir para ela falar " +
-                "algo, ela fala."
+            "Enquanto você assiste vídeo, ela fica quieta. " +
+                "Se você pedir para ela falar algo, ela fala."
         ),
         TRADUTOR(
             "modo tradutor", false,
@@ -78,9 +76,8 @@ object CallModes {
         ),
         ENSINAR(
             "modo ensinar", false,
-            "Ela não toca por você: mostra onde tocar com o " +
-                "cursor e os balõezinhos, fala o passo curto e " +
-                "espera você tocar para mostrar o próximo."
+            "Ela explica o passo curto e espera você fazer " +
+                "para passar ao próximo."
         )
     }
 
@@ -369,57 +366,35 @@ object CallModes {
             )
         }
         active.add(
-            if (controlEnabled) {
-                "controlar o celular ligado (desliga em Configurações " +
-                    "do aplicativo, em Controlar o celular)"
-            } else {
-                "controlar o celular DESLIGADO (liga em Configurações " +
-                    "do aplicativo, em Controlar o celular)"
-            }
+            "desativados a pedido dele, registrados em Avisos: " +
+                "Comandos ativos, Permissões, Controlar celular, " +
+                "Notebook e TV"
         )
         active.add(
             if (bubbleAllowed) {
                 "bolinha flutuante liberada"
             } else {
                 "bolinha flutuante não liberada (usa a janelinha " +
-                    "quadrada; libera em Controlar o celular)"
+                    "quadrada; libera em Configurações, Voz)"
             }
         )
         active.add(
             if (notificationsAllowed) {
                 "ler notificações liberado"
             } else {
-                "ler notificações não liberado (libera em Controlar " +
-                    "o celular, em Notificações)"
+                "ler notificações não liberado (libera em " +
+                    "Configurações, Voz, em Notificações)"
             }
         )
         active.add(
             if (wakeEnabled) {
                 "\"Ei, Chat\" sempre ouvindo ligado (desliga em " +
-                    "Controlar o celular)"
+                    "Configurações, Voz)"
             } else {
                 "\"Ei, Chat\" sempre ouvindo desligado (liga em " +
-                    "Controlar o celular)"
+                    "Configurações, Voz)"
             }
         )
-        active.add(
-            if (visionEnabled) {
-                "visão da tela ligada: durante o controle ela " +
-                    "enxerga a tela (miniaturas e vídeo) com o " +
-                    "indicador visível; desliga na chavinha " +
-                    "Visão da tela, em Comandos ativos"
-            } else {
-                "visão da tela desligada ou sem permissão: ela " +
-                    "continua pela leitura numerada da tela"
-            }
-        )
-        if (disabledLabels.isNotEmpty()) {
-            active.add(
-                "DESLIGADOS nas chavinhas (Configurações, em " +
-                    "Comandos ativos): " +
-                    disabledLabels.joinToString(", ")
-            )
-        }
         return "Ativos agora: ${active.joinToString("; ")}. " +
             "Comandos que você pode falar: \"espere\" para ela parar " +
             "de falar e aguardar; \"continuar\" sai de qualquer modo " +
@@ -427,27 +402,15 @@ object CallModes {
             "vídeo\", \"modo leitura\", \"modo tradutor\", \"treinar " +
             "conversa\", \"modo estudo\", \"receita guiada\", \"modo " +
             "companhia\", \"comparar e decidir\", \"fila de vídeos\" " +
-            "e \"modo ensinar\" (ela mostra onde tocar e espera " +
-            "você tocar, sem fazer por você); tocar na tela " +
-            "durante o controle NÃO pausa ela: vocês usam o " +
-            "espaço juntos, ela se adapta e continua; " +
-            "\"para!\" (curto, sozinho) para o controle do celular; " +
-            "abrir aplicativo pelo nome, tocar, rolar, escrever, " +
-            "voltar, início, recentes, notificações, configurações " +
-            "rápidas, gaveta de aplicativos, autorrolagem lenta " +
-            "sem ler (\"autorrolagem pra baixo\", \"só rola\") ou " +
-            "lendo no modo leitura (\"mais devagar\", \"mais " +
-            "rápido\"), captura de tela, " +
-            "bloquear a tela, atalhos (alarme, lembrete, anotação, " +
+            "e \"modo ensinar\" (ela explica o passo e espera " +
+            "você fazer); atalhos (alarme, lembrete, anotação, " +
             "câmera, galeria, mapa, Wi-Fi, Bluetooth, brilho), ler " +
-            "notificações, anotar ideia, criar lembrete, resumir " +
-            "vídeo, pausar e continuar o vídeo (\"pausa\", " +
-            "\"continua o vídeo\"), salvar em Assistir mais " +
-            "tarde, \"manda a lista pro Trevor\" (abre o " +
-            "e-mail com a lista do Não consegui) e \"manda isso " +
-            "pro Trevor\" para ela montar um e-mail para o Trevor " +
-            "com o erro. Se me disser o que você quer fazer, eu " +
-            "digo qual comando resolve."
+            "notificações, anotar ideia, criar lembrete, " +
+            "\"manda a lista pro Trevor\" (abre o e-mail com a " +
+            "lista do Não consegui) e \"manda isso pro Trevor\" " +
+            "para ela montar um e-mail para o Trevor com o erro. " +
+            "Se me disser o que você quer fazer, eu digo qual " +
+            "comando resolve."
     }
 
     /**
@@ -457,88 +420,18 @@ object CallModes {
      */
     fun commandCategories(): List<Pair<String, List<Pair<String, String>>>> =
         listOf(
-            "Comandos do Android" to listOf(
-                "Abre o WhatsApp" to "Abre o aplicativo pelo nome, direto",
-                "Abre a gaveta de aplicativos" to "Mostra todos os aplicativos",
-                "Toca em Enviar" to "Toca no botão ou item pelo nome",
-                "Segura em cima da foto" to "Toque longo no item",
-                "Rola para baixo" to "Rola a tela (cima, baixo, lados)",
-                "Rola devagarzinho" to "Autorrolagem lenta, sem ler",
-                "Autorrolagem pra baixo" to "Rola devagar sem ler, tipo no YouTube",
-                "Só rola, sem ler" to "Autorrolagem sem leitura e sem modo leitura",
-                "Autorrolagem pra cima" to "Rola devagar para cima, sem ler",
-                "Mais devagar / mais rápido" to "Muda a velocidade da autorrolagem",
-                "Rola até aparecer o preço" to "Rola até achar o texto",
-                "Volta ao topo / vai até o fim" to "Topo ou fim da página",
-                "Arrasta esse item para baixo" to "Arrasta item na tela",
-                "Dá zoom" to "Pinça de dois dedos, aproximar ou afastar",
-                "Escreve oi no campo" to "Digita no campo da tela",
-                "Cria nota Áreas da vida com tópicos embaixo" to "Título no título e tópicos no corpo, separados",
-                "Desfaz isso" to "Desfaz a última ação quando dá",
-                "Apaga o texto / seleciona tudo" to "Editar o campo focado",
-                "Copia / cola / corta" to "Área de transferência do campo",
-                "Volta" to "Botão voltar do Android",
-                "Vai para a tela inicial" to "Início do celular",
-                "Abre os recentes" to "Aplicativos recentes",
-                "Troca de aplicativo" to "Alterna para o aplicativo anterior",
-                "Fecha esse aplicativo" to "Fecha pelos recentes (confirma antes)",
-                "Abre as notificações" to "Painel de notificações",
-                "Configurações rápidas" to "Wi-Fi, Bluetooth, brilho e mais",
+            "Notificações" to listOf(
                 "Lê as notificações" to "Ela lê em voz alta (com acesso liberado)",
                 "Responde a notificação" to "Responde falando (confirma antes)",
                 "Dispensa a notificação" to "Tira a notificação (confirma se for todas)",
-                "Limpa as notificações" to "Limpa todas (confirma antes)",
-                "Tira uma captura da tela" to "A imagem aparece na conversa",
-                "Bloqueia a tela" to "Apaga e bloqueia a tela",
-                "O que está na tela?" to "Ela lê a tela e conta",
-                "Espera carregar" to "Ela aguarda a tela carregar",
-                "Abre esse link" to "Abre o link e depois volta sem se perder",
-                "Volta para a chamada" to "Volta para a tela da chamada no Chat",
-                "Para!" to "Para o controle na hora (comando curto)",
-                "Cancela isso" to "Cancela a ação em andamento"
-            ),
-            "Comandos do YouTube" to listOf(
-                "Pausa / continua o vídeo" to "Pelo comando de mídia, sem procurar botão na tela",
-                "Volta dez segundos" to "Dois toques do lado esquerdo",
-                "Avança dez segundos" to "Dois toques do lado direito",
-                "Segura para acelerar" to "Segurar acelera o vídeo",
-                "Vai para o meio do vídeo" to "Arrasta a barrinha do vídeo",
-                "Tela cheia" to "Vídeo em tela cheia",
-                "Miniplayer" to "Vídeo pequeno por cima",
-                "Liga as legendas" to "Legendas do vídeo",
-                "Muda a qualidade" to "Qualidade do vídeo",
-                "Muda a velocidade" to "Velocidade de reprodução",
-                "Aumenta / abaixa o som" to "Volume do vídeo",
-                "Próximo vídeo / anterior" to "Troca de vídeo",
-                "Pesquisa tal vídeo" to "Busca no YouTube",
-                "Abre os Shorts" to "Vídeos curtos",
-                "Abre as inscrições" to "Canais inscritos",
-                "Abre a biblioteca / histórico" to "Vídeos já vistos e salvos",
-                "Salva pra assistir mais tarde" to "Assistir mais tarde",
-                "Salva esse vídeo pra assistir mais tarde" to "Salva o vídeo que você nomeou, não o de baixo",
-                "Não, o outro" to "Ela aceita a correção, desfaz e faz no item certo",
-                "Não foi esse" to "Ela reconhece o erro sem insistir e tenta de novo",
-                "Salva numa playlist" to "Guardar em lista",
-                "Baixa o vídeo" to "Quando o YouTube permitir baixar",
-                "Dá gostei" to "Só depois do seu sim",
-                "Se inscreve no canal" to "Só depois do seu sim",
-                "Liga o sininho" to "Avisos do canal",
-                "Comenta isso" to "Só depois do seu sim",
-                "Compartilha o vídeo" to "Enviar o link",
-                "Entra na live / sai da live" to "Transmissão ao vivo",
-                "Abre o chat da live" to "Chat ao vivo",
-                "Adiciona à fila" to "Fila de vídeos",
-                "Toca a seguir / repetir / aleatório" to "Ordem da playlist",
-                "Resume o vídeo" to "Resumo do título, descrição e legenda",
-                "Denuncia / não recomenda o canal" to "Opções do vídeo"
+                "Limpa as notificações" to "Limpa todas (confirma antes)"
             ),
             "Modos e chamada" to listOf(
                 "Espere" to "Ela para de falar na hora e aguarda",
                 "Continuar" to "Sai de qualquer modo ou espera",
                 "Fica quieta" to "Ela faz sem falar",
-                "Modo vídeo" to "Quieta no YouTube, comandos curtos",
-                "Modo leitura" to "Rola devagar lendo em voz alta",
-                "Autorrolagem sem ler" to "Só rola a tela, sem ler nada",
+                "Modo vídeo" to "Quieta enquanto você assiste vídeo",
+                "Modo leitura" to "Lê o texto da conversa em voz alta",
                 "Modo tradutor" to "Traduz ao vivo falando",
                 "Treinar conversa" to "Conversa em outro idioma corrigindo de leve",
                 "Modo estudo" to "Prova oral, ela pergunta e corrige",
@@ -546,12 +439,9 @@ object CallModes {
                 "Modo companhia" to "Conversar, história, perguntas e respostas",
                 "Comparar e decidir" to "Prós e contras, sem decidir por você",
                 "Fila de vídeos" to "Você dita os vídeos um depois do outro",
-                "Modo ensinar / me ensina" to "Ela mostra onde tocar e espera você tocar",
-                "Pronto / toquei" to "No modo ensinar, ela mostra o próximo passo",
-                "Tocar na tela" to "Não pausa ela: uso compartilhado, ela se adapta e continua",
+                "Modo ensinar / me ensina" to "Ela explica o passo e espera você fazer",
+                "Pronto / toquei" to "No modo ensinar, ela passa ao próximo passo",
                 "Atualiza o aplicativo" to "Ela atualiza o Chat até o fim e diz a versão",
-                "O que você está vendo?" to "Ela descreve a tela que enxerga (visão da tela)",
-                "Quais comandos estão ativos?" to "Ela diz os ativos e como desligar",
                 "Manda isso pro Trevor" to "Monta o e-mail do erro (confirma antes)",
                 "Ei, Chat" to "Chama ela fora do aplicativo (se ligado)",
                 "Explica melhor" to "Ela detalha a resposta"
@@ -562,7 +452,6 @@ object CallModes {
                 "Nova conversa" to "Começa uma conversa nova",
                 "Abre as Configurações" to "Página de Configurações",
                 "Abre os Comandos" to "Esta lista de comandos",
-                "Abre os Comandos ativos" to "Chavinhas de liga e desliga dos comandos",
                 "Abre o Não consegui" to "Registro do que ela não conseguiu fazer",
                 "Manda a lista pro Trevor" to "Abre o e-mail preenchido com a lista (você confirma o envio)",
                 "Copia a lista do Não consegui" to "Copia todos os textos para colar no e-mail",
@@ -570,7 +459,6 @@ object CallModes {
                 "Abre a Personalização" to "Fontes, temas e aparência",
                 "Abre o Cérebro" to "Memória, instruções e habilidades",
                 "Abre a Voz" to "Escolher a voz dela",
-                "Abre o Controlar o celular" to "Permissões do controle e da bolinha",
                 "Abre os Prompts prontos" to "Prompts guardados",
                 "Abre as Respostas" to "Temperatura e avisos de resposta",
                 "Abre a Busca no histórico" to "Procurar nas conversas",
@@ -594,7 +482,7 @@ object CallModes {
             "Atalhos e extras" to listOf(
                 "Manda mensagem no WhatsApp" to "Ditada, confirma antes de enviar",
                 "Põe um vídeo / música / notícia" to "Pesquisa, abre e deixa tocando",
-                "Lê esse artigo" to "Autorrolagem lenta lendo",
+                "Lê esse artigo" to "Ela lê o texto em voz alta",
                 "Liga / desliga o Wi-Fi" to "Confirma antes de desligar",
                 "Liga / desliga o Bluetooth" to "Confirma antes de desligar",
                 "Liga o modo avião" to "Confirma antes",
@@ -606,55 +494,16 @@ object CallModes {
                 "Abre a galeria / mostra a foto" to "Fotos do celular",
                 "Como chego em tal lugar" to "Mapa com rota",
                 "Compara o preço" to "Sem finalizar compra",
-                "Fecha os aplicativos" to "Confirma antes",
-                "Traduz a tela" to "Lê a tradução em voz alta",
-                "Preenche esse formulário" to "Campo por campo, confere antes de enviar"
-            ),
-            "Cursor e notebook" to listOf(
-                "Move o cursor para o botão Salvar" to "Ela aponta o cursor sem tocar",
-                "Mostra onde fica tal coisa" to "O cursor desliza até o item",
-                "O cursor fica sempre na tela" to "Durante a chamada, para ver onde ela mexe",
-                "Abre tal programa no notebook" to "Ela mexe no notebook conectado",
-                "Instala tal programa no notebook" to "Pelo terminal do notebook",
-                "O que tem na pasta tal do notebook?" to "Lista arquivos do notebook",
-                "Lê tal arquivo do computador" to "Ela lê e conta o que está escrito",
-                "Escreve tal texto num arquivo do notebook" to "Cria/edita arquivo de texto lá",
-                "Move o mouse do notebook / clica ali" to "Mouse do notebook pela voz",
-                "Digita tal texto no notebook" to "Teclado do notebook pela voz",
-                "Mostra a tela do notebook" to "A captura aparece na conversa",
-                "Apaga tal arquivo do notebook" to "Só depois do seu sim"
+                "Traduz esse texto" to "Lê a tradução em voz alta"
             )
         )
 
-    /** Controles do YouTube Brasil que ela precisa saber (v2.8). */
+    /** YouTube: ela pesquisa e traz o vídeo; não controla a tela. */
     fun youtubeInstruction(): String =
-        "\nControles do YouTube (Brasil) que você conhece e usa ao " +
-            "controlar a tela: no vídeo — tocar pausa/continua, dois " +
-            "toques nos lados avançam/voltam 10 segundos, segurar " +
-            "acelera, arrastar a barrinha vai a um ponto, tela " +
-            "cheia, miniplayer, legendas, qualidade, velocidade, " +
-            "som, próximo e anterior. Na página — pesquisar, abrir " +
-            "vídeo, Shorts, inscrições, biblioteca e histórico, " +
-            "gostei/não gostei, inscrever-se, sininho, comentar, " +
-            "compartilhar, salvar em playlist, ASSISTIR MAIS TARDE " +
-            "(salva o vídeo para ele ver depois; fica no menu de " +
-            "três pontinhos do vídeo ou em Salvar), baixar quando " +
-            "tiver, denunciar e não recomendar o canal. Ao vivo e " +
-            "fila — entrar/sair da live, chat ao vivo, adicionar à " +
-            "fila, tocar a seguir, repetir e aleatório nas " +
-            "playlists. Pausar/continuar o vídeo é SEMPRE pela " +
-            "ferramenta controlar_midia (comando de mídia do " +
-            "Android), nunca procurando um botão escrito " +
-            "\"Pausar vídeo\" na tela. " +
-            "Comandos curtos do modo vídeo: \"pausa\", " +
-            "\"continua o vídeo\", \"volta dez segundos\", \"avança " +
-            "dez segundos\", \"salva pra assistir mais tarde\", " +
-            "\"próximo\", \"tela cheia\", \"legendas\". Comentar, " +
-            "inscrever-se, gostei e enviar qualquer coisa só depois " +
-            "da confirmação falada dele. Resumir o vídeo: leia " +
-            "título e descrição na tela e, se houver legenda/" +
-            "transcrição acessível, resuma a partir dela; se não " +
-            "houver, diga que o resumo é só do título e da descrição."
+        "\nVídeo do YouTube: pesquisar_internet com video=true " +
+            "traz o vídeo para a conversa. Controlar celular " +
+            "está desativado: ela não pausa, não avança nem " +
+            "toca na tela do vídeo por você."
 
     /**
      * Instrução de modos/comandos/sugestões (v2.8), igual na chamada
@@ -663,11 +512,12 @@ object CallModes {
      */
     fun instruction(): String =
         "\nModos: espera/quieta/vídeo silenciam a voz, não as " +
-            "ações; leitura rola lendo; tradutor traduz falando; " +
+            "ações; leitura lê o texto da conversa em voz alta; " +
+            "tradutor traduz falando; " +
             "treino conversa corrigindo de leve; estudo faz prova " +
             "oral; receita espera 'próximo'; companhia conversa; " +
             "comparar pesa prós/contras; fila monta vídeos ditados; " +
-            "ensinar mostra onde tocar e espera ele. Ativar/trocar/" +
+            "ensinar explica o passo e espera ele fazer. Ativar/trocar/" +
             "sair = modo_chamada. 'Continuar' sai do modo. Espere ele " +
             "terminar de falar antes de responder ou agir."
 }

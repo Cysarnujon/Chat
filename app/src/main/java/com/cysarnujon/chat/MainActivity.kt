@@ -1269,13 +1269,16 @@ fun ChatApp() {
         }
         PhoneControl.onStateChange = { active, action ->
             scope.launch {
-                controllingPhone = active
+                // Controlar celular desativado (v3.23.30):
+                // o indicador de controle não liga mais.
+                controllingPhone = false
                 controlAction = action
                 if (callActive) {
                     CallForegroundService.start(
                         context,
-                        if (active) action.ifBlank { "Controlando o celular..." }
-                        else callStatus.ifBlank { "Chamada de voz em andamento" }
+                        callStatus.ifBlank {
+                            "Chamada de voz em andamento"
+                        }
                     )
                 }
             }
@@ -2995,7 +2998,8 @@ fun ChatApp() {
             }
             val attemptContext = listOf(
                 extraWebContext, notebookContext, tvContext,
-                agentContext, focusContext
+                agentContext, focusContext,
+                PhoneControl.disabledInstruction(context)
             ).filter { it.isNotBlank() }.joinToString("\n\n")
             // Visão do notebook no texto (v3.10): a imagem
             // atual da tela dele entra na requisição quando
@@ -5714,9 +5718,7 @@ fun ChatApp() {
                             role = "user",
                             text = "Sim, eu confirmo. Pode executar " +
                                 "a ação que você perguntou, com " +
-                                "confirmado=true. Se for abrir a " +
-                                "tela de acessibilidade, use " +
-                                "pedir_permissao."
+                                "confirmado=true."
                         )
                     )
                     return
@@ -7529,9 +7531,6 @@ fun ChatApp() {
                         personalizacaoTab != "menu" ->
                         personalizacaoTab = "menu"
                     sidebarTab in setOf(
-                        "controle", "notebook", "tv"
-                    ) -> sidebarTab = "dispositivos"
-                    sidebarTab in setOf(
                         "equipe", "grupos", "topicos"
                     ) -> settingsOpen = false
                     sidebarTab != "configuracoes" ->
@@ -7748,16 +7747,18 @@ fun ChatApp() {
                     openSettings("cerebro", "o Cérebro")
                 }
                 "voz" -> openSettings("voz", "a Voz")
-                "controle" -> openSettings(
-                    "controle", "o Controlar o celular"
-                )
+                "controle" ->
+                    "Controlar celular está desativado no " +
+                        "aplicativo, a pedido dele; o " +
+                        "registro está em Avisos."
                 "comandos" -> {
                     avisosInitialTab = "comandos"
                     openSettings("avisos", "os Comandos, dentro de Avisos")
                 }
-                "comandos_ativos" -> openSettings(
-                    "comandos_ativos", "os Comandos ativos"
-                )
+                "comandos_ativos" ->
+                    "Comandos ativos está desativado no " +
+                        "aplicativo, a pedido dele; o " +
+                        "registro está em Avisos."
                 "nao_consegui" -> {
                     avisosInitialTab = "nao_consegui"
                     openSettings(
@@ -7817,13 +7818,23 @@ fun ChatApp() {
                     avisosInitialTab = "avisos"
                     openSettings("avisos", "os Avisos")
                 }
-                "dispositivos" -> openSettings(
-                    "dispositivos", "os Dispositivos"
-                )
-                "notebook" -> openSettings(
-                    "notebook", "o Notebook"
-                )
-                "tv" -> openSettings("tv", "a TV")
+                "dispositivos" ->
+                    "Dispositivos saiu das Configurações: " +
+                        "Controlar celular, Notebook e TV " +
+                        "estão desativados, com registro " +
+                        "em Avisos."
+                "notebook" ->
+                    "Notebook está desativado no " +
+                        "aplicativo, a pedido dele; o " +
+                        "registro está em Avisos."
+                "tv" ->
+                    "TV está desativada no aplicativo, " +
+                        "a pedido dele; o registro está " +
+                        "em Avisos."
+                "permissoes" ->
+                    "Permissões está desativado no " +
+                        "aplicativo, a pedido dele; o " +
+                        "registro está em Avisos."
                 "fontes", "temas", "letra", "cor", "papel",
                 "balao", "avatares", "espacamento" -> {
                     personalizacaoTab =
@@ -7870,11 +7881,11 @@ fun ChatApp() {
                 else -> "Não conheço o destino \"$destino\" no " +
                     "aplicativo. Destinos: conversa, barra_lateral, " +
                     "nova_conversa, configuracoes, comandos, " +
-                    "comandos_ativos, nao_consegui, " +
+                    "nao_consegui, " +
                     "mandar_lista_trevor, " +
                     "copiar_lista_nao_consegui, " +
                     "provedores, personalizacao, cerebro, voz, " +
-                    "controle, avisos, atualizacao, chamada, " +
+                    "avisos, atualizacao, chamada, " +
                     "apagar_conversa:TITULO, " +
                     "apagar_conversa_atual, " +
                     "voltar, modelo:NOME, agente:NOME, " +
@@ -9003,14 +9014,6 @@ fun ChatApp() {
                     onDailySummaryNow = {
                         postAssistantNote(dailySummaryText())
                     },
-                    toolNames = PhoneControl
-                        .toolDeclarations(context).let { arr ->
-                            (0 until arr.length()).mapNotNull {
-                                arr.optJSONObject(it)
-                                    ?.optString("name")
-                                    ?.takeIf { n -> n.isNotBlank() }
-                            }
-                        },
                     accentColor = accentColor,
                     onAccentColorChange = { value ->
                         accentColor = value
@@ -9159,6 +9162,8 @@ fun ChatApp() {
                 }
             }
             fun movePhoneCursor(fx: Float, fy: Float) {
+                // Desativado (v3.23.30): não controla.
+                return
                 phoneFx = fx.coerceIn(0f, 1f)
                 phoneFy = fy.coerceIn(0f, 1f)
                 userMovedPhoneAt = System.currentTimeMillis()
@@ -9168,6 +9173,8 @@ fun ChatApp() {
                 )
             }
             fun moveNotebookCursor(fx: Float, fy: Float) {
+                // Desativado (v3.23.30): não controla.
+                return
                 noteFx = fx.coerceIn(0f, 1f)
                 noteFy = fy.coerceIn(0f, 1f)
                 userMovedNoteAt = System.currentTimeMillis()
@@ -9180,6 +9187,8 @@ fun ChatApp() {
             // fecha para o toque cair no aplicativo de
             // baixo, na mesma posição do cursor.
             fun tapPhoneAt(fx: Float, fy: Float) {
+                // Desativado (v3.23.30): não controla.
+                return
                 PhoneControl.userTookControl()
                 phoneFx = fx.coerceIn(0f, 1f)
                 phoneFy = fy.coerceIn(0f, 1f)
@@ -9206,6 +9215,8 @@ fun ChatApp() {
             // setinha para ali e clica; touchpad clica onde
             // a setinha já está. Sem pausar ela.
             fun clickNotebookAt(fx: Float, fy: Float) {
+                // Desativado (v3.23.30): não controla.
+                return
                 PhoneControl.userTookControl()
                 noteFx = fx.coerceIn(0f, 1f)
                 noteFy = fy.coerceIn(0f, 1f)
@@ -9981,7 +9992,9 @@ fun ChatApp() {
                 it.side == ActionSteps.Side.NOTEBOOK
             }
 
-            if (activityFullscreen != null) {
+            // Prévia em tela cheia desativada junto com
+            // Controlar celular/Notebook (v3.23.30).
+            if (false) {
                 val isNotebook =
                     activityFullscreen == "notebook"
                 Surface(
@@ -10230,251 +10243,21 @@ fun ChatApp() {
                                     rememberScrollState()
                                 )
                         ) {
-                            // ---- Celular (cima) ----
                             Spacer(Modifier.height(10.dp))
-                            Row(
-                                verticalAlignment =
-                                    Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Filled.Smartphone,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Celular" + run {
-                                        // Honestidade (v3.15):
-                                        // quadro que não é de
-                                        // agora diz a idade.
-                                        val age = ScreenVision
-                                            .lastFrameAgeSeconds()
-                                        when {
-                                            phoneBitmap == null -> ""
-                                            age < 0L -> ""
-                                            age <= 4L -> " (agora)"
-                                            age < 60L ->
-                                                " (há ${age}s)"
-                                            else ->
-                                                " (última captura)"
-                                        }
-                                    },
-                                    style = MaterialTheme
-                                        .typography.titleMedium
-                                        .copy(
-                                            fontWeight =
-                                                FontWeight.Bold
-                                        )
-                                )
-                            }
+                            Text(
+                                "Ações nesta chamada",
+                                style = MaterialTheme
+                                    .typography.titleMedium
+                                    .copy(
+                                        fontWeight =
+                                            FontWeight.Bold
+                                    )
+                            )
                             Spacer(Modifier.height(6.dp))
-                            // Prévia do Celular (v3.16): ele
-                            // disse que ficava espremida e não
-                            // dava para ver. Agora retrato,
-                            // alta e centralizada, proporção
-                            // de celular de verdade.
-                            Row(
-                                modifier = Modifier.fillMaxWidth()
-                                    .height(360.dp),
-                                horizontalArrangement =
-                                    Arrangement.spacedBy(8.dp)
-                            ) {
-                                Spacer(Modifier.weight(1f))
-                                PreviewBox(
-                                    bitmap = phoneBitmap,
-                                    description =
-                                        "Tela do celular",
-                                    placeholder =
-                                        "A tela do celular " +
-                                            "aparece aqui quando " +
-                                            "ela estiver mexendo " +
-                                            "em outro aplicativo.",
-                                    cursorFx = phoneFx,
-                                    cursorFy = phoneFy,
-                                    bigArrow = false,
-                                    onFullscreen = {
-                                        activityFullscreen =
-                                            "celular"
-                                    },
-                                    onDragImage = { dx, dy ->
-                                        movePhoneCursor(
-                                            phoneFx + dx,
-                                            phoneFy + dy
-                                        )
-                                    },
-                                    onTapImage = { fx, fy ->
-                                        tapPhoneAt(fx, fy)
-                                    },
-                                    modifier = Modifier
-                                        .width(198.dp)
-                                        .fillMaxHeight()
-                                )
-                                Spacer(Modifier.weight(1f))
-                                Touchpad(
-                                    label = "Touchpad do celular",
-                                    onDrag = { dx, dy ->
-                                        movePhoneCursor(
-                                            phoneFx + dx,
-                                            phoneFy + dy
-                                        )
-                                    },
-                                    onTap = { tapPhoneCursor() }
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
                             StepsBox(
                                 phoneSteps,
-                                "Nada no celular ainda " +
-                                    "nesta chamada."
+                                "Nada ainda nesta chamada."
                             )
-                            Spacer(Modifier.height(14.dp))
-                            HorizontalDivider(
-                                color = MaterialTheme
-                                    .colorScheme.outline
-                                    .copy(alpha = 0.5f)
-                            )
-                            // ---- Notebook (baixo) ----
-                            Spacer(Modifier.height(12.dp))
-                            Row(
-                                verticalAlignment =
-                                    Alignment.CenterVertically
-                                ) {
-                                Icon(
-                                    Icons.Filled.Laptop,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "Notebook" +
-                                        if (notebookStale) {
-                                            " (última captura)"
-                                        } else "",
-                                    style = MaterialTheme
-                                        .typography.titleMedium
-                                        .copy(
-                                            fontWeight =
-                                                FontWeight.Bold
-                                        )
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            if (notebookPaired) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(196.dp),
-                                    horizontalArrangement =
-                                        Arrangement.spacedBy(8.dp)
-                                ) {
-                                    PreviewBox(
-                                        bitmap = notebookBitmap,
-                                        description =
-                                            "Tela do notebook",
-                                        placeholder =
-                                            "Buscando a tela do " +
-                                                "notebook...",
-                                        cursorFx = noteFx,
-                                        cursorFy = noteFy,
-                                        bigArrow = true,
-                                        onFullscreen = {
-                                            activityFullscreen =
-                                                "notebook"
-                                        },
-                                        onDragImage = { dx, dy ->
-                                            moveNotebookCursor(
-                                                noteFx + dx,
-                                                noteFy + dy
-                                            )
-                                        },
-                                        onTapImage = { fx, fy ->
-                                            clickNotebookAt(
-                                                fx, fy
-                                            )
-                                        },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                    )
-                                    Touchpad(
-                                        label =
-                                            "Touchpad do notebook",
-                                        onDrag = { dx, dy ->
-                                            moveNotebookCursor(
-                                                noteFx + dx,
-                                                noteFy + dy
-                                            )
-                                        },
-                                        onTap = {
-                                            clickNotebookAt(
-                                                noteFx, noteFy
-                                            )
-                                        }
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    "Notebook não conectado. " +
-                                        "Conecte em " +
-                                        "Configurações, em " +
-                                        "Dispositivos, Notebook.",
-                                    style = MaterialTheme
-                                        .typography.bodyMedium,
-                                    color = MaterialTheme
-                                        .colorScheme
-                                        .onSurfaceVariant
-                                )
-                            }
-                            Spacer(Modifier.height(8.dp))
-                            StepsBox(
-                                notebookSteps,
-                                "Nada no notebook ainda " +
-                                    "nesta chamada."
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            HorizontalDivider(
-                                color = MaterialTheme
-                                    .colorScheme.outline
-                                    .copy(alpha = 0.5f)
-                            )
-                            // ---- TV (estado, sem imagem) ----
-                            Spacer(Modifier.height(12.dp))
-                            Row(
-                                verticalAlignment =
-                                    Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    Icons.Filled.Movie,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    "TV",
-                                    style = MaterialTheme
-                                        .typography.titleMedium
-                                        .copy(
-                                            fontWeight =
-                                                FontWeight.Bold
-                                        )
-                                )
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            Text(
-                                tvStateText,
-                                style = MaterialTheme
-                                    .typography.bodyMedium
-                            )
-                            Text(
-                                "A TV não entrega imagem; " +
-                                    "aqui é o estado dela.",
-                                style = MaterialTheme
-                                    .typography.bodyMedium,
-                                color = MaterialTheme
-                                    .colorScheme
-                                    .onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(10.dp))
                         }
                         Box(
                             modifier = Modifier.fillMaxWidth()

@@ -64,78 +64,16 @@ import com.cysarnujon.chat.voice.WakeWordService
 // celular, saiu do MainActivity.kt sem mudar comportamento nem visual.
 
 /**
- * Controlar o celular por voz (v2.5): mostra ligado/desligado e abre a
- * tela de acessibilidade do Android, com o passo a passo simples.
+ * Bolinha da chamada, notificações, "Ei, Chat" e e-mail para
+ * o Trevor (v3.23.30): moravam na seção Controlar o celular;
+ * com Controlar celular desativado a pedido dele, continuam
+ * acessíveis em Configurações, Voz, sem mudar função. A parte
+ * de controlar e enxergar a tela saiu junto com a desativação.
  */
 @Composable
-fun PhoneControlSettingsSection() {
+fun CallExtrasSettingsSection() {
     val context = LocalContext.current
-    var enabled by remember {
-        mutableStateOf(PhoneControlService.isEnabled(context))
-    }
-    // Atualiza sozinho ao voltar da tela do Android.
-    LaunchedEffect(Unit) {
-        while (true) {
-            enabled = PhoneControlService.isEnabled(context)
-            kotlinx.coroutines.delay(1000)
-        }
-    }
     Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(
-                Icons.Filled.TouchApp,
-                contentDescription = null,
-                tint = if (enabled) Color(0xFF4ADE80)
-                else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(26.dp)
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                if (enabled) "Ligado" else "Desligado",
-                style = MaterialTheme.typography.titleMedium
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "Com isso ligado, na chamada de voz você pode pedir falando " +
-                "para a IA controlar o celular: abrir aplicativo pelo " +
-                "nome, tocar em botão, rolar a tela, escrever em campo, " +
-                "voltar, ir para a tela inicial e ver o que está na tela.",
-            style = MaterialTheme.typography.bodyLarge
-        )
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "Para ligar (o Android pede a sua confirmação):\n" +
-                "1. Toque no botão aqui embaixo.\n" +
-                "2. Na tela que abrir, toque em \"Aplicativos instalados\" " +
-                "(ou \"Serviços instalados\").\n" +
-                "3. Toque em \"Controlar o celular (Chat)\".\n" +
-                "4. Ligue a chavinha e toque em \"Permitir\".\n" +
-                "5. Volte para cá: aqui em cima tem que aparecer \"Ligado\".",
-            style = MaterialTheme.typography.bodyLarge
-        )
-        Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = { PhoneControlService.openSettings(context) },
-            modifier = Modifier.fillMaxWidth().height(50.dp)
-        ) {
-            Text(
-                if (enabled) "Abrir acessibilidade do Android"
-                else "Ligar nas configurações do Android"
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "Para desligar, é o mesmo caminho: botão aqui em cima e " +
-                "desligar a chavinha de \"Controlar o celular (Chat)\". " +
-                "A tela só é lida e enviada ao Gemini durante o controle " +
-                "que você pedir falando. Diga \"para\" na chamada para " +
-                "parar na hora. Senha e código ela nunca digita; " +
-                "pagamento, apagar e enviar só depois do seu sim.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-
         // Bolinha flutuante da chamada (v2.7).
         Spacer(Modifier.height(24.dp))
         Text(
@@ -182,73 +120,6 @@ fun PhoneControlSettingsSection() {
             Text(
                 "Na tela que abrir, ligue a chavinha do Chat e volte " +
                     "para cá: aqui tem que aparecer \"Liberada\".",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-
-        // Ela enxergar a tela (v3.4).
-        Spacer(Modifier.height(24.dp))
-        Text(
-            "Ela enxergar a tela",
-            style = MaterialTheme.typography.titleMedium
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            if (enabled) {
-                "Ligado junto com o controle: durante o controle " +
-                    "que você pedir na chamada, ela enxerga a " +
-                    "tela de verdade (miniaturas, imagens e " +
-                    "vídeo como você vê), em quadros pequenos " +
-                    "de cerca de um por segundo, junto da " +
-                    "leitura numerada. Aparece o aviso " +
-                    "\"Enxergando a tela\" por cima das outras " +
-                    "telas enquanto ela captura (precisa da " +
-                    "bolinha liberada aqui embaixo para o aviso " +
-                    "aparecer fora do aplicativo). Ela para de " +
-                    "capturar ao pausar ou encerrar, não captura " +
-                    "a tela do próprio Chat e nada fica guardado " +
-                    "no aparelho. Para desligar só a visão, use " +
-                    "a chavinha \"Visão da tela\" em " +
-                    "Configurações → Comandos ativos: aí ela " +
-                    "continua só pela leitura numerada e avisa " +
-                    "que está sem enxergar. Antes de tocar, o " +
-                    "cursor dela aparece no alvo; no \"modo " +
-                    "ensinar\" ela só mostra onde tocar e espera " +
-                    "você; e se você tocar na tela durante o " +
-                    "controle, ela pausa na hora e devolve o " +
-                    "controle (fale \"continuar\" para ela voltar)."
-            } else {
-                "Para ela enxergar a tela (miniaturas, imagens " +
-                    "e vídeo como você vê) durante o controle, " +
-                    "ligue o controle do celular aqui em cima " +
-                    "seguindo o passo a passo: é a mesma " +
-                    "permissão de acessibilidade, sem uma " +
-                    "permissão nova de gravação. Depois, a " +
-                    "chavinha \"Visão da tela\" em " +
-                    "Configurações → Comandos ativos liga e " +
-                    "desliga a visão. Sem isso, ela continua " +
-                    "pela leitura numerada da tela e avisa que " +
-                    "está sem enxergar."
-            },
-            style = MaterialTheme.typography.bodyLarge
-        )
-        if (!enabled) {
-            Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = {
-                    PhoneControlService.openSettings(context)
-                },
-                modifier = Modifier.fillMaxWidth().height(50.dp)
-            ) {
-                Text("Ligar o controle e a visão da tela")
-            }
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Na tela que abrir: Aplicativos instalados → " +
-                    "\"Controlar o celular (Chat)\" → ligar a " +
-                    "chavinha e Permitir. Volte para cá: tem " +
-                    "que aparecer \"Ligado\" aqui em cima.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

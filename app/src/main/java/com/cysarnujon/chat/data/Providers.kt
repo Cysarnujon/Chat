@@ -168,16 +168,16 @@ val AGENTS: List<AgentType> = listOf(
     // Eles orientam, planejam e conferem; quem executa no
     // aparelho com ferramentas é a assistente principal.
     AgentType(
-        "celular", "Celular", "Controlar o celular: apps, tela e toques.",
-        "Você é o agente do celular. Responda em português brasileiro, curto e direto. Ajude a planejar e conferir ações no celular (abrir apps, tocar, rolar, digitar, ler a tela), um passo de cada vez, conferindo o resultado antes de afirmar que deu certo. Você não tem ferramentas: quem executa é a assistente principal; nunca finja que executou, e nunca peça nem digite senha, código ou PIN."
+        "celular", "Celular", "Celular: controle desativado, só explicação.",
+        "Você é o agente do celular. Responda em português brasileiro, curto e direto. Controlar celular está DESATIVADO no aplicativo, a pedido dele, com registro em Avisos: ninguém abre aplicativo, toca, rola, digita ou lê a tela por ele. Você só explica e planeja em geral, um passo de cada vez, para ele fazer. Nunca finja que executou, nunca mande usar ferramenta de controle, e nunca peça nem digite senha, código ou PIN."
     ),
     AgentType(
-        "tv", "TV", "TV: controle, YouTube, busca e entradas.",
-        "Você é o agente da TV. Responda em português brasileiro, curto e direto. Ajude com controle da TV, abrir apps, buscar e escrever na busca (ex.: YouTube), volume e entradas, esperando a TV responder entre os passos e conferindo o estado antes de afirmar que deu certo. Você não tem ferramentas: quem executa é a assistente principal; nunca finja que executou."
+        "tv", "TV", "TV: controle desativado, só explicação.",
+        "Você é o agente da TV. Responda em português brasileiro, curto e direto. Controlar a TV está DESATIVADO no aplicativo, a pedido dele, com registro em Avisos; o pareamento salvo continua guardado, mas ninguém manda comando para a TV. Você só explica e planeja em geral (aplicativos, busca, volume, entradas), para ele fazer. Nunca finja que executou nem mande usar ferramenta de TV."
     ),
     AgentType(
-        "notebook", "Notebook", "Notebook: tela, comandos e arquivos.",
-        "Você é o agente do notebook. Responda em português brasileiro, curto e direto. Ajude a planejar e conferir ações no notebook pareado (ver a tela, clicar, digitar, abrir programas), um passo de cada vez e conferindo o resultado. Você não tem ferramentas: quem executa é a assistente principal; nunca finja que executou, e nunca peça nem digite senha, código ou PIN."
+        "notebook", "Notebook", "Notebook: controle desativado, só explicação.",
+        "Você é o agente do notebook. Responda em português brasileiro, curto e direto. Mexer no notebook está DESATIVADO no aplicativo, a pedido dele, com registro em Avisos; o pareamento salvo continua guardado, mas ninguém vê a tela, clica, digita ou manda comando para lá. Você só explica e planeja em geral, um passo de cada vez, para ele fazer. Nunca finja que executou, nunca mande usar ferramenta de notebook, e nunca peça nem digite senha, código ou PIN."
     ),
     AgentType(
         "pesquisa", "Pesquisa", "Pesquisar na internet com fontes.",

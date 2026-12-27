@@ -222,44 +222,44 @@ object CommandToggles {
 
     fun toggle(id: String): Toggle? = toggles.firstOrNull { it.id == id }
 
+    /**
+     * Desativados a pedido dele (v3.23.30): Comandos ativos,
+     * Permissões, Controlar celular, Notebook e TV pararam de
+     * valer de verdade, não só saíram da tela. As chavinhas não
+     * bloqueiam mais nada: vale o padrão de cada capacidade, e
+     * o que era opt-in (confirmar pesquisa, "Ei, Chat") não liga
+     * sozinho. Controlar celular, visão da tela, autorrolagem,
+     * cursor, números, direcional, TV e Notebook ficam sempre
+     * desligados. O registro dos 5 está em Avisos. Preferência
+     * guardada não é apagada, só não vale mais.
+     */
+    private val deactivatedIds = setOf(
+        "controlar_celular", "visao_tela", "autorrolagem",
+        "cursor_sempre", "numeros_tela", "direcional_flutuante",
+        "tv", "notebook"
+    )
+
     fun isOn(context: Context, id: String): Boolean {
+        if (id in deactivatedIds) return false
         val def = toggle(id) ?: return true
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .getBoolean(id, def.defaultOn)
+        return def.defaultOn
     }
 
     fun setOn(context: Context, id: String, on: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit().putBoolean(id, on).apply()
+        // Comandos ativos desativado (v3.23.30): nada a guardar.
     }
 
-    /** Ids desligados agora (para instruções e catálogo falado). */
-    fun disabledIds(context: Context): List<String> =
-        toggles.filter { !isOn(context, it.id) }.map { it.id }
+    /** Sem lista de desligados: as chavinhas pararam de valer. */
+    fun disabledIds(context: Context): List<String> = emptyList()
 
-    fun disabledLabels(context: Context): List<String> =
-        toggles.filter { !isOn(context, it.id) }.map { it.label }
+    fun disabledLabels(context: Context): List<String> = emptyList()
 
-    /** Estado para o backup (só o que difere do padrão). */
-    fun exportJson(context: Context): JSONObject {
-        val out = JSONObject()
-        for (t in toggles) {
-            val on = isOn(context, t.id)
-            if (on != t.defaultOn) out.put(t.id, on)
-        }
-        return out
-    }
+    /** Backup: chavinhas desativadas não entram nem voltam. */
+    fun exportJson(context: Context): JSONObject = JSONObject()
 
     fun importJson(context: Context, json: JSONObject?) {
-        if (json == null) return
-        val editor = context
-            .getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-        for (t in toggles) {
-            if (json.has(t.id)) {
-                editor.putBoolean(t.id, json.optBoolean(t.id, t.defaultOn))
-            }
-        }
-        editor.apply()
+        // Comandos ativos desativado (v3.23.30): restaurar não
+        // volta a valer chavinha nenhuma.
     }
 
     /**
@@ -306,32 +306,53 @@ object CommandToggles {
     }
 
     /**
-     * A ferramenta pode ser oferecida/executada agora? Autorrolagem
-     * também depende do controle do celular ligado na chavinha.
+     * Ferramentas desativadas (v3.23.30): controle do celular
+     * inteiro, cursor, autorrolagem, Notebook, TV, e as duas
+     * ferramentas dos itens desativados (comandos_ativos e
+     * pedir_permissao). Não são oferecidas nem executadas.
+     * Notificações, atalhos, navegar no Chat, lembretes, e-mail,
+     * pesquisa, iniciativa e GitHub continuam.
      */
-    fun toolAllowed(context: Context, toolName: String): Boolean {
-        val id = toolToggle(toolName) ?: return true
-        if (!isOn(context, id)) return false
-        if (toolName == "autorrolagem" &&
-            !isOn(context, "controlar_celular")
-        ) return false
-        return true
-    }
+    private val deactivatedTools = setOf(
+        "ver_tela", "abrir_aplicativo", "abrir_gaveta", "tocar",
+        "tocar_longo", "deslizar", "escrever", "escrever_nota",
+        "desfazer", "acao_global", "esperar", "rolar_ate_texto",
+        "topo_fim", "arrastar", "pinca", "texto_campo",
+        "trocar_aplicativo", "fechar_aplicativo",
+        "limpar_notificacoes", "captura_tela", "bloquear_tela",
+        "abrir_link", "controlar_midia", "autorrolagem",
+        "mover_cursor", "comandos_ativos", "pedir_permissao"
+    )
 
-    /** Chavinha desligada que bloqueia a ferramenta, se houver. */
+    fun isDeactivatedTool(toolName: String): Boolean =
+        toolName in deactivatedTools ||
+            toolName.startsWith("notebook_") ||
+            toolName.startsWith("tv_")
+
+    /** A ferramenta pode ser oferecida/executada agora? */
+    fun toolAllowed(context: Context, toolName: String): Boolean =
+        !isDeactivatedTool(toolName)
+
+    /** Item desativado que bloqueia a ferramenta, se houver. */
     fun blockingToggle(context: Context, toolName: String): Toggle? {
-        val id = toolToggle(toolName) ?: return null
-        if (!isOn(context, id)) return toggle(id)
-        if (toolName == "autorrolagem" &&
-            !isOn(context, "controlar_celular")
-        ) return toggle("controlar_celular")
-        return null
+        if (!isDeactivatedTool(toolName)) return null
+        return when {
+            toolName == "comandos_ativos" -> Toggle(
+                "comandos_ativos", "Comandos ativos", "", ""
+            )
+            toolName == "pedir_permissao" -> Toggle(
+                "permissoes", "Permissões", "", ""
+            )
+            toolName.startsWith("notebook_") -> toggle("notebook")
+            toolName.startsWith("tv_") -> toggle("tv")
+            else -> toggle("controlar_celular")
+        }
     }
 
-    /** Frase curta para ela dizer quando pedem algo desligado. */
+    /** Frase curta para ela dizer quando pedem algo desativado. */
     fun disabledSpeech(toggle: Toggle): String =
-        "${toggle.label} está desligado. Para ligar, abra " +
-            "Configurações, em Comandos ativos, e ligue a chavinha."
+        "${toggle.label} está desativado no aplicativo. " +
+            "O registro disso está em Avisos."
 }
 
 /**

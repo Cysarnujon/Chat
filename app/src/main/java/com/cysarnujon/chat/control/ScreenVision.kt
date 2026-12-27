@@ -59,15 +59,16 @@ object ScreenVision {
     /** Motivo curto de não enxergar, ou "" se enxerga. */
     fun unavailableReason(context: Context): String = when {
         !CommandToggles.isOn(context, "visao_tela") ->
-            "a visão da tela está desligada na chavinha " +
-                "(Configurações, em Comandos ativos)"
+            "Controlar celular está desativado no " +
+                "aplicativo (registro em Avisos)"
         !CommandToggles.isOn(context, "controlar_celular") ->
-            "o controle do celular está desligado na chavinha"
+            "Controlar celular está desativado no " +
+                "aplicativo (registro em Avisos)"
         Build.VERSION.SDK_INT < 30 ->
             "este Android é antigo para capturar a tela assim"
         PhoneControlService.instance == null ->
-            "falta ligar o controle do celular (acessibilidade) " +
-                "em Configurações, em Controlar o celular"
+            "Controlar celular está desativado no " +
+                "aplicativo (registro em Avisos)"
         else -> ""
     }
 

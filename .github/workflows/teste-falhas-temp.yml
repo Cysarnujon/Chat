@@ -1,0 +1,59 @@
+name: Teste do registro de falhas (temporario)
+on:
+  push:
+    branches: [teste/falhas-agente]
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+jobs:
+  jvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - run: |
+          curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+          unzip -q kc.zip
+          curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          S=app/src/main/java/com/cysarnujon/chat
+          kotlinc/bin/kotlinc -nowarn -cp json.jar $S/control/FailureCore.kt tools/testes/FalhasTeste.kt -include-runtime -d t.jar
+          java -cp "t.jar:json.jar" testes.FalhasTesteKt
+  apk-e-correcao:
+    runs-on: ubuntu-latest
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+      - run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Compilar o APK da v3.23.48
+        run: gradle assembleDebug --stacktrace
+      - name: Plantar um defeito de teste (não commitado)
+        run: |
+          F=app/src/main/java/com/cysarnujon/chat/control/FailureCore.kt
+          sed -i 's/        SEM_FERRAMENTA, LACO, LIMITE_COMPILACAO, CONTEXTO,/        SEM_FERRAMENTA, LIMITE_COMPILACAO, CONTEXTO,/' $F
+          grep -n "SEM_FERRAMENTA, LIMITE_COMPILACAO, CONTEXTO," $F
+          cp tools/testes/relatorio-teste.md "$RUNNER_TEMP/relatorio.md"
+      - name: Correção automática sem publicar (não cria branch nem PR)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: "0"
+          SEM_PUBLICAR: "1"
+          RELATORIO_ARQUIVO: ${{ runner.temp }}/relatorio.md
+        run: |
+          python3 .github/scripts/corrigir_falha.py | tee saida.txt
+          grep -q "CORRECAO_PRONTA=3.23.49" saida.txt
+          grep -n "SEM_FERRAMENTA, LACO\|LACO," app/src/main/java/com/cysarnujon/chat/control/FailureCore.kt | head -3

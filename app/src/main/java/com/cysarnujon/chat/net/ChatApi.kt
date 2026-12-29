@@ -433,12 +433,13 @@ object ChatApi {
                             trySend(StreamEvent.Done(full.toString() + sourcesSuffix))
                         }
                     } catch (e: Exception) {
+                        // v3.23.49: conexão cortada no meio (app em
+                        // segundo plano, rede trocou) é erro de
+                        // conexão mesmo com texto parcial: o app
+                        // tenta de novo sozinho em vez de mostrar a
+                        // resposta pela metade como se fosse o fim.
                         if (!call.isCanceled()) {
-                            if (full.isNotEmpty()) {
-                                if (sourcesSuffix.isNotEmpty()) trySend(StreamEvent.Delta(sourcesSuffix))
-                                trySend(StreamEvent.Done(full.toString() + sourcesSuffix))
-                            }
-                            else trySend(
+                            trySend(
                                 StreamEvent.Error(
                                     "A resposta do ${provider.name} foi interrompida. Tente de novo."
                                 )

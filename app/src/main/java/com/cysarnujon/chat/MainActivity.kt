@@ -291,6 +291,7 @@ import com.cysarnujon.chat.control.ActionSteps
 import com.cysarnujon.chat.control.AgentContext
 import com.cysarnujon.chat.control.AgentFailures
 import com.cysarnujon.chat.control.FailureCore
+import com.cysarnujon.chat.control.AgentKeepAlive
 import com.cysarnujon.chat.control.AgentTeam
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
@@ -737,6 +738,26 @@ private fun toolModelHint(model: String): String {
             "modelos pequenos (lite, lightning, nano, 20b) " +
             "costumam falhar em tarefas de vários passos."
     }
+}
+
+/**
+ * Tarefa guardada que o app pode continuar sozinho (v3.23.49): a que
+ * estava rodando quando o Android cortou, ou a que parou por queda de
+ * rede/cota/sobrecarga. A que espera o Sim dele não continua sozinha.
+ */
+private fun autoResumable(snap: TaskResume.Snapshot): Boolean {
+    if (snap.status == "rodando") return true
+    if (snap.status != "interrompida") return false
+    return isConnectionError(snap.note) ||
+        snap.note.contains("(429)") || snap.note.contains("(503)") ||
+        snap.note.contains("(502)") || snap.note.contains("(504)")
+}
+
+/** Erro de conexão (rede caiu, resposta interrompida). */
+private fun isConnectionError(text: String): Boolean {
+    val t = text.lowercase()
+    return "não consegui conectar" in t || "interrompida" in t ||
+        "verifique sua internet" in t || "verifique a internet" in t
 }
 
 private fun looksLikeTaskRequest(text: String): Boolean {
@@ -1241,6 +1262,14 @@ fun ChatApp() {
     var taskResume by remember {
         mutableStateOf<TaskResume.Snapshot?>(null)
     }
+    // v3.23.49: retomada automática ao abrir/voltar ao app, sem
+    // precisar tocar em Continuar.
+    var autoResumeSnap by remember {
+        mutableStateOf<TaskResume.Snapshot?>(null)
+    }
+    var autoReplyConvId by remember { mutableStateOf<String?>(null) }
+    var foregroundReturns by remember { mutableStateOf(0) }
+    var lastAutoRetryMessageId by remember { mutableStateOf("") }
     var streamViaNote by remember { mutableStateOf("") }
     var streamFallbackTried by remember { mutableStateOf(false) }
     var streamUsedProviderId by remember { mutableStateOf("") }
@@ -2486,6 +2515,16 @@ fun ChatApp() {
         taskResume = TaskResume.load(context)?.takeIf {
             it.resumable()
         }
+        // v3.23.49: tarefa que o Android cortou (app fechado ou
+        // rede caída) continua sozinha; só a que espera o Sim
+        // dele fica no aviso com o botão Continuar.
+        taskResume?.takeIf { autoResumable(it) }?.let { snap ->
+            autoResumeSnap = snap
+            taskResume = null
+        }
+        if (autoResumeSnap == null) {
+            autoReplyConvId = AgentKeepAlive.pendingConversation(context)
+        }
         loaded = true
         refreshNoteAgents()
         refreshNoteSkills()
@@ -3696,6 +3735,11 @@ fun ChatApp() {
         sending = true
         sendingStartedAt = System.currentTimeMillis()
         streamingText = ""
+        // v3.23.49: enquanto responde, o processo não é congelado
+        // pelo Android (sem notificação) e a conversa fica marcada
+        // como pendente até a resposta terminar.
+        AgentKeepAlive.start(context)
+        AgentKeepAlive.markPending(context, conv.id)
         // Compactação (item 14): conversa longa manda resumo
         // das decisões + últimas mensagens, sem perder o fio.
         val fullHistory = conv.messages.toList()
@@ -3733,6 +3777,16 @@ fun ChatApp() {
             ) else attached
         }
         sendJob = scope.launch {
+            val appCtx = context.applicationContext
+            this.coroutineContext[Job]?.invokeOnCompletion { cause ->
+                AgentKeepAlive.stop()
+                // Terminou normal ou ele tocou em Parar: nada
+                // pendente. Cortada porque a tela fechou: fica
+                // pendente para responder sozinho ao abrir.
+                if (cause == null || AgentKeepAlive.consumeUserStop()) {
+                    AgentKeepAlive.clearPending(appCtx)
+                }
+            }
             val folderContext = if (foldersSnapshot.isEmpty()) "" else
                 withContext(Dispatchers.IO) { Folders.readFoldersContext(context, foldersSnapshot) }
             // Origem na tela do que ela está fazendo (v3.14):
@@ -5076,6 +5130,7 @@ fun ChatApp() {
     }
 
     fun stopSending() {
+        AgentKeepAlive.markUserStop()
         sendJob?.cancel()
         sendJob = null
         // v3.23.39: o botão Parar do chat encerra o controle do
@@ -5094,6 +5149,48 @@ fun ChatApp() {
         }
         streamingText = ""
         sending = false
+    }
+
+    // v3.23.49: retomada automática. Ao abrir, a tarefa cortada pelo
+    // Android continua e a mensagem que ficou sem resposta é
+    // respondida. Ao voltar ao app, um erro de conexão que aconteceu
+    // com o app em segundo plano é tentado de novo uma vez.
+    LaunchedEffect(loaded, autoResumeSnap, autoReplyConvId, foregroundReturns) {
+        if (!loaded || sending) return@LaunchedEffect
+        val snap = autoResumeSnap
+        if (snap != null) {
+            autoResumeSnap = null
+            autoReplyConvId = null
+            AgentKeepAlive.clearPending(context)
+            resumeTask(snap)
+            return@LaunchedEffect
+        }
+        val pendingId = autoReplyConvId
+        if (pendingId != null) {
+            autoReplyConvId = null
+            AgentKeepAlive.clearPending(context)
+            val conv = conversations.firstOrNull { it.id == pendingId }
+            if (conv != null && conv.messages.lastOrNull()?.role == "user") {
+                activeConversationId = conv.id
+                generateResponse(conv)
+            }
+            return@LaunchedEffect
+        }
+        if (foregroundReturns > 0) {
+            val conv = activeConversation() ?: return@LaunchedEffect
+            val last = conv.messages.lastOrNull() ?: return@LaunchedEffect
+            val before = conv.messages.getOrNull(conv.messages.size - 2)
+            if (last.role == "error" && before?.role == "user" &&
+                last.id != lastAutoRetryMessageId &&
+                isConnectionError(last.text)
+            ) {
+                lastAutoRetryMessageId = last.id
+                conv.messages.removeAt(conv.messages.size - 1)
+                messagesVersion++
+                persistConversations()
+                generateResponse(conv)
+            }
+        }
     }
 
     // ---- Reconhecimento de voz (ditar e chamada) ----
@@ -8155,8 +8252,20 @@ fun ChatApp() {
                     }
                 }
                 Lifecycle.Event.ON_START -> {
+                    val wasInBackground = appInBackground
                     appInBackground = false
                     CallBubbleService.hide(context)
+                    // v3.23.49: voltou ao app: confere se algo foi
+                    // cortado enquanto estava atrás e retoma.
+                    if (wasInBackground && !sending) {
+                        TaskResume.load(context)
+                            ?.takeIf { it.resumable() && autoResumable(it) }
+                            ?.let { snap ->
+                                autoResumeSnap = snap
+                                taskResume = null
+                            }
+                        foregroundReturns++
+                    }
                 }
                 else -> {}
             }
@@ -9060,6 +9169,17 @@ fun ChatApp() {
                 actionsPageSource != null
         ) {
             handleAppBack()
+        }
+        // v3.23.49: voltar na conversa enquanto ela responde só
+        // manda o app para trás, sem fechar a tela. Fechar a tela
+        // cancelava a resposta e derrubava a conexão.
+        BackHandler(
+            enabled = sending && !(locked || voiceRecording ||
+                (callActive && callScreenVisible) ||
+                settingsOpen || drawerState.isOpen ||
+                actionsPageSource != null)
+        ) {
+            (context as? android.app.Activity)?.moveTaskToBack(true)
         }
         ModalNavigationDrawer(
             drawerState = drawerState,

@@ -75,8 +75,42 @@ object GithubTools {
     @Volatile private var currentRepo: String = REPO
     fun repoSlug(): String = "$currentOwner/$currentRepo"
 
+    /**
+     * Repositório pedido na conversa (v3.23.46): o modelo passa
+     * repositorio="dono/nome" em qualquer ferramenta github_*
+     * e ele vale para as próximas chamadas da mesma tarefa.
+     * Sem ele, vale o escolhido em Configurações, GitHub.
+     */
+    @Volatile private var repoOverride: String? = null
+
+    private val REPO_ARG = Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+
+    /** Lê repositorio/repo dos argumentos; devolve erro em texto se for inválido. */
+    fun applyRepoArg(args: org.json.JSONObject): String? {
+        val raw = listOf("repositorio", "repo", "repository")
+            .firstNotNullOfOrNull { key ->
+                args.optString(key).trim().takeIf { it.isNotBlank() }
+            } ?: return null
+        val cleaned = raw
+            .removePrefix("https://").removePrefix("http://")
+            .removePrefix("github.com/").removePrefix("www.github.com/")
+            .trim('/').removeSuffix(".git")
+        if (!REPO_ARG.matches(cleaned)) {
+            return "O repositório \"$raw\" não está no formato " +
+                "dono/nome (ex.: Cysarnujon/Chat). Nada foi feito."
+        }
+        repoOverride = cleaned
+        return null
+    }
+
+    fun clearRepoOverride() {
+        repoOverride = null
+    }
+
+    fun currentRepoOverride(): String? = repoOverride
+
     private fun resolveRepo(context: Context) {
-        val raw = try {
+        val raw = repoOverride ?: try {
             Store(context).getExtra("github_repo")
                 ?.trim().orEmpty()
         } catch (_: Exception) { "" }
@@ -670,10 +704,11 @@ object GithubTools {
             JSONObject().put("verificado", true)
         )
         // Leitura sem corte escondido (v3.23.34): arquivo que
-        // cabe volta inteiro; arquivo grande volta em páginas
-        // generosas (padrão 120.000 caracteres por leitura,
-        // ajustável até 400.000), com a linha exata para
-        // continuar de onde parou.
+        // cabe volta inteiro; arquivo grande volta em páginas,
+        // com a linha exata para continuar de onde parou.
+        // v3.23.46: página padrão de 20.000 caracteres (até
+        // 60.000). Páginas de 120.000 estouravam o limite dos
+        // modelos gratuitos logo na primeira leitura.
         val allLines = file.text.split("\n")
         val totalLines = allLines.size
         val startLine = listOf(
@@ -686,7 +721,7 @@ object GithubTools {
             "max_chars", "limite_caracteres", "caracteres"
         ).firstNotNullOfOrNull { key ->
             args.optInt(key, 0).takeIf { it > 0 }
-        }?.coerceIn(2_000, 400_000) ?: 120_000
+        }?.coerceIn(2_000, 60_000) ?: 20_000
         val wantedLines = listOf(
             "quantidade_linhas", "linhas", "quantidade"
         ).firstNotNullOfOrNull { key ->

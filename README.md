@@ -6,6 +6,9 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.46
+O agente para de travar no meio das tarefas do GitHub com provedores gratuitos. Cada leitura de arquivo mandava ao modelo até 180.000 caracteres (com o texto do arquivo repetido duas vezes) e tudo era reenviado a cada passo, o que estourava o limite dos modelos grátis (erros 400, 413 ou 429) e jogava a tarefa no modo antigo, perdendo o que já tinha sido feito. Agora a leitura vem em páginas de 20.000 caracteres, o resultado vai sem repetição e com teto, os resultados antigos são resumidos antes de cada passo e, se o pedido ainda ficar grande demais, o aplicativo resume e tenta de novo em vez de desistir. Também: a lista de alterações da edição virou lista de verdade (sem erro de aspas), argumento inválido volta como erro claro para o modelo em vez de executar vazio, pedido de código recebe só as ferramentas do GitHub, e dá para trabalhar em outro repositório pela conversa ("no repositório dono/nome").
+
 ## Novidades da v3.23.45
 A checagem de atualização agora roda em segundo plano também, com o app fechado: a cada 1 hora com rede o WorkManager chama o app, que consulta a última Release do GitHub e mostra a notificação de versão nova quando houver uma. Assim uma atualização sempre aparece a notificação, não só na abertura do aplicativo.
 ## Novidades da v3.23.44

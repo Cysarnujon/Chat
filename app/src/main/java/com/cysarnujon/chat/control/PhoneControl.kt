@@ -1059,6 +1059,21 @@ object PhoneControl {
             if (!CommandToggles.isDeactivatedTool(toolName) &&
                 !retiredProposal
             ) {
+                // v3.23.46: toda ferramenta do GitHub aceita
+                // o repositório pela conversa.
+                if (toolName.startsWith("github_")) {
+                    decl.optJSONObject("parameters")
+                        ?.optJSONObject("properties")
+                        ?.put(
+                            "repositorio",
+                            strProp(
+                                "Repositório dono/nome, ex.: " +
+                                    "Cysarnujon/Chat. Omita para usar " +
+                                    "o escolhido em Configurações ou o " +
+                                    "já usado nesta tarefa."
+                            )
+                        )
+                }
                 filtered.put(decl)
             }
         }
@@ -2257,9 +2272,10 @@ object PhoneControl {
             .put(
                 tool(
                     "github_ler",
-                    "Lê o código do próprio aplicativo Chat " +
-                        "no GitHub (repositório " +
-                        "Cysarnujon/Chat), só leitura: " +
+                    "Lê código de um repositório do GitHub " +
+                        "(padrão: o escolhido em Configurações; " +
+                        "outro: campo repositorio=dono/nome), " +
+                        "só leitura: " +
                         "acao=listar lista arquivos de uma " +
                         "pasta; acao=ler lê 1 arquivo, por " +
                         "partes em arquivo grande com " +
@@ -2556,15 +2572,52 @@ object PhoneControl {
                         )
                         .put(
                             "alteracoes",
-                            strProp(
-                                "Lista de alterações: " +
-                                    "[{\"antigo\":\"trecho " +
-                                    "exato de agora\"," +
-                                    "\"novo\":\"trecho novo\"}] " +
-                                    "— copie o trecho lido, com " +
-                                    "as aspas do código dentro " +
-                                    "do texto"
-                            )
+                            // v3.23.46: lista de verdade (ARRAY de
+                            // objetos) em vez de texto com JSON
+                            // dentro: modelo errava o escape das
+                            // aspas e a edição falhava em laço.
+                            JSONObject()
+                                .put("type", "ARRAY")
+                                .put(
+                                    "description",
+                                    "Lista de trocas; cada item " +
+                                        "troca um trecho exato lido " +
+                                        "do arquivo por um novo"
+                                )
+                                .put(
+                                    "items",
+                                    JSONObject()
+                                        .put("type", "OBJECT")
+                                        .put(
+                                            "properties",
+                                            JSONObject()
+                                                .put(
+                                                    "antigo",
+                                                    strProp(
+                                                        "Trecho exato de " +
+                                                            "agora, copiado " +
+                                                            "da leitura"
+                                                    )
+                                                )
+                                                .put(
+                                                    "novo",
+                                                    strProp("Trecho novo")
+                                                )
+                                                .put(
+                                                    "todas",
+                                                    boolProp(
+                                                        "true para trocar " +
+                                                            "todas as vezes"
+                                                    )
+                                                )
+                                        )
+                                        .put(
+                                            "required",
+                                            JSONArray()
+                                                .put("antigo")
+                                                .put("novo")
+                                        )
+                                )
                         )
                         .put(
                             "mensagem_commit",
@@ -2938,9 +2991,10 @@ object PhoneControl {
             "github_criar_branch (nunca escreva direto na main) → " +
             "github_escrever_arquivo (arquivo novo) e/ou " +
             "github_editar_arquivo (trocar trechos exatos; leia antes " +
-            "com github_ler, sem cortes: a página padrão traz 120.000 " +
-            "caracteres e max_chars vai até 400.000, use linha_inicio " +
-            "para continuar) → github_abrir_pr → " +
+            "com github_ler; arquivo grande vem em páginas de 20.000 " +
+            "caracteres, max_chars até 60.000: use buscar para achar " +
+            "a linha e linha_inicio/quantidade_linhas para ler só o " +
+            "trecho) → github_abrir_pr → " +
             "github_aguardar_actions (espera a compilação e devolve " +
             "os erros de compilação com arquivo e linha) → se falhou " +
             "e o resultado disser pode_corrigir=true, corrija AGORA " +
@@ -3580,6 +3634,17 @@ object PhoneControl {
      */
     fun execute(context: Context, name: String, args: JSONObject): JSONObject {
         appContext = context.applicationContext
+        // v3.23.46: repositorio="dono/nome" pedido na conversa.
+        // Fica gravado nos argumentos para que uma ação que
+        // espera o Sim dele (mesclar) rode no mesmo repositório.
+        if (name.startsWith("github_")) {
+            GithubTools.applyRepoArg(args)?.let { problem ->
+                return GithubTools.result(false, problem)
+            }
+            GithubTools.currentRepoOverride()?.let { repo ->
+                if (!args.has("repositorio")) args.put("repositorio", repo)
+            }
+        }
         // Passo na tela do que ela está fazendo (v3.14): toda
         // ação entra em tempo real, no lado certo (Celular ou
         // Notebook), e fecha com origem e evidência.

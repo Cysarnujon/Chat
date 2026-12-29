@@ -288,6 +288,7 @@ import com.cysarnujon.chat.ui.extractYouTubeVideos
 import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.control.ActionSteps
+import com.cysarnujon.chat.control.AgentContext
 import com.cysarnujon.chat.control.AgentTeam
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
@@ -714,6 +715,28 @@ private fun attemptedActionJson(text: String): Boolean {
  * chamar ferramenta nenhuma num pedido assim, o app
  * cobra a execução em vez de aceitar a conversa como fim.
  */
+/**
+ * Dica de modelo quando o modelo escolhido não chamou ferramenta
+ * nenhuma (v3.23.46). Roteadores automáticos trocam de modelo a
+ * cada pedido, o que quebra uma tarefa de vários passos.
+ */
+private fun toolModelHint(model: String): String {
+    val m = model.lowercase()
+    val router = m == "openrouter/free" || m.startsWith("kilo-auto")
+    return if (router) {
+        " O modelo escolhido ($model) é um roteador automático: " +
+            "ele troca de modelo a cada pedido e muitos não aceitam " +
+            "ferramentas. Para tarefa no GitHub escolha um modelo " +
+            "fixo e grande, como gpt-oss-120b (Groq, Cloudflare ou " +
+            "OVHcloud)."
+    } else {
+        " Para tarefa no GitHub prefira um modelo grande e fixo, " +
+            "como gpt-oss-120b (Groq, Cloudflare ou OVHcloud); " +
+            "modelos pequenos (lite, lightning, nano, 20b) " +
+            "costumam falhar em tarefas de vários passos."
+    }
+}
+
 private fun looksLikeTaskRequest(text: String): Boolean {
     val t = text.lowercase()
     if (t.isBlank()) return false
@@ -2868,6 +2891,20 @@ fun ChatApp() {
                             .orEmpty().trim()
                     } else it
                 }.ifBlank { candidate.models.firstOrNull().orEmpty() }
+                .let { chosen ->
+                    // v3.23.46: no modo agente, roteador automático
+                    // (openrouter/free, kilo-auto) troca de modelo a
+                    // cada pedido e quebra a tarefa: usa o primeiro
+                    // modelo fixo do provedor.
+                    val router = chosen == "openrouter/free" ||
+                        chosen.startsWith("kilo-auto")
+                    if (tools != null && router) {
+                        candidate.models.firstOrNull {
+                            it != "openrouter/free" &&
+                                !it.startsWith("kilo-auto")
+                        } ?: chosen
+                    } else chosen
+                }
             if (candidateModel.isBlank()) continue
             streamFallbackTried = true
             onReset()
@@ -2930,7 +2967,26 @@ fun ChatApp() {
         if (branch.isNotBlank() && prNumber > 0) watchBranch = branch
         var nudges = 0
         var taskNudges = 0
+        var overflowRetries = 0
         val recentResults = mutableListOf<String>()
+        // v3.23.46: repositório pedido na conversa vale só para
+        // esta tarefa; uma tarefa nova começa no de Configurações.
+        if (resume == null) {
+            GithubTools.clearRepoOverride()
+        } else {
+            // Retomada: volta ao repositório que a tarefa usava.
+            for (item in wireTail) {
+                val tc = item.optJSONArray("tool_calls") ?: continue
+                for (k in 0 until tc.length()) {
+                    val raw = tc.optJSONObject(k)
+                        ?.optJSONObject("function")
+                        ?.optString("arguments").orEmpty()
+                    AgentContext.parseArgs(raw)?.let {
+                        GithubTools.applyRepoArg(it)
+                    }
+                }
+            }
+        }
 
         fun saveSnapshot(status: String, note: String = "") {
             if (convId.isBlank()) return
@@ -2959,11 +3015,20 @@ fun ChatApp() {
 
         fun clearSnapshot() {
             if (convId.isNotBlank()) TaskResume.clear(context)
+            // Tarefa terminou: o repositório pedido na conversa
+            // não fica valendo para a chamada de voz ou outra
+            // conversa. Ação à espera do Sim já guardou o
+            // repositório nos próprios argumentos.
+            GithubTools.clearRepoOverride()
         }
 
         saveSnapshot("rodando")
         while (true) {
             streamingText = ""
+            // v3.23.46: resultados antigos de ferramenta são
+            // resumidos antes de cada rodada, para o pedido
+            // caber no limite dos provedores gratuitos.
+            AgentContext.compactWireTail(wireTail)
             val pendingDelta = StringBuilder()
             var lastFlushMs = 0L
             val outcome = streamWithRetry(
@@ -3003,6 +3068,42 @@ fun ChatApp() {
             val calls = outcome.calls
             val errorText = outcome.errorText
             val errorCode = outcome.errorCode
+            // v3.23.46: estouro de contexto no meio da tarefa
+            // (pedido grande demais ou tokens demais) não cai
+            // mais no modo antigo por JSON, que perdia tudo o
+            // que já tinha sido feito: o histórico é resumido
+            // com força e a mesma rodada é repetida.
+            if (errorText != null && wireTail.isNotEmpty() &&
+                overflowRetries < 2 &&
+                AgentContext.isContextOverflow(errorCode, errorText)
+            ) {
+                overflowRetries++
+                AgentContext.compactWireTail(
+                    wireTail,
+                    keepRecent = if (overflowRetries == 1) 1 else 0,
+                    oldLimit = if (overflowRetries == 1) 1_500 else 600,
+                    budget = if (overflowRetries == 1) 24_000 else 8_000
+                )
+                streamingText = "⏳ O pedido ficou grande demais " +
+                    "para o ${curProvider.name}. Resumindo o " +
+                    "histórico e tentando de novo..."
+                saveSnapshot("rodando")
+                continue
+            }
+            if (errorText != null && wireTail.isNotEmpty() &&
+                AgentContext.isContextOverflow(errorCode, errorText)
+            ) {
+                streamingText = ""
+                saveSnapshot("interrompida", errorText.take(300))
+                return Triple(
+                    "",
+                    errorText + "\n\nO pedido passou do limite de " +
+                        "tamanho do modelo ${curModel}. Escolha " +
+                        "um modelo com contexto maior (por exemplo " +
+                        "gpt-oss-120b) e digite \"continuar\".",
+                    errorCode
+                )
+            }
             if (errorText != null) {
                 // Modelo que não aceita ferramentas: cai para o modo
                 // antigo (JSON) em vez de dar erro. Falha de rede não
@@ -3116,7 +3217,8 @@ fun ChatApp() {
                         "nenhuma ferramenta nesta tarefa: esse " +
                         "modelo respondeu só com texto. Troque " +
                         "para um modelo que aceita ferramentas " +
-                        "em Provedores e tente de novo."
+                        "em Provedores e tente de novo." +
+                        toolModelHint(curModel)
                 } else {
                     text
                 }
@@ -3182,13 +3284,18 @@ fun ChatApp() {
             // as outras chamadas do turno executam.
             var deferredConfirm: String? = null
             for (c in calls) {
-                val args = try {
-                    org.json.JSONObject(c.arguments.ifBlank { "{}" })
-                } catch (_: Exception) {
-                    org.json.JSONObject()
-                }
-                val result = withContext(Dispatchers.IO) {
-                    PhoneControl.execute(context, c.name, args)
+                // v3.23.46: argumento que não é JSON não executa
+                // a ferramenta com campos vazios (dava "faltou o
+                // caminho" e confundia o modelo): volta um erro
+                // claro para ele mandar de novo.
+                val parsedArgs = AgentContext.parseArgs(c.arguments)
+                val args = parsedArgs ?: org.json.JSONObject()
+                val result = if (parsedArgs == null) {
+                    AgentContext.badArgsResult(c.name, c.arguments)
+                } else {
+                    withContext(Dispatchers.IO) {
+                        PhoneControl.execute(context, c.name, args)
+                    }
                 }
                 val confirmText = handleConfirmationNeeded(
                     c.name, args, result
@@ -3252,7 +3359,9 @@ fun ChatApp() {
                     }
                 }
                 // ---- Aviso extra para o modelo sobre a compilação ----
-                var content = result.toString()
+                // v3.23.46: resultado enxuto (sem o texto do
+                // arquivo repetido em "detalhe") e com teto.
+                var content = AgentContext.modelContent(result)
                 if (result.optBoolean("compilacao_falhou", false)) {
                     if (result.optBoolean("limite_atingido", false)) {
                         content += "\n\n[Aplicativo] Limite de " +
@@ -3277,7 +3386,7 @@ fun ChatApp() {
                     org.json.JSONObject()
                         .put("role", "tool")
                         .put("tool_call_id", c.id)
-                        .put("content", content.take(180_000))
+                        .put("content", content)
                 )
                 // ---- Trava contra laço: mesma chamada e mesmo
                 // resultado 3 vezes (resultados de "ainda rodando"
@@ -3291,7 +3400,7 @@ fun ChatApp() {
                     }
                     if (recentResults.count { it == sig } >= 3) {
                         repeatStop = "Parei para não ficar em laço: " +
-                            "repeti a mesma ação ($c.name) 3 vezes com " +
+                            "repeti a mesma ação (${c.name}) 3 vezes com " +
                             "o mesmo resultado. " +
                             result.optString("mensagem").take(300) +
                             "\nNada mudou desde a primeira vez. " +
@@ -3351,14 +3460,31 @@ fun ChatApp() {
                 "github_status_pr", "github_aguardar_actions",
                 "github_mesclar_pr"
             )
+            // v3.23.46: pedido de código/GitHub recebe só as
+            // ferramentas do GitHub e o plano. Com 20+ ferramentas
+            // que não servem para a tarefa, modelo pequeno se perde
+            // (chama a errada ou não chama nenhuma).
+            val codeTask = AgentContext.looksLikeCodeTask(
+                userRequest.ifBlank {
+                    history.lastOrNull { it.role == "user" }
+                        ?.text.orEmpty()
+                }
+            )
             val decls = org.json.JSONArray()
             val allDecl = PhoneControl.toolDeclarations(context)
             for (i in 0 until allDecl.length()) {
                 val decl = allDecl.optJSONObject(i) ?: continue
                 val n = decl.optString("name")
-                if (n in nativeAllowed ||
-                    n in Notebook.toolNames ||
-                    n in TvControl.toolNames
+                val wanted = if (codeTask) {
+                    n.startsWith("github_") || n == "plano_tarefa"
+                } else {
+                    n in nativeAllowed ||
+                        n in Notebook.toolNames ||
+                        n in TvControl.toolNames
+                }
+                if (wanted && (n in nativeAllowed ||
+                        n in Notebook.toolNames ||
+                        n in TvControl.toolNames)
                 ) decls.put(decl)
             }
             if (decls.length() > 0) {

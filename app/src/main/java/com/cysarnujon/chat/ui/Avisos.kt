@@ -302,6 +302,19 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Agente não trava mais no limite dos modelos grátis (v3.23.46)",
+        "As tarefas no GitHub paravam no meio com provedores " +
+            "gratuitos: cada leitura de arquivo mandava texto " +
+            "demais ao modelo e tudo era reenviado a cada passo, " +
+            "até estourar o limite. Agora a leitura vem em " +
+            "páginas menores, os resultados antigos são resumidos " +
+            "e, se o pedido ainda ficar grande, o aplicativo " +
+            "resume e tenta de novo. A edição usa lista de " +
+            "verdade, argumento inválido volta como erro claro " +
+            "para ela corrigir e dá para pedir outro repositório " +
+            "na conversa. Versão 3.23.46, versionCode 98."
+    )
+    Aviso(
         "Verificação periódica de atualização em segundo plano (v3.23.45)",
         "Agora a checagem de atualização roda em segundo plano " +
             "também, com o app fechado: a cada 1 hora com rede " +

@@ -1,0 +1,77 @@
+name: Correção automática de falha
+
+# v3.23.48: quando o app abre uma issue com o rótulo falha-agente,
+# esta automação pede a um modelo de IA que corrija o código, compila
+# o APK e abre um PR com o rótulo correcao-automatica. Ela NUNCA
+# mescla nem publica versão: isso só acontece quando o Fernando
+# aprova o PR (pelo app ou pelo GitHub).
+#
+# Chave do modelo (opcional, em Settings > Secrets and variables >
+# Actions): GROQ_API_KEY, GEMINI_API_KEY, NVIDIA_API_KEY ou
+# OPENROUTER_API_KEY. Sem nenhuma, usa o Kilo e o OVHcloud, que
+# funcionam sem chave.
+
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Número da issue com o rótulo falha-agente"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: corrigir-falha-${{ github.event.issue.number || inputs.issue }}
+  cancel-in-progress: false
+
+jobs:
+  corrigir:
+    # Só issue do dono do repositório (o app abre com o token dele).
+    # Issue de outra pessoa nunca dispara código escrito por IA.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.user.login == github.repository_owner &&
+       github.event.sender.login == github.repository_owner &&
+       contains(github.event.issue.labels.*.name, 'falha-agente') &&
+       ((github.event.action == 'opened') ||
+        (github.event.action == 'labeled' && github.event.label.name == 'corrigir-de-novo')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Baixar o código
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Configurar Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Instalar plataforma e build-tools
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Configurar Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: Preparar e testar a correção
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ github.event.issue.number || inputs.issue }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          IA_MODELO: ${{ vars.IA_MODELO }}
+        run: python3 .github/scripts/corrigir_falha.py

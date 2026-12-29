@@ -289,6 +289,8 @@ import com.cysarnujon.chat.ui.markdownToAnnotated
 import com.cysarnujon.chat.ui.rememberFontFamily
 import com.cysarnujon.chat.control.ActionSteps
 import com.cysarnujon.chat.control.AgentContext
+import com.cysarnujon.chat.control.AgentFailures
+import com.cysarnujon.chat.control.FailureCore
 import com.cysarnujon.chat.control.AgentTeam
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
@@ -2969,6 +2971,46 @@ fun ChatApp() {
         var taskNudges = 0
         var overflowRetries = 0
         val recentResults = mutableListOf<String>()
+        // v3.23.48: trilha das ferramentas e registro de falha
+        // (issue no GitHub + lição para as próximas tarefas).
+        val toolTrail = mutableListOf<FailureCore.ToolStep>()
+        val badArgsByTool = mutableMapOf<String, Int>()
+        var buildLimitHit = false
+        val recordedKinds = mutableSetOf<String>()
+        suspend fun noteFailure(
+            kind: String,
+            error: String,
+            code: Int = 0,
+            tool: String = ""
+        ): String {
+            if (!recordedKinds.add(kind + "|" + tool)) return ""
+            val report = FailureCore.Report(
+                kind = kind,
+                request = userRequest.ifBlank {
+                    history.lastOrNull { it.role == "user" }?.text.orEmpty()
+                },
+                providerId = curProvider.id,
+                providerName = curProvider.name,
+                model = curModel,
+                appVersion = "",
+                steps = steps,
+                tools = toolTrail.toList(),
+                error = error,
+                errorCode = code,
+                failedTool = tool
+            )
+            return try {
+                withContext(Dispatchers.IO) {
+                    kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                        AgentFailures.record(context, report)
+                    }
+                }.orEmpty()
+            } catch (_: Exception) {
+                ""
+            }
+        }
+        fun withNote(text: String, note: String): String =
+            if (note.isBlank()) text else text + "\n\n📝 " + note
         // v3.23.46: repositório pedido na conversa vale só para
         // esta tarefa; uma tarefa nova começa no de Configurações.
         if (resume == null) {
@@ -3095,12 +3137,18 @@ fun ChatApp() {
             ) {
                 streamingText = ""
                 saveSnapshot("interrompida", errorText.take(300))
+                val note = noteFailure(
+                    FailureCore.CONTEXTO, errorText, errorCode
+                )
                 return Triple(
                     "",
-                    errorText + "\n\nO pedido passou do limite de " +
-                        "tamanho do modelo ${curModel}. Escolha " +
-                        "um modelo com contexto maior (por exemplo " +
-                        "gpt-oss-120b) e digite \"continuar\".",
+                    withNote(
+                        errorText + "\n\nO pedido passou do limite de " +
+                            "tamanho do modelo ${curModel}. Escolha " +
+                            "um modelo com contexto maior (por exemplo " +
+                            "gpt-oss-120b) e digite \"continuar\".",
+                        note
+                    ),
                     errorCode
                 )
             }
@@ -3133,7 +3181,10 @@ fun ChatApp() {
                 }
                 streamingText = ""
                 saveSnapshot("interrompida", errorText.take(300))
-                return Triple("", errorText, errorCode)
+                val note = noteFailure(
+                    FailureCore.ERRO_PROVEDOR, errorText, errorCode
+                )
+                return Triple("", withNote(errorText, note), errorCode)
             }
             if (calls.isEmpty()) {
                 streamingText = ""
@@ -3213,12 +3264,31 @@ fun ChatApp() {
                 val finalText = if (steps == 0 && taskNudges > 0 &&
                     taskLike
                 ) {
-                    text + "\n\n⚠️ O aplicativo não executou " +
-                        "nenhuma ferramenta nesta tarefa: esse " +
-                        "modelo respondeu só com texto. Troque " +
-                        "para um modelo que aceita ferramentas " +
-                        "em Provedores e tente de novo." +
-                        toolModelHint(curModel)
+                    val note = noteFailure(
+                        FailureCore.SEM_FERRAMENTA,
+                        "Pedido de tarefa sem nenhuma ferramenta " +
+                            "executada, mesmo cobrando " + taskNudges +
+                            " vezes. Resposta do modelo: " + text.take(300)
+                    )
+                    withNote(
+                        text + "\n\n⚠️ O aplicativo não executou " +
+                            "nenhuma ferramenta nesta tarefa: esse " +
+                            "modelo respondeu só com texto. Troque " +
+                            "para um modelo que aceita ferramentas " +
+                            "em Provedores e tente de novo." +
+                            toolModelHint(curModel),
+                        note
+                    )
+                } else if (buildLimitHit) {
+                    val note = noteFailure(
+                        FailureCore.LIMITE_COMPILACAO,
+                        "Limite de " + GithubTools.BUILD_FIX_LIMIT +
+                            " correções automáticas de compilação " +
+                            "atingido. Último erro: " +
+                            toolTrail.lastOrNull { !it.ok }?.message.orEmpty(),
+                        tool = "github_aguardar_actions"
+                    )
+                    withNote(text, note)
                 } else {
                     text
                 }
@@ -3292,9 +3362,55 @@ fun ChatApp() {
                 val args = parsedArgs ?: org.json.JSONObject()
                 val result = if (parsedArgs == null) {
                     AgentContext.badArgsResult(c.name, c.arguments)
+                } else if (c.name == "registrar_falha") {
+                    // v3.23.48: o próprio agente avisa que não
+                    // conseguiu; o app registra e abre a issue.
+                    val motivo = args.optString("motivo").take(500)
+                    val faltou = args.optString("o_que_faltou").take(200)
+                    val note = noteFailure(
+                        FailureCore.DECLARADA,
+                        motivo + if (faltou.isNotBlank()) {
+                            " | Faltou: $faltou"
+                        } else "",
+                        tool = faltou.take(60)
+                    )
+                    org.json.JSONObject()
+                        .put("ok", true)
+                        .put(
+                            "mensagem",
+                            note.ifBlank { "Falha registrada." } +
+                                " Agora diga a ele, com honestidade, " +
+                                "o que não deu certo."
+                        )
                 } else {
                     withContext(Dispatchers.IO) {
                         PhoneControl.execute(context, c.name, args)
+                    }
+                }
+                // v3.23.48: trilha para o registro de falha.
+                toolTrail.add(
+                    FailureCore.ToolStep(
+                        c.name,
+                        result.optBoolean("ok", true) &&
+                            !result.optBoolean("compilacao_falhou", false),
+                        result.optString("mensagem").take(200)
+                    )
+                )
+                while (toolTrail.size > 20) toolTrail.removeAt(0)
+                if (result.optBoolean("limite_atingido", false)) {
+                    buildLimitHit = true
+                }
+                if (parsedArgs == null) {
+                    val n = (badArgsByTool[c.name] ?: 0) + 1
+                    badArgsByTool[c.name] = n
+                    if (n == 3) {
+                        noteFailure(
+                            FailureCore.ARGUMENTO_INVALIDO,
+                            "A ferramenta ${c.name} recebeu argumento " +
+                                "que não é JSON válido 3 vezes. Último: " +
+                                c.arguments.take(200),
+                            tool = c.name
+                        )
                     }
                 }
                 val confirmText = handleConfirmationNeeded(
@@ -3416,7 +3532,11 @@ fun ChatApp() {
             }
             if (repeatStop.isNotBlank()) {
                 clearSnapshot()
-                return Triple(repeatStop, null, 0)
+                val loopTool = toolTrail.lastOrNull()?.name.orEmpty()
+                val note = noteFailure(
+                    FailureCore.LACO, repeatStop, tool = loopTool
+                )
+                return Triple(withNote(repeatStop, note), null, 0)
             }
         }
     }
@@ -3453,6 +3573,7 @@ fun ChatApp() {
                 "propor_correcao_habilidade", "plano_tarefa",
                 "pesquisa_profunda", "buscar_conversas",
                 "foco_pesquisa", "organizar_topicos",
+                "registrar_falha",
                 "github_ler",
                 "atualizar_aplicativo",
                 "github_criar_branch", "github_escrever_arquivo",
@@ -3476,7 +3597,8 @@ fun ChatApp() {
                 val decl = allDecl.optJSONObject(i) ?: continue
                 val n = decl.optString("name")
                 val wanted = if (codeTask) {
-                    n.startsWith("github_") || n == "plano_tarefa"
+                    n.startsWith("github_") || n == "plano_tarefa" ||
+                        n == "registrar_falha"
                 } else {
                     n in nativeAllowed ||
                         n in Notebook.toolNames ||
@@ -3488,10 +3610,18 @@ fun ChatApp() {
                 ) decls.put(decl)
             }
             if (decls.length() > 0) {
+                // v3.23.48: lições aprendidas com falhas
+                // anteriores entram nas instruções.
+                val lessons = withContext(Dispatchers.IO) {
+                    AgentFailures.promptBlock(context, attemptModel)
+                }
+                val baseCtx = nativeWebContext.ifBlank { extraWebContext }
                 val native = runToolAttempt(
                     attemptProvider, attemptModel, history,
                     folderContext,
-                    nativeWebContext.ifBlank { extraWebContext },
+                    if (lessons.isBlank()) baseCtx
+                    else if (baseCtx.isBlank()) lessons
+                    else baseCtx + "\n\n" + lessons,
                     ChatApi.openAiTools(decls),
                     convId, userRequest, resume
                 )

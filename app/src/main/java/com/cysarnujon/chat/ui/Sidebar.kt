@@ -249,6 +249,7 @@ fun SidebarContent(
                     when (tab) {
                         "provedores" -> "Provedores"
                         "github" -> "GitHub"
+                        "falhas" -> "Falhas e correções"
                         "personalizacao" -> when (personalizacaoTab) {
                             "fontes" -> "Fontes"
                             "temas" -> "Temas"
@@ -601,6 +602,10 @@ fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("github") }
                     SidebarTab(
+                        label = "Falhas e correções", icon = Icons.Filled.Lightbulb,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("falhas") }
+                    SidebarTab(
                         label = "Personalização", icon = Icons.Filled.Tune,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("personalizacao") }
@@ -648,6 +653,10 @@ fun SidebarContent(
                         keyVersion = keyVersion,
                         onKeyChanged = onKeyChanged
                     )
+                }
+
+                "falhas" -> {
+                    AgentFailuresSection()
                 }
 
                 "cerebro" -> {

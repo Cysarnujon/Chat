@@ -4194,6 +4194,66 @@ fun ChatApp() {
                 }
             }
 
+            // v3.23.47: modelo que não existe ou não está liberado
+            // para a chave dele (404) não termina em erro: o
+            // aplicativo tenta os outros modelos do mesmo provedor
+            // e depois os outros provedores prontos, fica com o
+            // primeiro que responder e guarda a troca no seletor.
+            if (finalText.isEmpty() && errorCode == 404) {
+                val failedModel = routedModel
+                val sameProvider = startProvider.models
+                    .filter { it != failedModel }
+                    .map { startProvider to it }
+                val otherProviders = PROVIDERS.filter { c ->
+                    c.id != startProvider.id &&
+                        c.isReady(store.getKey(c.id), store.getExtra(c.id))
+                }.mapNotNull { c ->
+                    val m = modelByProvider[c.id].orEmpty().let {
+                        if (it == CUSTOM_MODEL) {
+                            customModelByProvider[c.id].orEmpty().trim()
+                        } else it
+                    }.ifBlank { c.models.firstOrNull().orEmpty() }
+                    if (m.isBlank()) null else c to m
+                }
+                for ((cand, candModel) in (sameProvider + otherProviders).take(10)) {
+                    streamingText = "⏳ O modelo $failedModel não está " +
+                        "disponível no ${startProvider.name} para a sua " +
+                        "chave (404). Tentando ${cand.name} · $candModel..."
+                    val attempt = runAttempt(
+                        cand, candModel, textHistory,
+                        folderContext, attemptContext,
+                        convId = conv.id, userRequest = userRequest,
+                        nativeWebContext = nativeContext
+                    )
+                    if (attempt.first.isNotEmpty()) {
+                        finalText = attempt.first
+                        errorText = null
+                        errorCode = 0
+                        activeProvider = cand
+                        activeModel = candModel
+                        via = "${cand.name} · $candModel (o modelo " +
+                            "$failedModel deu 404 no ${startProvider.name}; " +
+                            "troquei sozinho)"
+                        if (cand.id == startProvider.id &&
+                            modelByProvider[cand.id] != CUSTOM_MODEL
+                        ) {
+                            modelByProvider = modelByProvider +
+                                (cand.id to candModel)
+                            withContext(Dispatchers.IO) {
+                                store.setModel(cand.id, candModel)
+                            }
+                        }
+                        break
+                    }
+                }
+                if (finalText.isEmpty()) {
+                    errorText = "O modelo $failedModel não está disponível " +
+                        "no ${startProvider.name} para a sua chave (404), e " +
+                        "nenhum outro modelo pronto respondeu agora. " +
+                        "Confira as chaves em Provedores."
+                }
+            }
+
             var loopStoppedReason = ""
             if (errorText == null) {
                 var loopHistory = textHistory

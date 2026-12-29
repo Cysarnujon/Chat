@@ -6,6 +6,9 @@ fundo preto, barra lateral pelos dois traços, telefone de chamada de voz no top
 caixa de digitar com **+** para arquivos, seletor de agente, seletor de modelo,
 microfone para ditar e botão de enviar que aparece quando você começa a escrever.
 
+## Novidades da v3.23.47
+Modelo que não está disponível para a sua chave não termina mais em erro. Quando o provedor responde 404 (por exemplo o Nemotron Ultra na NVIDIA, que aparece na lista mas não estava liberado), o aplicativo tenta sozinho os outros modelos do mesmo provedor e depois os outros provedores prontos, responde com o primeiro que funcionar, mostra qual usou e já deixa esse modelo escolhido. A lista de modelos foi conferida com a lista real de cada provedor: sai o Nemotron Ultra do Kilo e o "openai" do Pollinations, que não existem mais, e o Kilo passa a abrir no Nemotron Super VL, que foi testado lendo o repositório pelo GitHub em vários passos.
+
 ## Novidades da v3.23.46
 O agente para de travar no meio das tarefas do GitHub com provedores gratuitos. Cada leitura de arquivo mandava ao modelo até 180.000 caracteres (com o texto do arquivo repetido duas vezes) e tudo era reenviado a cada passo, o que estourava o limite dos modelos grátis (erros 400, 413 ou 429) e jogava a tarefa no modo antigo, perdendo o que já tinha sido feito. Agora a leitura vem em páginas de 20.000 caracteres, o resultado vai sem repetição e com teto, os resultados antigos são resumidos antes de cada passo e, se o pedido ainda ficar grande demais, o aplicativo resume e tenta de novo em vez de desistir. Também: a lista de alterações da edição virou lista de verdade (sem erro de aspas), argumento inválido volta como erro claro para o modelo em vez de executar vazio, pedido de código recebe só as ferramentas do GitHub, e dá para trabalhar em outro repositório pela conversa ("no repositório dono/nome").
 

@@ -115,7 +115,7 @@ val PROVIDERS: List<Provider> = listOf(
         description = "Não precisa de chave nem conta: modelos gratuitos, cerca de 200 pedidos/hora. É só escolher e usar.",
         keyUrl = "", keyLabel = "",
         baseUrl = "https://ai-gateway.kilo.ai/api/v1", supportsVision = true,
-        models = listOf("kilo-auto/free","nvidia/nemotron-3.5-lightning:free","nvidia/nemotron-3.5-super-vl:free","nvidia/nemotron-3-ultra-550b-a55b:free","openrouter/free"),
+        models = listOf("nvidia/nemotron-3.5-super-vl:free","kilo-auto/free","nvidia/nemotron-3.5-lightning:free","openrouter/free"),
         needsKey = false
     ),
     Provider(
@@ -123,7 +123,7 @@ val PROVIDERS: List<Provider> = listOf(
         description = "Não precisa de chave nem conta: cerca de 100 respostas/dia, com pausa entre uma e outra. É só escolher e usar.",
         keyUrl = "", keyLabel = "",
         baseUrl = "https://text.pollinations.ai/openai", supportsVision = false,
-        models = listOf("openai-fast","openai"),
+        models = listOf("openai-fast"),
         needsKey = false
     ),
     Provider(

@@ -302,6 +302,18 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Modelo indisponível troca sozinho (v3.23.47)",
+        "Quando o modelo escolhido não está disponível para a " +
+            "sua chave (erro 404), o aplicativo tenta sozinho os " +
+            "outros modelos do mesmo provedor e depois os outros " +
+            "provedores prontos, responde com o primeiro que " +
+            "funcionar, mostra qual usou e já deixa ele escolhido. " +
+            "A lista de modelos foi conferida com a de cada " +
+            "provedor, e o Kilo (sem chave) abre no Nemotron Super " +
+            "VL, testado lendo o GitHub em vários passos. " +
+            "Versão 3.23.47, versionCode 99."
+    )
+    Aviso(
         "Agente não trava mais no limite dos modelos grátis (v3.23.46)",
         "As tarefas no GitHub paravam no meio com provedores " +
             "gratuitos: cada leitura de arquivo mandava texto " +

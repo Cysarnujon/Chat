@@ -7,7 +7,7 @@ ui(){ adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; adb shell cat /s
 tapdesc(){ c=$(adb shell uiautomator dump /sdcard/u.xml >/dev/null 2>&1; adb shell cat /sdcard/u.xml > /tmp/u.xml; python3 tools/emu/ui.py find /tmp/u.xml "$1"); log "toque em '$1': $c"; [ -n "$c" ] && adb shell input tap $c; }
 crashes(){ adb logcat -d -b crash | tail -80; }
 send(){
-  tapdesc "EditText"; sleep 1
+  tapdesc "Mensagem..."; sleep 1
   adb shell input text "$1"; sleep 2
   for i in 1 2 3 4; do
     tapdesc "Enviar"; sleep 3
@@ -18,6 +18,7 @@ send(){
   log "NAO consegui enviar a mensagem"; python3 tools/emu/ui.py dump /tmp/u.xml | head -40
 }
 adb logcat -c
+adb shell wm size 1080x2340; adb shell wm density 420; sleep 2
 adb install -r -g "$APK" || log "FALHOU instalar"
 adb shell am start -W -n $PKG/.MainActivity; sleep 10
 log "primeira tela"; ui
@@ -27,7 +28,6 @@ adb exec-in run-as $PKG sh -c 'mkdir -p files/datastore; cat > files/datastore/c
 adb shell am start -W -n $PKG/.MainActivity; sleep 10
 log "tela com Kilo"; ui
 # 1) resposta longa e sair do app no meio
-adb shell wm size 1080x2340; adb shell wm density 420; sleep 3
 send "Escreva%suma%slista%snumerada%sde%s1%sa%s40,%scada%sitem%scom%suma%sfrase%ssobre%so%sBrasil,%se%stermine%scom%sa%spalavra%sFIMDALISTA"
 sleep 3
 log "saindo do app (HOME) no meio da resposta"

@@ -8,6 +8,9 @@ if mode=='texts':
     for n in root.iter('node'):
         t=(n.get('text') or '').strip(); d=(n.get('content-desc') or '').strip()
         if t or d: print((t or '['+d+']')[:140].replace('\n',' '))
+elif mode=='dump':
+    for n in root.iter('node'):
+        print(n.get('class'),'|',(n.get('text') or '')[:40],'|',n.get('content-desc'),'|',n.get('clickable'),'|',n.get('bounds'))
 else:
     q=sys.argv[3]
     for n in root.iter('node'):

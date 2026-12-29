@@ -641,7 +641,7 @@ fun SidebarContent(
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("avisos") }
                     SidebarTab(
-                        label = "Oi", icon = Icons.Filled.Hello,
+                        label = "Oi", icon = Icons.Filled.Chat,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("oi") }
                 }

@@ -68,11 +68,14 @@ fun decls(): JSONArray = JSONArray().put(
 
 data class Outcome(val ok: Boolean, val toolCalls: Int, val note: String)
 
+val TASK = System.getenv("TAREFA") ?: "Leia o arquivo app/build.gradle.kts do repositório Cysarnujon/Chat e me diga qual é o versionName."
+val EXPECT = System.getenv("ESPERADO") ?: "3.23."
+
 fun runTask(p: Provider, model: String, key: String): Outcome = runBlocking {
     val tools = ChatApi.openAiTools(decls())
     val agent = AGENTS.first { it.id == "codigo" }
     val history = listOf(ChatMessage(role = "user",
-        text = "Leia o arquivo app/build.gradle.kts do repositório Cysarnujon/Chat e me diga qual é o versionName."))
+        text = TASK))
     val tail = mutableListOf<JSONObject>()
     var toolCalls = 0
     for (step in 1..8) {
@@ -90,7 +93,7 @@ fun runTask(p: Provider, model: String, key: String): Outcome = runBlocking {
             }
         if (err != null) return@runBlocking Outcome(false, toolCalls, "erro $code: ${err!!.replace("\n", " ").take(200)}")
         if (calls.isEmpty()) {
-            val ok = toolCalls > 0 && text.contains("3.23.")
+            val ok = toolCalls > 1 && text.contains(EXPECT) || (toolCalls > 0 && EXPECT == "3.23." && text.contains(EXPECT))
             return@runBlocking Outcome(ok, toolCalls, "resposta: " + text.replace("\n", " ").take(160))
         }
         val tc = JSONArray()
@@ -130,7 +133,7 @@ fun listModels(p: Provider, key: String): Set<String>? {
 fun main(argv: Array<String>) {
     val only = argv.toSet()
     println("== Catálogo do app x lista de modelos dos provedores")
-    for (p in PROVIDERS) {
+    if (System.getenv("PULAR_CATALOGO") == null) for (p in PROVIDERS) {
         val key = System.getenv("KEY_" + p.id.uppercase()).orEmpty()
         val live = listModels(p, key)
         if (live == null) { println("${p.id}: lista de modelos indisponível sem chave"); continue }
@@ -141,7 +144,9 @@ fun main(argv: Array<String>) {
         val key = System.getenv("KEY_" + p.id.uppercase()).orEmpty()
         if (p.needsKey && key.isBlank()) continue
         if (only.isNotEmpty() && p.id !in only) continue
+        val wantedModels = System.getenv("MODELOS")?.split(",")?.map { it.trim() }
         for (m in p.models) {
+            if (wantedModels != null && m !in wantedModels) continue
             println("-- ${p.id} | $m")
             val o = try { runTask(p, m, key) } catch (e: Exception) { Outcome(false, 0, "exceção: ${e.message}") }
             println("RESULTADO | ${p.id} | $m | ${if (o.ok) "FUNCIONOU" else "FALHOU"} | ferramentas=${o.toolCalls} | ${o.note}")

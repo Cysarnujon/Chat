@@ -29,6 +29,10 @@ jobs:
       - name: Rodar
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          PULAR_CATALOGO: "1"
+          MODELOS: "nvidia/nemotron-3.5-super-vl:free,nvidia/nemotron-3.5-lightning:free,kilo-auto/free"
+          TAREFA: "No repositório Cysarnujon/Chat, liste a raiz, depois leia o README.md e o app/build.gradle.kts. Responda se a versão mais nova citada no README é igual ao versionName do build, citando as duas."
+          ESPERADO: "3.23.46"
         run: |
           CP=$(ls libs/*.jar | tr '\n' ':')
-          java -cp "h.jar:$CP" harness.AgentHarnessKt | tee saida.txt
+          java -cp "h.jar:$CP" harness.AgentHarnessKt kilo | tee saida.txt

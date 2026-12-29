@@ -2197,6 +2197,34 @@ object PhoneControl {
             )
             .put(
                 tool(
+                    "registrar_falha",
+                    "Use quando NÃO conseguir fazer o que ele " +
+                        "pediu (falta ferramenta, erro que você " +
+                        "não resolve, bloqueio). O aplicativo " +
+                        "registra a falha e abre uma issue no " +
+                        "GitHub para o app ser corrigido. Depois " +
+                        "diga a ele, com honestidade, o que não " +
+                        "deu certo. Nunca use para fingir que fez.",
+                    JSONObject()
+                        .put(
+                            "motivo",
+                            strProp(
+                                "O que deu errado, em uma ou duas " +
+                                    "frases, sem chave nem senha"
+                            )
+                        )
+                        .put(
+                            "o_que_faltou",
+                            strProp(
+                                "Ferramenta ou capacidade que faltou, " +
+                                    "se souber"
+                            )
+                        ),
+                    listOf("motivo")
+                )
+            )
+            .put(
+                tool(
                     "pesquisa_profunda",
                     "Pesquisa profunda na internet com " +
                         "fontes: pesquisa direto, sem pedir " +
@@ -4516,6 +4544,7 @@ object PhoneControl {
                 "Propondo correção da habilidade " +
                     args.optString("nome") + "..."
             "plano_tarefa" -> "Montando o plano da tarefa..."
+            "registrar_falha" -> "Registrando a falha para corrigir o app..."
             "pesquisa_profunda" -> "Pesquisando fundo: " +
                 args.optString("consulta").take(60) + "..."
             "buscar_conversas" ->

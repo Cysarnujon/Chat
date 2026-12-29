@@ -1,0 +1,39 @@
+name: Testes do registro de falhas
+
+# v3.23.48: testes no JVM (sem aparelho) da limpeza de chaves, da
+# decisão de abrir issue e das lições do agente.
+on:
+  pull_request:
+    paths:
+      - "app/src/main/java/com/cysarnujon/chat/control/FailureCore.kt"
+      - "tools/testes/**"
+  push:
+    branches: [main]
+    paths:
+      - "app/src/main/java/com/cysarnujon/chat/control/FailureCore.kt"
+      - "tools/testes/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  testes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Kotlin e org.json
+        run: |
+          curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+          unzip -q kc.zip
+          curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+      - name: Compilar e rodar
+        run: |
+          S=app/src/main/java/com/cysarnujon/chat
+          kotlinc/bin/kotlinc -nowarn -cp json.jar $S/control/FailureCore.kt tools/testes/FalhasTeste.kt -include-runtime -d t.jar
+          java -cp "t.jar:json.jar" testes.FalhasTesteKt

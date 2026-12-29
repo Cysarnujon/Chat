@@ -302,6 +302,17 @@ fun AvisosSection(
     }
 
     Aviso(
+        "O app registra as falhas e prepara a correção (v3.23.48)",
+        "Quando uma tarefa não dá certo, o aplicativo registra o " +
+            "que aconteceu, sem chave nem token, e abre uma issue no " +
+            "GitHub. Uma automação prepara a correção, compila e " +
+            "abre um pedido de mudança, que só vira versão nova " +
+            "depois que você aprova em Configurações, Falhas e " +
+            "correções. O agente também lê lições curtas das " +
+            "falhas antes de cada tarefa. " +
+            "Versão 3.23.48, versionCode 100."
+    )
+    Aviso(
         "Modelo indisponível troca sozinho (v3.23.47)",
         "Quando o modelo escolhido não está disponível para a " +
             "sua chave (erro 404), o aplicativo tenta sozinho os " +

@@ -640,6 +640,10 @@ fun SidebarContent(
                         label = "Avisos", icon = Icons.Filled.Info,
                         selected = false, modifier = Modifier.fillMaxWidth()
                     ) { onTabChange("avisos") }
+                    SidebarTab(
+                        label = "Oi", icon = Icons.Filled.Hello,
+                        selected = false, modifier = Modifier.fillMaxWidth()
+                    ) { onTabChange("oi") }
                 }
 
                 "github" -> {
@@ -721,6 +725,20 @@ fun SidebarContent(
                         initialTab = avisosInitialTab,
                         conversations = conversations,
                         onOpenConversation = onOpenConversation
+                    )
+                }
+
+                "oi" -> {
+                    Text(
+                        "Oi! Tudo bem?",
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.padding(24.dp)
+                    )
+                    Text(
+                        "Esta é a aba Oi da barra lateral de configurações.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(24.dp)
                     )
                 }
 

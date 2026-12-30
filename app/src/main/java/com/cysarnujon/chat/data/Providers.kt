@@ -144,6 +144,9 @@ data class AgentType(
 )
 
 val AGENTS: List<AgentType> = listOf(
+    // v3.23.49: agente principal, o padrão do app. Conversa com
+    // ele e ele passa cada pedido ao especialista certo.
+    com.cysarnujon.chat.control.Orchestrator.PRINCIPAL,
     AgentType(
         "conversa", "Conversa", "Assistente geral, direto e prestativo.",
         "Você é um assistente prestativo. Responda em português brasileiro, de forma clara e direta. Use markdown quando ajudar a organizar a resposta."

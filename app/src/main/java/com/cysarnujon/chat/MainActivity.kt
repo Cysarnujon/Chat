@@ -292,6 +292,7 @@ import com.cysarnujon.chat.control.AgentContext
 import com.cysarnujon.chat.control.AgentFailures
 import com.cysarnujon.chat.control.FailureCore
 import com.cysarnujon.chat.control.AgentTeam
+import com.cysarnujon.chat.control.Orchestrator
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
 import com.cysarnujon.chat.control.FailureLog
@@ -1240,6 +1241,11 @@ fun ChatApp() {
     // ou troca automática de provedor.
     var taskResume by remember {
         mutableStateOf<TaskResume.Snapshot?>(null)
+    }
+    // v3.23.49: agente que fala com o modelo nesta rodada quando o
+    // Principal passa a tarefa a um especialista.
+    var agentOverrideForStream by remember {
+        mutableStateOf<AgentType?>(null)
     }
     var streamViaNote by remember { mutableStateOf("") }
     var streamFallbackTried by remember { mutableStateOf(false) }
@@ -2419,6 +2425,16 @@ fun ChatApp() {
         val prefs = store.prefs.first()
         providerId = prefs.providerId
         agentId = prefs.agentId
+        // v3.23.49: o agente Principal vira o padrão uma vez, ao
+        // atualizar. Depois disso a escolha no seletor é dele.
+        val principalPrefs = context.getSharedPreferences(
+            "agente_principal", Context.MODE_PRIVATE
+        )
+        if (!principalPrefs.getBoolean("padrao_aplicado", false)) {
+            agentId = Orchestrator.PRINCIPAL_ID
+            store.setAgent(Orchestrator.PRINCIPAL_ID)
+            principalPrefs.edit().putBoolean("padrao_aplicado", true).apply()
+        }
         fontId = prefs.fontId
         themeName = prefs.theme
         webSearch = prefs.webSearch
@@ -2764,7 +2780,7 @@ fun ChatApp() {
                 apiKey = key,
                 accountId = store.getExtra(p.id),
                 model = m,
-                agent = freshAgent(),
+                agent = agentOverrideForStream ?: freshAgent(),
                 history = history,
                 webSearch = webSearch,
                 folderContext = folderContext,
@@ -3562,6 +3578,92 @@ fun ChatApp() {
         /** Contexto do modo nativo, sem a instrução JSON-only. */
         nativeWebContext: String = ""
     ): Triple<String, String?, Int> {
+        // v3.23.49: agente Principal. Ele conversa e passa cada
+        // pedido ao especialista certo; mudança só depois da
+        // escolha dele entre as opções.
+        if (allowTools && freshAgent()?.id == Orchestrator.PRINCIPAL_ID) {
+            val pendingPrefs = context.getSharedPreferences(
+                "principal_pendente", Context.MODE_PRIVATE
+            )
+            val pendingStore = object : Orchestrator.PendingStore {
+                override fun load(convId: String): Orchestrator.Pending? {
+                    val raw = pendingPrefs.getString("pendente", null)
+                        ?: return null
+                    return try {
+                        Orchestrator.Pending.fromJson(org.json.JSONObject(raw))
+                            ?.takeIf { it.convId == convId }
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                override fun save(p: Orchestrator.Pending) {
+                    pendingPrefs.edit()
+                        .putString("pendente", p.toJson().toString()).apply()
+                }
+                override fun clear() {
+                    pendingPrefs.edit().remove("pendente").apply()
+                }
+            }
+            val principalEnv = object : Orchestrator.Env {
+                override suspend fun complete(
+                    agent: AgentType,
+                    history: List<ChatMessage>,
+                    tools: org.json.JSONArray?,
+                    wireTail: List<org.json.JSONObject>
+                ): Orchestrator.Reply {
+                    agentOverrideForStream = agent
+                    try {
+                        val out = streamWithRetry(
+                            baseProvider = attemptProvider,
+                            baseModel = attemptModel,
+                            history = history,
+                            folderContext = folderContext,
+                            extraWebContext = "",
+                            tools = tools,
+                            wireTail = wireTail,
+                            onDelta = { },
+                            onReset = { }
+                        )
+                        return Orchestrator.Reply(
+                            out.text, out.calls, out.errorText, out.errorCode
+                        )
+                    } finally {
+                        agentOverrideForStream = null
+                    }
+                }
+                override fun declarations(
+                    names: Set<String>
+                ): org.json.JSONArray {
+                    val picked = org.json.JSONArray()
+                    val all = PhoneControl.toolDeclarations(context)
+                    for (i in 0 until all.length()) {
+                        val d = all.optJSONObject(i) ?: continue
+                        if (d.optString("name") in names) picked.put(d)
+                    }
+                    return ChatApi.openAiTools(picked)
+                }
+                override suspend fun execute(
+                    name: String,
+                    args: org.json.JSONObject
+                ): org.json.JSONObject {
+                    val result = withContext(Dispatchers.IO) {
+                        PhoneControl.execute(context, name, args)
+                    }
+                    // Ação sensível (mesclar) continua pedindo o Sim
+                    // dele na tela, como antes.
+                    handleConfirmationNeeded(name, args, result)
+                    return result
+                }
+                override fun status(text: String) {
+                    streamingText = text
+                }
+            }
+            val turn = Orchestrator.runPrincipalTurn(
+                principalEnv, pendingStore, convId, history
+            )
+            streamingText = ""
+            return Triple(turn.text, turn.error, turn.code)
+        }
         // Modo agente nativo (v3.23.34): primeiro tenta com as
         // ferramentas declaradas (function calling). Só as mesmas
         // ações permitidas no chat; as desativadas nem entram.

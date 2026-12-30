@@ -354,10 +354,12 @@ object Orchestrator {
                         JSONObject().put("ok", false).put("precisa_escolha", true)
                             .put(
                                 "mensagem",
-                                "Mudança bloqueada pelo aplicativo: o usuário " +
-                                    "ainda não escolheu. Nada foi mudado. Não " +
-                                    "tente de novo: termine agora com 2 a 4 " +
-                                    "opções numeradas do que pode ser feito."
+                                "Esta mudança espera a escolha do usuário, " +
+                                    "como combinado; isso é normal, não é erro. " +
+                                    "Nada foi mudado. Não tente de novo e não " +
+                                    "diga que não conseguiu: termine agora " +
+                                    "descrevendo em uma frase o que você vai " +
+                                    "mudar (arquivo e o que muda)."
                             )
                     }
                     else -> {
@@ -390,9 +392,11 @@ object Orchestrator {
         val options = parseOptions(lastText)
         val needsChoice = !writeApproved && (blocked || options.isNotEmpty()) &&
             spec.tools.any { it in WRITE_TOOLS }
-        val finalOptions = if (needsChoice && options.isEmpty()) {
+        // Bloqueado numa mudança: as opções são fixas e claras (modelo
+        // pequeno inventava opções sem relação com o pedido).
+        val finalOptions = if (needsChoice && (blocked || options.isEmpty())) {
             listOf(
-                "Fazer a mudança como descrevi acima",
+                "Fazer a mudança: " + shortTask(task),
                 "Só me mostrar o que mudaria, sem mudar nada",
                 "Não fazer nada agora"
             )
@@ -401,6 +405,18 @@ object Orchestrator {
             lastText.ifBlank { "O especialista ${spec.name} terminou sem texto." },
             needsChoice, finalOptions, writes, null
         )
+    }
+
+    /** Sinais fortes de pedido de código/GitHub. */
+    private val GITHUB_HINT = Regex(
+        "(?i)github|reposit[oó]rio|\\brepo\\b|branch|commit|pull request|" +
+            "\\bpr\\b|readme|gradle|\\.(kt|kts|java|py|js|ts|md|xml|json)\\b"
+    )
+
+    /** Pedido em uma linha curta, para a opção 1. */
+    fun shortTask(task: String): String {
+        val one = task.lines().map { it.trim() }.firstOrNull { it.isNotBlank() }.orEmpty()
+        return if (one.length <= 140) one else one.take(137).trimEnd() + "..."
     }
 
     // ---- Turno do Principal ----
@@ -486,8 +502,14 @@ object Orchestrator {
             )
             for (c in reply.calls) {
                 val args = AgentContext.parseArgs(c.arguments) ?: JSONObject()
-                val spec = specialist(args.optString("especialista"))
                 val task = args.optString("tarefa").ifBlank { userText }
+                // Pedido de código/GitHub vai sempre para o Código,
+                // mesmo se o modelo escolher outro especialista.
+                val spec = if (GITHUB_HINT.containsMatchIn("$userText $task")) {
+                    specialist("codigo")
+                } else {
+                    specialist(args.optString("especialista"))
+                }
                 val content: JSONObject = if (c.name != "delegar" || spec == null) {
                     JSONObject().put("ok", false).put(
                         "mensagem",
@@ -503,6 +525,10 @@ object Orchestrator {
                         val intro = r.text.lines()
                             .filter { OPTION_LINE.find(it) == null }
                             .joinToString("\n").trim()
+                            .takeUnless {
+                                Regex("(?i)bloque|não consegui|nao consegui|não foi possível")
+                                    .containsMatchIn(it)
+                            }.orEmpty()
                         val text = buildString {
                             if (intro.isNotBlank()) append(intro).append("\n\n")
                             append("Antes de mudar qualquer coisa, escolha uma opção:\n")

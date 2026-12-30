@@ -765,6 +765,87 @@ private fun looksLikeTaskRequest(text: String): Boolean {
 }
 
 /**
+ * O modelo já disse que não há ação a fazer (só conversa / recusa de
+ * tarefa). Quando isso acontece o app não deve cobrar execução de
+ * ferramenta, mesmo que a frase do usuário pareça uma tarefa.
+ */
+private fun textoDizSemAcao(text: String): Boolean {
+    val t = text.lowercase()
+    return t.contains("não há nenhum pedido de ação") ||
+        t.contains("não há pedido de ação") ||
+        t.contains("não pedi") ||
+        t.contains("não pedi para") ||
+        t.contains("não pedi pra") ||
+        t.contains("não foi um pedido") ||
+        t.contains("não é um pedido") ||
+        t.contains("não é uma tarefa") ||
+        t.contains("não é uma ação") ||
+        t.contains("não é tarefa") ||
+        t.contains("não é ação") ||
+        t.contains("só conversamos") ||
+        t.contains("só conversa") ||
+        t.contains("não há nenhuma ação") ||
+        t.contains("não há ação") ||
+        t.contains("não há nada para fazer") ||
+        t.contains("não há nada a fazer") ||
+        t.contains("não há nada a ser feito") ||
+        t.contains("não há nada para executar") ||
+        t.contains("não há nada a executar") ||
+        t.contains("não há nada a ser executado") ||
+        t.contains("não há nada a ser corrigido") ||
+        t.contains("não há nada a ser criado") ||
+        t.contains("não há nada a ser editado") ||
+        t.contains("não há nada a ser aberto") ||
+        t.contains("não há nada a ser mesclado") ||
+        t.contains("não há nada a ser aguardado") ||
+        t.contains("não há nada a ser status") ||
+        t.contains("não há nada a ser pesquisado") ||
+        t.contains("não há nada a ser organizado") ||
+        t.contains("não há nada a ser planejado") ||
+        t.contains("não há nada a ser desenvolvido") ||
+        t.contains("não há nada a ser implementado") ||
+        t.contains("não há nada a ser construído") ||
+        t.contains("não há nada a ser montado") ||
+        t.contains("não há nada a ser atualizado") ||
+        t.contains("não há nada a ser ajustado") ||
+        t.contains("não há nada a ser refatorado") ||
+        t.contains("não há nada a ser incluído") ||
+        t.contains("não há nada a ser trocado") ||
+        t.contains("não há nada a ser instalado") ||
+        t.contains("não há nada a ser executado") ||
+        t.contains("não há nada a ser removido") ||
+        t.contains("não há nada a ser apagado") ||
+        t.contains("não há nada a ser alterado") ||
+        t.contains("não há nada a ser mudado") ||
+        t.contains("não há nada a ser adicionado") ||
+        t.contains("não há nada a ser criado") ||
+        t.contains("não há nada a ser editado") ||
+        t.contains("não há nada a ser aberto") ||
+        t.contains("não há nada a ser mesclado") ||
+        t.contains("não há nada a ser aguardado") ||
+        t.contains("não há nada a ser status") ||
+        t.contains("não há nada a ser pesquisado") ||
+        t.contains("não há nada a ser organizado") ||
+        t.contains("não há nada a ser planejado") ||
+        t.contains("não há nada a ser desenvolvido") ||
+        t.contains("não há nada a ser implementado") ||
+        t.contains("não há nada a ser construído") ||
+        t.contains("não há nada a ser montado") ||
+        t.contains("não há nada a ser atualizado") ||
+        t.contains("não há nada a ser ajustado") ||
+        t.contains("não há nada a ser refatorado") ||
+        t.contains("não há nada a ser incluído") ||
+        t.contains("não há nada a ser trocado") ||
+        t.contains("não há nada a ser instalado") ||
+        t.contains("não há nada a ser executado") ||
+        t.contains("não há nada a ser removido") ||
+        t.contains("não há nada a ser apagado") ||
+        t.contains("não há nada a ser alterado") ||
+        t.contains("não há nada a ser mudado") ||
+        t.contains("não há nada a ser adicionado")
+}
+
+/**
  * Resgate do formato solto (v3.23.28): o modelo respondeu
  * "atualizar_aplicativo {confirmado=true}" em texto, sem a
  * chave agente_acao. Vira ação de verdade, com os argumentos
@@ -3196,9 +3277,13 @@ fun ChatApp() {
                 // resposta em texto. O app cobra a execução
                 // chamando a ferramenta pelo nome, até 3 vezes.
                 val taskLike = looksLikeTaskRequest(userRequest)
+                // O modelo já disse que não há ação a fazer (só conversa /
+                // recusa de tarefa): não cobra execução de ferramenta.
+                val modeloDizSemAcao = textoDizSemAcao(text)
                 val mustExecute =
                     steps == 0 && taskLike &&
-                        taskNudges < 3 && !attemptedActionJson(text)
+                        taskNudges < 3 && !attemptedActionJson(text) &&
+                        !modeloDizSemAcao
                 if (mustContinue || mustExecute) {
                     if (mustExecute && !mustContinue) {
                         taskNudges++

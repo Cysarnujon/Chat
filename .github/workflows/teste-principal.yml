@@ -1,0 +1,44 @@
+name: Teste do agente principal (temporario)
+on:
+  push:
+    branches: [teste/principal]
+jobs:
+  jvm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        modelo: ["nvidia/nemotron-3.5-super-vl:free", "kilo-auto/free"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - name: Kotlin e bibliotecas
+        run: |
+          curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
+          unzip -q kc.zip
+          M=https://repo1.maven.org/maven2; mkdir libs
+          for u in org/json/json/20240303/json-20240303.jar com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.1/kotlinx-coroutines-core-jvm-1.8.1.jar; do curl -sSfL -o libs/$(basename $u) $M/$u; done
+      - name: Compilar e rodar
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MODELO: ${{ matrix.modelo }}
+        run: |
+          S=app/src/main/java/com/cysarnujon/chat
+          CP=$(ls libs/*.jar | tr '\n' ':')
+          kotlinc/bin/kotlinc -nowarn -cp "$CP" $S/net/ChatApi.kt $S/net/WebSearch.kt $S/net/CallSearch.kt $S/net/ChatRetry.kt $S/data/Models.kt $S/data/Providers.kt $S/control/AgentContext.kt $S/control/Orchestrator.kt tools/harness/PrincipalHarness.kt -include-runtime -d h.jar
+          java -cp "h.jar:$CP" harness.PrincipalHarnessKt
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17", cache: gradle }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
+          gradle assembleDebug -q

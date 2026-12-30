@@ -302,6 +302,17 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Agente Principal com especialistas (v3.23.49)",
+        "Agora você conversa com um agente só, o Principal. " +
+            "Ele responde a conversa normal e passa cada pedido " +
+            "ao especialista certo: Código (GitHub), Pesquisa, " +
+            "Memória, Escrita, Análise ou Estudos. Ele entrega o " +
+            "resultado numa resposta só, dizendo quem fez. Ler e " +
+            "buscar seguem direto; qualquer mudança no GitHub " +
+            "espera você escolher uma das opções numeradas. " +
+            "Versão 3.23.49, versionCode 101."
+    )
+    Aviso(
         "O app registra as falhas e prepara a correção (v3.23.48)",
         "Quando uma tarefa não dá certo, o aplicativo registra o " +
             "que aconteceu, sem chave nem token, e abre uma issue no " +

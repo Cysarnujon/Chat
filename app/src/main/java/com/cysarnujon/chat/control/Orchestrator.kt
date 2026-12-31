@@ -258,6 +258,30 @@ object Orchestrator {
         return if (out.size >= 2) out.take(4) else emptyList()
     }
 
+    /** Cabeçalho que o Principal escreve quando para antes de mudar algo. */
+    const val CHOICE_HEADER = "Antes de mudar qualquer coisa, escolha uma opção:"
+
+    /**
+     * v3.23.50: opções que viram botões na conversa. Só a mensagem do
+     * Principal que parou antes de mudar algo, e só enquanto a escolha
+     * ainda vale (2 horas).
+     */
+    fun choiceButtons(text: String, createdAt: Long = 0L, now: Long = System.currentTimeMillis()): List<String> {
+        val at = text.indexOf(CHOICE_HEADER)
+        if (at < 0) return emptyList()
+        if (createdAt > 0 && now - createdAt !in 0..PENDING_MAX_AGE_MS) return emptyList()
+        return parseOptions(text.substring(at + CHOICE_HEADER.length))
+    }
+
+    /** Argumentos em ordem fixa, para comparar chamadas iguais. */
+    fun canonicalArgs(o: JSONObject): String =
+        o.keys().asSequence().sorted().joinToString(",") { k -> "$k=${o.opt(k)}" }
+
+    /** O resultado da ferramenta foi uma falha? */
+    fun isFailure(r: JSONObject): Boolean =
+        (r.has("ok") && !r.optBoolean("ok", true) && !r.optBoolean("precisa_escolha", false)) ||
+            r.has("erro")
+
     /**
      * A mensagem dele escolhe uma opção? Devolve o número (1..n) ou
      * null. "sim", "pode", "faz" escolhem a primeira, a recomendada.
@@ -312,6 +336,10 @@ object Orchestrator {
         val tail = mutableListOf<JSONObject>()
         val writes = mutableListOf<String>()
         val seen = mutableMapOf<String, Int>()
+        // v3.23.50 (motor do chatcode): chamada igual a uma que já
+        // falhou não roda de novo; volta o erro de antes e pede outro
+        // caminho.
+        val failed = mutableMapOf<String, String>()
         var blocked = false
         var lastText = ""
         for (step in 1..MAX_SPECIALIST_STEPS) {
@@ -345,10 +373,23 @@ object Orchestrator {
             var loop = false
             for (c in reply.calls) {
                 val args = AgentContext.parseArgs(c.arguments)
+                val callKey = c.name + "|" + (args?.let { canonicalArgs(it) } ?: c.arguments)
+                val previousError = failed[callKey]
                 val result = when {
                     args == null -> AgentContext.badArgsResult(c.name, c.arguments)
                     c.name !in spec.tools -> JSONObject().put("ok", false)
-                        .put("mensagem", "A ferramenta ${c.name} não é do especialista ${spec.name}.")
+                        .put(
+                            "mensagem",
+                            "A ferramenta ${c.name} não é do especialista ${spec.name}. " +
+                                "Ferramentas disponíveis: ${spec.tools.sorted().joinToString()}."
+                        )
+                    previousError != null -> JSONObject().put("ok", false)
+                        .put(
+                            "mensagem",
+                            "Você já tentou exatamente esta chamada e ela falhou: $previousError " +
+                                "Não repita igual. Mude os parâmetros, use outra ferramenta " +
+                                "ou explique o passo exato que falta."
+                        )
                     c.name in WRITE_TOOLS && !writeApproved -> {
                         blocked = true
                         JSONObject().put("ok", false).put("precisa_escolha", true)
@@ -369,6 +410,10 @@ object Orchestrator {
                             writes.add(c.name + " " + (args.optString("caminho")
                                 .ifBlank { args.optString("branch") }
                                 .ifBlank { args.optString("nome") }))
+                        }
+                        if (isFailure(r)) {
+                            failed[callKey] = r.optString("mensagem")
+                                .ifBlank { r.optString("erro") }.take(300)
                         }
                         r
                     }
@@ -531,9 +576,9 @@ object Orchestrator {
                             }.orEmpty()
                         val text = buildString {
                             if (intro.isNotBlank()) append(intro).append("\n\n")
-                            append("Antes de mudar qualquer coisa, escolha uma opção:\n")
+                            append(CHOICE_HEADER).append("\n")
                             r.options.forEachIndexed { i, o -> append("${i + 1}. $o\n") }
-                            append("\nResponda com o número. Nada foi mudado ainda.")
+                            append("\nToque numa opção ou responda com o número. Nada foi mudado ainda.")
                             append("\n\n— Especialista ${spec.name}.")
                         }
                         return TurnResult(text, null, 0, used, writes, needsChoice = true)

@@ -2972,10 +2972,11 @@ object PhoneControl {
             "Avisos e Versões na mesma proposta); " +
             "6. errou, deu 404 ou bateu em " +
             "limitação: identifique o motivo, tente " +
-            "outro caminho sozinho e continue até o " +
-            "fim, sem parar perguntando qual ele " +
-            "prefere, sem oferecer lista de opções " +
-            "no fim e sem misturar erro velho da " +
+            "outro caminho sozinho e continue; se " +
+            "não der, diga o passo exato que falta " +
+            "e dê as opções numeradas; antes de " +
+            "mudar algo, mostre as opções e espere " +
+            "a escolha dele; não misture erro velho da " +
             "conversa com leitura que acabou de dar " +
             "certo; se a leitura deu certo, o token " +
             "está funcionando, não sugira conferir " +

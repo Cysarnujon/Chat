@@ -20,6 +20,9 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
+/** v3.23.50: erro que o provedor mandou dentro da resposta em tempo real. */
+class ProviderStreamError(val code: Int, val detail: String) : java.io.IOException(detail)
+
 sealed class StreamEvent {
     data class Delta(val text: String) : StreamEvent()
     data class Done(val fullText: String) : StreamEvent()
@@ -383,6 +386,8 @@ object ChatApi {
                     // Acumulador das chamadas de ferramenta que chegam
                     // em pedaços (índice -> id/nome/argumentos).
                     val toolAcc = sortedMapOf<Int, ToolAcc>()
+                    // v3.23.50: raciocínio entre <think> fica fora da resposta.
+                    val think = ThinkFilter()
                     try {
                         val contentType = resp.header("Content-Type").orEmpty()
                         if (!contentType.contains("event-stream")) {
@@ -390,21 +395,30 @@ object ChatApi {
                             // um JSON único: trata igual (texto e ferramentas).
                             val raw = try { source.readUtf8().orEmpty() } catch (_: Exception) { "" }
                             if (raw.isNotBlank()) {
-                                val text = absorbChunk(raw, full, toolAcc)
+                                StreamGuard.errorInLine(raw)?.let { throw ProviderStreamError(it.first, it.second) }
+                                val text = absorbChunk(raw, full, toolAcc, think)
                                 if (text.isNotEmpty()) trySend(StreamEvent.Delta(text))
                             }
                         } else {
                             while (!source.exhausted()) {
                                 val line = source.readUtf8Line() ?: break
                                 val trimmed = line.trim()
-                                if (!trimmed.startsWith("data:")) continue
+                                if (!trimmed.startsWith("data:")) {
+                                    // v3.23.50: erro mandado como JSON puro no meio da resposta.
+                                    StreamGuard.errorInLine(trimmed)?.let { throw ProviderStreamError(it.first, it.second) }
+                                    continue
+                                }
                                 val data = trimmed.removePrefix("data:").trim()
                                 if (data == "[DONE]") break
-                                val text = absorbChunk(data, full, toolAcc)
+                                val text = absorbChunk(data, full, toolAcc, think)
                                 if (text.isNotEmpty()) {
                                     trySend(StreamEvent.Delta(text))
                                 }
                             }
+                        }
+                        think.finish().takeIf { it.isNotEmpty() }?.let { rest ->
+                            full.append(rest)
+                            trySend(StreamEvent.Delta(rest))
                         }
                         val calls = toolAcc.values.map { acc ->
                             ToolCall(
@@ -432,13 +446,19 @@ object ChatApi {
                             if (sourcesSuffix.isNotEmpty()) trySend(StreamEvent.Delta(sourcesSuffix))
                             trySend(StreamEvent.Done(full.toString() + sourcesSuffix))
                         }
-                    } catch (e: Exception) {
+                    } catch (e: ProviderStreamError) {
+                        // v3.23.50: erro do provedor no meio da resposta
+                        // vira erro com o código dele (429/5xx tentam de novo).
                         if (!call.isCanceled()) {
-                            if (full.isNotEmpty()) {
-                                if (sourcesSuffix.isNotEmpty()) trySend(StreamEvent.Delta(sourcesSuffix))
-                                trySend(StreamEvent.Done(full.toString() + sourcesSuffix))
-                            }
-                            else trySend(
+                            trySend(StreamEvent.Error(StreamGuard.errorText(provider.name, e.code, e.detail), e.code))
+                        }
+                    } catch (e: Exception) {
+                        // v3.23.50: conexão cortada no meio (rede trocou,
+                        // app em segundo plano) é erro de conexão mesmo com
+                        // texto pela metade: o app tenta de novo em vez de
+                        // mostrar a resposta cortada como se fosse o fim.
+                        if (!call.isCanceled()) {
+                            trySend(
                                 StreamEvent.Error(
                                     "A resposta do ${provider.name} foi interrompida. Tente de novo."
                                 )
@@ -562,9 +582,11 @@ object ChatApi {
     private fun absorbChunk(
         data: String,
         full: StringBuilder,
-        toolAcc: MutableMap<Int, ToolAcc>
+        toolAcc: MutableMap<Int, ToolAcc>,
+        think: ThinkFilter? = null
     ): String {
         val obj = try { JSONObject(data) } catch (_: Exception) { return "" }
+        StreamGuard.errorIn(obj)?.let { throw ProviderStreamError(it.first, it.second) }
         val choices = obj.optJSONArray("choices") ?: return ""
         if (choices.length() == 0) return ""
         val first = choices.optJSONObject(0) ?: return ""
@@ -572,7 +594,8 @@ object ChatApi {
         val delta = first.optJSONObject("delta")
             ?: first.optJSONObject("message")
             ?: return ""
-        val text = strOf(delta, "content")
+        val raw = strOf(delta, "content")
+        val text = if (think != null) think.feed(raw) else raw
         if (text.isNotEmpty()) full.append(text)
         val calls = delta.optJSONArray("tool_calls")
         if (calls != null) {

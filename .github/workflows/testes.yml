@@ -1,16 +1,24 @@
-name: Testes do registro de falhas
+name: Testes do núcleo
 
 # v3.23.48: testes no JVM (sem aparelho) da limpeza de chaves, da
 # decisão de abrir issue e das lições do agente.
+# v3.23.50: testes do motor (resposta cortada, erro no stream,
+# raciocínio, opções em botões, chamada repetida que falhou).
 on:
   pull_request:
     paths:
       - "app/src/main/java/com/cysarnujon/chat/control/FailureCore.kt"
+      - "app/src/main/java/com/cysarnujon/chat/control/Orchestrator.kt"
+      - "app/src/main/java/com/cysarnujon/chat/control/AgentContext.kt"
+      - "app/src/main/java/com/cysarnujon/chat/net/**"
       - "tools/testes/**"
   push:
     branches: [main]
     paths:
       - "app/src/main/java/com/cysarnujon/chat/control/FailureCore.kt"
+      - "app/src/main/java/com/cysarnujon/chat/control/Orchestrator.kt"
+      - "app/src/main/java/com/cysarnujon/chat/control/AgentContext.kt"
+      - "app/src/main/java/com/cysarnujon/chat/net/**"
       - "tools/testes/**"
   workflow_dispatch:
 
@@ -32,8 +40,13 @@ jobs:
           curl -sSfL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
           unzip -q kc.zip
           curl -sSfL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          M=https://repo1.maven.org/maven2; mkdir -p libs
+          for u in org/json/json/20240303/json-20240303.jar com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.1/kotlinx-coroutines-core-jvm-1.8.1.jar com/squareup/okhttp3/mockwebserver/4.12.0/mockwebserver-4.12.0.jar junit/junit/4.13.2/junit-4.13.2.jar; do curl -sSfL -o libs/$(basename $u) $M/$u; done
       - name: Compilar e rodar
         run: |
           S=app/src/main/java/com/cysarnujon/chat
           kotlinc/bin/kotlinc -nowarn -cp json.jar $S/control/FailureCore.kt tools/testes/FalhasTeste.kt -include-runtime -d t.jar
           java -cp "t.jar:json.jar" testes.FalhasTesteKt
+          CP=$(ls libs/*.jar | tr '\n' ':')
+          kotlinc/bin/kotlinc -nowarn -cp "$CP" $S/net/ChatApi.kt $S/net/StreamGuard.kt $S/net/WebSearch.kt $S/net/CallSearch.kt $S/net/ChatRetry.kt $S/data/Models.kt $S/data/Providers.kt $S/control/AgentContext.kt $S/control/Orchestrator.kt tools/testes/MotorTeste.kt -include-runtime -d m.jar
+          java -cp "m.jar:$CP" testes.MotorTesteKt

@@ -103,7 +103,7 @@ class Store(private val context: Context) {
     }
 
     data class Prefs(
-        val providerId: String = "gemini",
+        val providerId: String = "kilo",
         val agentId: String = "", // vazio = nenhum agente selecionado
         val fontId: String = "bricolage",
         val theme: String = "preto",
@@ -147,13 +147,20 @@ class Store(private val context: Context) {
 
     val prefs: Flow<Prefs> = context.dataStore.data.map { p ->
         Prefs(
-            providerId = p[Keys.PROVIDER] ?: "gemini",
+            // v3.23.50: instalação nova abre no Kilo, que não pede
+            // chave (antes abria no Gemini, que pede).
+            providerId = p[Keys.PROVIDER] ?: "kilo",
             agentId = p[Keys.AGENT] ?: "",
             fontId = p[Keys.FONT] ?: "bricolage",
             theme = p[Keys.THEME] ?: "preto",
             // Só modelos já escolhidos pelo usuário; sem escolha salva, fica sem seleção.
             models = PROVIDERS.mapNotNull { prov ->
                 p[Keys.model(prov.id)]?.takeIf { it.isNotBlank() }?.let { prov.id to it }
+                    // v3.23.50: na instalação nova o Kilo já vem com o
+                    // primeiro modelo escolhido, para funcionar de cara.
+                    ?: if (prov.id == "kilo" && p[Keys.PROVIDER] == null) {
+                        prov.models.firstOrNull()?.let { prov.id to it }
+                    } else null
             }.toMap(),
             customModels = PROVIDERS.associate { it.id to (p[Keys.customModel(it.id)] ?: "") },
             conversationsJson = p[Keys.CONVERSATIONS],

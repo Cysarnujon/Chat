@@ -292,6 +292,7 @@ import com.cysarnujon.chat.control.AgentContext
 import com.cysarnujon.chat.control.AgentFailures
 import com.cysarnujon.chat.control.FailureCore
 import com.cysarnujon.chat.control.AgentTeam
+import com.cysarnujon.chat.control.AgentWork
 import com.cysarnujon.chat.control.Orchestrator
 import com.cysarnujon.chat.control.ChatNotificationListener
 import com.cysarnujon.chat.control.CommandToggles
@@ -737,6 +738,36 @@ private fun toolModelHint(model: String): String {
             "como gpt-oss-120b (Groq, Cloudflare ou OVHcloud); " +
             "modelos pequenos (lite, lightning, nano, 20b) " +
             "costumam falhar em tarefas de vários passos."
+    }
+}
+
+/**
+ * Tarefa guardada que o app pode continuar sozinho (v3.23.50): a que
+ * estava rodando quando o app foi fechado, ou a que parou por queda de
+ * rede/cota/sobrecarga. A que espera o Sim dele não continua sozinha.
+ */
+private fun autoResumable(snap: TaskResume.Snapshot): Boolean {
+    if (snap.status == "rodando") return true
+    if (snap.status != "interrompida") return false
+    return isConnectionError(snap.note) ||
+        snap.note.contains("(429)") || snap.note.contains("(503)") ||
+        snap.note.contains("(502)") || snap.note.contains("(504)")
+}
+
+/** Erro de conexão (rede caiu, resposta interrompida). */
+private fun isConnectionError(text: String): Boolean {
+    val t = text.lowercase()
+    return "não consegui conectar" in t || "interrompida" in t ||
+        "verifique sua internet" in t || "verifique a internet" in t
+}
+
+/** Texto curto da notificação "Chat trabalhando" (v3.23.50). */
+private fun workNoteFor(streamingText: String): String {
+    val t = streamingText.trim()
+    return when {
+        t.isEmpty() -> "Pensando..."
+        t.startsWith("⏳") -> t.removePrefix("⏳").trim().lines().first().take(120)
+        else -> "Escrevendo a resposta..."
     }
 }
 
@@ -1247,6 +1278,14 @@ fun ChatApp() {
     var agentOverrideForStream by remember {
         mutableStateOf<AgentType?>(null)
     }
+    // v3.23.50: retomada automática ao abrir/voltar ao app, sem
+    // precisar tocar em Continuar.
+    var autoResumeSnap by remember {
+        mutableStateOf<TaskResume.Snapshot?>(null)
+    }
+    var autoReplyConvId by remember { mutableStateOf<String?>(null) }
+    var foregroundReturns by remember { mutableStateOf(0) }
+    var lastAutoRetryMessageId by remember { mutableStateOf("") }
     var streamViaNote by remember { mutableStateOf("") }
     var streamFallbackTried by remember { mutableStateOf(false) }
     var streamUsedProviderId by remember { mutableStateOf("") }
@@ -2502,6 +2541,16 @@ fun ChatApp() {
         taskResume = TaskResume.load(context)?.takeIf {
             it.resumable()
         }
+        // v3.23.50: tarefa cortada (app fechado ou rede caída)
+        // continua sozinha; só a que espera o Sim dele fica no
+        // aviso com o botão Continuar.
+        taskResume?.takeIf { autoResumable(it) }?.let { snap ->
+            autoResumeSnap = snap
+            taskResume = null
+        }
+        if (autoResumeSnap == null) {
+            autoReplyConvId = AgentWork.pendingConversation(context)
+        }
         loaded = true
         refreshNoteAgents()
         refreshNoteSkills()
@@ -2855,9 +2904,21 @@ fun ChatApp() {
                         else -> "sem conexão"
                     }
                     onReset()
+                    // v3.23.50: sem internet, espera a conexão voltar
+                    // (até 10 min) e continua do mesmo ponto.
+                    if (!com.cysarnujon.chat.net.NetworkWait.isOnline(context)) {
+                        streamingText = "⏳ Sem internet. Esperando a " +
+                            "conexão voltar para continuar..."
+                        AgentWork.update(context, "Sem internet. Esperando a conexão voltar...")
+                        if (!com.cysarnujon.chat.net.NetworkWait.awaitOnline(
+                                context, ChatRetry.OFFLINE_WAIT_MS
+                            )
+                        ) return last
+                    }
                     streamingText = "⏳ O ${p.name} está $why. " +
                         "Tentando de novo em ${secs}s " +
                         "(tentativa ${i + 1} de $tries)..."
+                    AgentWork.update(context, "Reconectando ao ${p.name} (tentativa ${i + 1})...")
                     kotlinx.coroutines.delay(waitMs)
                     onReset()
                 }
@@ -3212,8 +3273,12 @@ fun ChatApp() {
                 // resposta em texto. O app cobra a execução
                 // chamando a ferramenta pelo nome, até 3 vezes.
                 val taskLike = looksLikeTaskRequest(userRequest)
+                // v3.23.50: resposta com opções numeradas ou com
+                // pergunta é a escolha dele antes de mudar: não cobra.
+                val offersChoice = Orchestrator.parseOptions(text).isNotEmpty() ||
+                    text.trimEnd().endsWith("?")
                 val mustExecute =
-                    steps == 0 && taskLike &&
+                    steps == 0 && taskLike && !offersChoice &&
                         taskNudges < 3 && !attemptedActionJson(text)
                 if (mustContinue || mustExecute) {
                     if (mustExecute && !mustContinue) {
@@ -3230,7 +3295,9 @@ fun ChatApp() {
                             "criar ou editar projeto no " +
                             "GitHub, comece com github_ler " +
                             "(listar a raiz e ler README e " +
-                            "configuração), depois " +
+                            "configuração); antes de mudar, " +
+                            "mostre as opções numeradas para " +
+                            "ele escolher, e depois da escolha " +
                             "github_criar_branch, " +
                             "github_escrever_arquivo ou " +
                             "github_editar_arquivo na branch, " +
@@ -3612,6 +3679,8 @@ fun ChatApp() {
                     wireTail: List<org.json.JSONObject>
                 ): Orchestrator.Reply {
                     agentOverrideForStream = agent
+                    val live = StringBuilder()
+                    var liveFlushAt = 0L
                     try {
                         val out = streamWithRetry(
                             baseProvider = attemptProvider,
@@ -3621,9 +3690,27 @@ fun ChatApp() {
                             extraWebContext = "",
                             tools = tools,
                             wireTail = wireTail,
-                            onDelta = { },
-                            onReset = { }
+                            // v3.23.50 (motor do chatcode): a resposta
+                            // aparece sendo escrita, também no Principal
+                            // e nos especialistas.
+                            onDelta = { chunk ->
+                                if (streamingText.startsWith("⏳")) streamingText = ""
+                                // Pedaços agrupados a cada 60ms, como no
+                                // resto do chat (fluidez).
+                                live.append(chunk)
+                                val now = System.currentTimeMillis()
+                                if (now - liveFlushAt >= 60L) {
+                                    streamingText += live.toString()
+                                    live.clear()
+                                    liveFlushAt = now
+                                }
+                            },
+                            onReset = { live.clear(); streamingText = "" }
                         )
+                        if (live.isNotEmpty()) {
+                            streamingText += live.toString()
+                            live.clear()
+                        }
                         return Orchestrator.Reply(
                             out.text, out.calls, out.errorText, out.errorCode
                         )
@@ -3798,6 +3885,12 @@ fun ChatApp() {
         sending = true
         sendingStartedAt = System.currentTimeMillis()
         streamingText = ""
+        // v3.23.50: enquanto responde, o serviço "Chat trabalhando"
+        // segura o app vivo atrás de outro app ou com a tela
+        // desligada, e a conversa fica marcada como pendente até a
+        // resposta terminar (se o app fechar, responde ao abrir).
+        AgentWork.start(context, "Pensando...")
+        if (!conv.temporary) AgentWork.markPending(context, conv.id)
         // Compactação (item 14): conversa longa manda resumo
         // das decisões + últimas mensagens, sem perder o fio.
         val fullHistory = conv.messages.toList()
@@ -3835,6 +3928,16 @@ fun ChatApp() {
             ) else attached
         }
         sendJob = scope.launch {
+            val appCtx = context.applicationContext
+            this.coroutineContext[Job]?.invokeOnCompletion { cause ->
+                AgentWork.stop(appCtx)
+                // Terminou normal ou ele tocou em Parar: nada
+                // pendente. Cortada porque a tela fechou: fica
+                // pendente para responder sozinha ao abrir.
+                if (cause == null || AgentWork.consumeUserStop()) {
+                    AgentWork.clearPending(appCtx)
+                }
+            }
             val folderContext = if (foldersSnapshot.isEmpty()) "" else
                 withContext(Dispatchers.IO) { Folders.readFoldersContext(context, foldersSnapshot) }
             // Origem na tela do que ela está fazendo (v3.14):
@@ -4221,8 +4324,11 @@ fun ChatApp() {
                     "terminar. Nunca diga que fez algo sem " +
                     "o resultado da ferramenta. Pedido de " +
                     "criar, editar ou corrigir projeto: " +
-                    "execute já, não pare em plano, texto " +
-                    "ou trecho de código. Fluxo completo: " +
+                    "leia e mapeie sozinho; antes da primeira " +
+                    "mudança (branch, escrever, editar, PR), " +
+                    "mostre em 2 a 4 opções numeradas o que vai " +
+                    "mudar e espere ele escolher. Depois da " +
+                    "escolha, faça até o fim. Fluxo completo: " +
                     "1) github_ler para mapear (listar raiz " +
                     "e pastas, ler README e configuração, " +
                     "buscar nome/trecho com linha e " +
@@ -4240,10 +4346,9 @@ fun ChatApp() {
                     "verde; 6) github_mesclar_pr só depois " +
                     "do Sim dele, que o aplicativo pede na " +
                     "tela. Errou ou deu 404: ache o motivo, " +
-                    "tente outro caminho sozinho e continue " +
-                    "até o fim, sem parar perguntando qual " +
-                    "ele prefere e sem oferecer lista de " +
-                    "opções no fim. Tarefa sem ferramenta " +
+                    "tente outro caminho sozinho e continue; " +
+                    "se não der, diga o passo exato que falta " +
+                    "e dê as opções. Tarefa sem ferramenta " +
                     "GitHub: use as ferramentas oferecidas " +
                     "(chamar_agente, plano_tarefa, " +
                     "pesquisa_profunda, buscar_conversas) " +
@@ -4555,6 +4660,22 @@ fun ChatApp() {
                         break
                     }
                     val name = action.optString("nome")
+                    // v3.23.50: o modo antigo por JSON (modelo que não
+                    // aceita ferramentas) não muda nada no GitHub sem a
+                    // escolha dele. Para antes, sem executar.
+                    if (name in Orchestrator.WRITE_TOOLS ||
+                        name == "github_enviar_correcao"
+                    ) {
+                        finalText = "Parei antes de mudar o GitHub: este " +
+                            "modelo não aceita ferramentas, então não " +
+                            "consigo mostrar as opções antes da mudança. " +
+                            "Nada foi mudado. Escolha um modelo com " +
+                            "ferramentas (por exemplo o Kilo " +
+                            "nvidia/nemotron-3.5-super-vl:free ou o " +
+                            "gpt-oss-120b) e o agente Principal, e peça " +
+                            "de novo."
+                        break
+                    }
                     val allowedHere =
                         (notebookIntent &&
                             name in Notebook.toolNames) ||
@@ -5178,6 +5299,7 @@ fun ChatApp() {
     }
 
     fun stopSending() {
+        AgentWork.markUserStop()
         sendJob?.cancel()
         sendJob = null
         // v3.23.39: o botão Parar do chat encerra o controle do
@@ -5196,6 +5318,55 @@ fun ChatApp() {
         }
         streamingText = ""
         sending = false
+    }
+
+    // v3.23.50: texto da notificação "Chat trabalhando" segue o que
+    // a IA está fazendo (pensando, ferramenta, nova tentativa).
+    val workNote = if (sending) workNoteFor(streamingText) else ""
+    LaunchedEffect(workNote) {
+        if (workNote.isNotBlank()) AgentWork.update(context, workNote)
+    }
+
+    // v3.23.50: retomada automática. Ao abrir, a tarefa cortada
+    // continua e a mensagem que ficou sem resposta é respondida. Ao
+    // voltar ao app, um erro de conexão que aconteceu com o app em
+    // segundo plano é tentado de novo uma vez.
+    LaunchedEffect(loaded, autoResumeSnap, autoReplyConvId, foregroundReturns) {
+        if (!loaded || sending) return@LaunchedEffect
+        val snap = autoResumeSnap
+        if (snap != null) {
+            autoResumeSnap = null
+            autoReplyConvId = null
+            AgentWork.clearPending(context)
+            resumeTask(snap)
+            return@LaunchedEffect
+        }
+        val pendingId = autoReplyConvId
+        if (pendingId != null) {
+            autoReplyConvId = null
+            AgentWork.clearPending(context)
+            val conv = conversations.firstOrNull { it.id == pendingId }
+            if (conv != null && conv.messages.lastOrNull()?.role == "user") {
+                activeConversationId = conv.id
+                generateResponse(conv)
+            }
+            return@LaunchedEffect
+        }
+        if (foregroundReturns > 0) {
+            val conv = activeConversation() ?: return@LaunchedEffect
+            val last = conv.messages.lastOrNull() ?: return@LaunchedEffect
+            val before = conv.messages.getOrNull(conv.messages.size - 2)
+            if (last.role == "error" && before?.role == "user" &&
+                last.id != lastAutoRetryMessageId &&
+                isConnectionError(last.text)
+            ) {
+                lastAutoRetryMessageId = last.id
+                conv.messages.removeAt(conv.messages.size - 1)
+                messagesVersion++
+                persistConversations()
+                generateResponse(conv)
+            }
+        }
     }
 
     // ---- Reconhecimento de voz (ditar e chamada) ----
@@ -8257,8 +8428,20 @@ fun ChatApp() {
                     }
                 }
                 Lifecycle.Event.ON_START -> {
+                    val wasInBackground = appInBackground
                     appInBackground = false
                     CallBubbleService.hide(context)
+                    // v3.23.50: voltou ao app: confere se algo foi
+                    // cortado enquanto estava atrás e retoma.
+                    if (wasInBackground && !sending) {
+                        TaskResume.load(context)
+                            ?.takeIf { it.resumable() && autoResumable(it) }
+                            ?.let { snap ->
+                                autoResumeSnap = snap
+                                taskResume = null
+                            }
+                        foregroundReturns++
+                    }
                 }
                 else -> {}
             }
@@ -9163,6 +9346,17 @@ fun ChatApp() {
         ) {
             handleAppBack()
         }
+        // v3.23.50: Voltar na conversa enquanto ela responde só manda
+        // o app para trás, sem fechar a tela. Fechar a tela cancelava
+        // a resposta.
+        BackHandler(
+            enabled = sending && !(locked || voiceRecording ||
+                (callActive && callScreenVisible) ||
+                settingsOpen || drawerState.isOpen ||
+                actionsPageSource != null)
+        ) {
+            (context as? android.app.Activity)?.moveTaskToBack(true)
+        }
         ModalNavigationDrawer(
             drawerState = drawerState,
             drawerContent = {
@@ -9532,6 +9726,9 @@ fun ChatApp() {
                             },
                             onOpenMessageActions = { msg ->
                                 actionsPageSource = msg.id
+                            },
+                            onPickOption = { n ->
+                                sendMessage(n.toString(), emptyList())
                             }
                         )
                     }
@@ -12187,7 +12384,9 @@ private fun MessageList(
     // Página própria das ações (v3.23.36): o bloco ao vivo e o
     // bloco da resposta concluída abrem a lista completa lá.
     onOpenLiveActions: (() -> Unit)? = null,
-    onOpenMessageActions: ((ChatMessage) -> Unit)? = null
+    onOpenMessageActions: ((ChatMessage) -> Unit)? = null,
+    // v3.23.50 (motor do chatcode): opções do Principal viram botões.
+    onPickOption: ((Int) -> Unit)? = null
 ) {
     val listState = rememberLazyListState()
     val extra = if (sending) 1 else 0
@@ -12244,6 +12443,35 @@ private fun MessageList(
                     { open(msg) }
                 }
             )
+        }
+        // v3.23.50: quando o Principal para antes de mudar algo e
+        // mostra as opções, cada opção vira um botão. Tocar manda o
+        // número, igual a digitar.
+        val lastMsg = messages.lastOrNull()
+        val choiceOptions = if (!sending && onPickOption != null &&
+            lastMsg != null && lastMsg.role == "assistant"
+        ) Orchestrator.choiceButtons(lastMsg.text, lastMsg.createdAt) else emptyList()
+        if (choiceOptions.isNotEmpty()) {
+            item(key = "opcoes_" + lastMsg!!.id, contentType = "opcoes") {
+                Column(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    choiceOptions.forEachIndexed { i, label ->
+                        if (i == 0) {
+                            Button(
+                                onClick = { onPickOption?.invoke(i + 1) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("${i + 1}. $label", maxLines = 2) }
+                        } else {
+                            OutlinedButton(
+                                onClick = { onPickOption?.invoke(i + 1) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) { Text("${i + 1}. $label", maxLines = 2) }
+                        }
+                    }
+                }
+            }
         }
         if (sending) {
             item(key = "streaming", contentType = "streaming") {

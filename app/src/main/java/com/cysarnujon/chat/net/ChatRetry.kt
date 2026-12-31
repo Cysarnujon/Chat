@@ -21,8 +21,16 @@ class StreamOutcome(
  * pronto (com chave salva) antes de mostrar erro.
  */
 object ChatRetry {
-    /** Espera crescente entre tentativas, em milissegundos (2s, 5s, 10s, 20s). */
-    val waitsMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L)
+    /**
+     * Espera crescente entre tentativas, em milissegundos.
+     * v3.23.50: 6 novas tentativas (2s, 5s, 10s, 20s, 30s, 30s); sem
+     * internet, antes de cada uma o app espera a conexão voltar (até
+     * 10 minutos), como no chatcode.
+     */
+    val waitsMs: List<Long> = listOf(2_000L, 5_000L, 10_000L, 20_000L, 30_000L, 30_000L)
+
+    /** Quanto tempo esperar a internet voltar antes de desistir. */
+    const val OFFLINE_WAIT_MS = 10L * 60 * 1000
 
     fun isTransient(code: Int, message: String?): Boolean {
         if (code == 429 || code in 500..599) return true

@@ -302,6 +302,21 @@ fun AvisosSection(
     }
 
     Aviso(
+        "Motor do chatcode no Chat (v3.23.50)",
+        "Enquanto a IA responde, aparece a notificação Chat " +
+            "trabalhando, e a resposta continua com o app atrás de " +
+            "outro, com a tela desligada ou depois de tocar em " +
+            "Voltar. Se a internet cair, o app espera ela voltar e " +
+            "continua do mesmo ponto; resposta cortada não aparece " +
+            "mais como pronta. Se o app for fechado no meio, a " +
+            "pergunta é respondida sozinha quando você abre de novo. " +
+            "A resposta do Principal aparece sendo escrita, as opções " +
+            "antes de mudar algo viram botões, chamada que já falhou " +
+            "não é repetida igual, e o raciocínio do modelo fica fora " +
+            "da resposta. Instalação nova abre no Kilo, sem chave. " +
+            "Versão 3.23.50, versionCode 102."
+    )
+    Aviso(
         "Agente Principal com especialistas (v3.23.49)",
         "Agora você conversa com um agente só, o Principal. " +
             "Ele responde a conversa normal e passa cada pedido " +

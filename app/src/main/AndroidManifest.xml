@@ -15,6 +15,10 @@
          plano tipo microfone mantém a chamada viva fora do app. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <!-- v3.23.50: a IA continua respondendo com o app atrás ou a tela
+         desligada (serviço "Chat trabalhando"). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- Bolinha flutuante da chamada (v2.7): só aparece se o usuário
          liberar "exibir sobre outros aplicativos"; sem isso, a
@@ -172,6 +176,11 @@
         <receiver
             android:name=".control.ReminderReceiver"
             android:exported="false" />
+
+        <service
+            android:name=".control.AgentWorkService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <service
             android:name=".voice.CallForegroundService"

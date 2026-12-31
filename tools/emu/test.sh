@@ -38,8 +38,8 @@ log "PRIMEIRA TELA (instalação nova)"; ui 60
 if python3 tools/emu/ui.py texts /tmp/u.xml | grep -qi "kilo"; then log "RESULTADO abre no Kilo: SIM"; else log "RESULTADO abre no Kilo: NAO"; fi
 
 # 0) conversa simples, tempo de resposta
-send "Oi,%sresponda%sso%scom%sa%spalavra%sPRONTOZERO"; b=$(count PRONTOZERO)
-s=$(waitword PRONTOZERO $b 120); log "RESULTADO conversa simples: ${s}s (-1 = não terminou)"; ui 30
+b=$(count PRONTOZERO); t0=$(date +%s); send "Oi,%sresponda%sso%scom%sa%spalavra%sPRONTOZERO"; b=$((b+1))
+s=$(waitword PRONTOZERO $b 120); log "RESULTADO conversa simples: resposta salva $(( $(date +%s) - t0 ))s depois de tocar em enviar (limite 120)"; ui 30
 
 # 1) resposta longa e sair do app (HOME) no meio
 newchat; send "$(LONG FIMHOME)"; b=$(count FIMHOME); sleep 4
@@ -52,10 +52,18 @@ sleep 5; log "serviço depois de terminar (deve sumir):"; fgs
 
 # 2) Voltar no meio da resposta
 newchat; send "$(LONG FIMVOLTAR)"; b=$(count FIMVOLTAR); sleep 4
-adb shell input keyevent KEYCODE_BACK; sleep 2
-log "depois do Voltar:"; adb shell dumpsys activity activities | grep -E "mResumedActivity|topResumedActivity" | head -2; fgs
+# 1º Voltar fecha o teclado, 2º Voltar é o que fechava a tela antes.
+adb shell input keyevent KEYCODE_BACK; sleep 1; adb shell input keyevent KEYCODE_BACK; sleep 2
+log "depois do Voltar:"; adb shell dumpsys window | grep -E "mCurrentFocus" | head -1; fgs
 sleep 10; log "10s depois do Voltar:"; fgs
 s=$(waitword FIMVOLTAR $b 300); log "RESULTADO resposta longa com Voltar: ${s}s"
+
+# 2b) tela desligada no meio
+newchat; send "$(LONG FIMTELA)"; b=$(count FIMTELA); sleep 4
+log "desligando a tela"; adb shell input keyevent KEYCODE_SLEEP; sleep 30
+log "30s com a tela desligada:"; fgs
+s=$(waitword FIMTELA $b 300); log "RESULTADO resposta longa com a tela desligada: ${s}s"
+adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard; sleep 2
 
 # 3) internet cai no meio por 60s
 newchat; send "$(LONG FIMREDE)"; b=$(count FIMREDE); sleep 5

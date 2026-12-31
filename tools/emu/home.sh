@@ -35,12 +35,13 @@ adb shell wm size 1080x2340; adb shell wm density 420; sleep 2
 adb install -r -g "$APK" || log "FALHOU instalar"
 adb shell pm grant $PKG android.permission.POST_NOTIFICATIONS 2>/dev/null
 adb shell am start -W -n $PKG/.MainActivity; sleep 12
-for r in 1 2; do
-  newchat; ba=$(count '"role":"assistant"'); send "$(LONG FIMHOME$r)"; b=$(count FIMHOME$r); t0=$(date +%s); sleep 4
+for r in 1 2 3; do
+  newchat; ba=$(count '"role":"assistant"'); send "$(LONG FIMHOME$r)"; sleep 3; b=$(count FIMHOME$r); log "pedido salvo: $b"; t0=$(date +%s); sleep 4
   adb shell input keyevent KEYCODE_HOME
   s=-1; while [ $(( $(date +%s) - t0 )) -lt 420 ]; do
     a=$(count '"role":"assistant"'); svc=$(adb shell dumpsys activity services $PKG | grep -c AgentWorkService)
     if [ "$a" -gt "$ba" ] && [ "$svc" -eq 0 ]; then s=$(( $(date +%s) - t0 )); break; fi
+    el=$(( $(date +%s) - t0 )); [ $((el % 60)) -lt 12 ] && log "  ${el}s: respostas=$a (antes $ba) servico=$svc $(adb shell dumpsys activity processes $PKG | grep -oE 'curProcState=[0-9]+|isFrozen=[a-z]+' | head -2 | tr '\n' ' ')"
     sleep 10
   done
   st=$(adb shell dumpsys activity processes $PKG | grep -oE "curProcState=[0-9]+|isFrozen=[a-z]+" | head -2 | tr '\n' ' ')
@@ -53,6 +54,6 @@ print("### ultima resposta:", (m[-1] if m else "?"))
 t=re.findall(r'"role":"assistant","text":"((?:[^"\\]|\\.)*)"', d)
 print("### tamanho da ultima resposta:", len(t[-1]) if t else 0, "| fim:", (t[-1][-120:] if t else ""))
 PY
-  adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 5
+  adb shell am start -W -n $PKG/.MainActivity >/dev/null; sleep 5; log "tela ao voltar:"; ui 12
 done
 adb logcat -d -b crash | tail -30
